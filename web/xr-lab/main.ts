@@ -13,6 +13,7 @@ const hudToggle = document.querySelector("#hud-toggle");
 const hudCollapse = document.querySelector("#hud-collapse");
 const enterButton = document.querySelector("#enter");
 const exitButton = document.querySelector("#exit");
+const recenterButton = document.querySelector("#recenter");
 const probeButton = document.querySelector("#probe");
 const ffrToggle = document.querySelector("#ffr");
 const errorBox = document.querySelector("#error");
@@ -64,6 +65,12 @@ function mat4RotationX(angle) {
   const c = Math.cos(angle);
   const s = Math.sin(angle);
   return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
+}
+
+function mat4RotationY(angle) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
 }
 
 function mat4Perspective(fovY, aspect, near, far) {
@@ -301,6 +308,8 @@ function drawLines(lineGeometry, model, color) {
   gl.drawArrays(lineGeometry.mode, 0, lineGeometry.count);
 }
 
+let carTransform = new Float32Array(identity);
+
 function drawScene(projection, viewMatrix, frame, viewerPose) {
   gl.useProgram(program);
   gl.uniformMatrix4fv(uniforms.projection, false, projection);
@@ -314,22 +323,23 @@ function drawScene(projection, viewMatrix, frame, viewerPose) {
 
   // Simple chassis and cockpit massing around the seated driver. Forward is -Z,
   // matching the lapster source frame (+Y up, -Z forward).
-  drawBox(mat4Mul(mat4Translation(0, 0.36, -0.2), mat4Scale(1.8, 0.5, 3.9)), [0.24, 0.4, 0.62, 1]);
-  drawBox(mat4Mul(mat4Translation(0, 0.62, -1.9), mat4Scale(1.6, 0.12, 1.4)), [0.28, 0.45, 0.7, 1]);
-  drawBox(mat4Mul(mat4Translation(0, 0.8, -1.05), mat4Scale(1.5, 0.16, 0.32)), [0.13, 0.16, 0.21, 1]);
-  drawBox(mat4Mul(mat4Translation(0, 0.82, 0.72), mat4Scale(0.62, 0.95, 0.18)), [0.16, 0.19, 0.24, 1]);
-  drawBox(mat4Mul(mat4Translation(-0.78, 0.42, -0.2), mat4Scale(0.24, 0.34, 3.3)), [0.17, 0.28, 0.45, 1]);
-  drawBox(mat4Mul(mat4Translation(0.78, 0.42, -0.2), mat4Scale(0.24, 0.34, 3.3)), [0.17, 0.28, 0.45, 1]);
+  const car = (model) => mat4Mul(carTransform, model);
+  drawBox(car(mat4Mul(mat4Translation(0, 0.36, -0.2), mat4Scale(1.8, 0.5, 3.9))), [0.24, 0.4, 0.62, 1]);
+  drawBox(car(mat4Mul(mat4Translation(0, 0.62, -1.9), mat4Scale(1.6, 0.12, 1.4))), [0.28, 0.45, 0.7, 1]);
+  drawBox(car(mat4Mul(mat4Translation(0, 0.8, -1.05), mat4Scale(1.5, 0.16, 0.32))), [0.13, 0.16, 0.21, 1]);
+  drawBox(car(mat4Mul(mat4Translation(0, 0.82, 0.72), mat4Scale(0.62, 0.95, 0.18))), [0.16, 0.19, 0.24, 1]);
+  drawBox(car(mat4Mul(mat4Translation(-0.78, 0.42, -0.2), mat4Scale(0.24, 0.34, 3.3))), [0.17, 0.28, 0.45, 1]);
+  drawBox(car(mat4Mul(mat4Translation(0.78, 0.42, -0.2), mat4Scale(0.24, 0.34, 3.3))), [0.17, 0.28, 0.45, 1]);
   for (const z of [-1.35, 1.3]) {
     for (const x of [-0.82, 0.82]) {
-      drawBox(mat4Mul(mat4Translation(x, 0.3, z), mat4Scale(0.26, 0.56, 0.56)), [0.05, 0.06, 0.07, 1]);
+      drawBox(car(mat4Mul(mat4Translation(x, 0.3, z), mat4Scale(0.26, 0.56, 0.56))), [0.05, 0.06, 0.07, 1]);
     }
   }
 
-  drawLines(geometry.column, identity, [0.38, 0.43, 0.48, 1]);
+  drawLines(geometry.column, carTransform, [0.38, 0.43, 0.48, 1]);
   drawLines(
     geometry.wheel,
-    mat4Mul(mat4Translation(-0.34, 0.98, -0.72), mat4RotationX(-0.35)),
+    car(mat4Mul(mat4Translation(-0.34, 0.98, -0.72), mat4RotationX(-0.35))),
     [0.72, 0.78, 0.85, 1],
   );
 
@@ -556,6 +566,7 @@ function onSessionEnd() {
   referenceSpace = null;
   glLayer = null;
   currentFrame = null;
+  carTransform = new Float32Array(identity);
   lastFrameTime = 0;
   emaFrameMs = 0;
   frameCounter = 0;
@@ -653,6 +664,11 @@ async function exitVR() {
 // Flat preview (no XR session). Renders the same scene from a seated camera so
 // the lab is useful on PC and so the WebGL2 path can be checked without a HMD.
 
+const PREVIEW_EYE = [0, 1.32, 0.62];
+const PREVIEW_TARGET = [0, 0.9, -6];
+let previewEye = [...PREVIEW_EYE];
+let previewTarget = [...PREVIEW_TARGET];
+
 function resizePreviewCanvas() {
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
   const width = Math.max(1, Math.floor(canvas.clientWidth * ratio));
@@ -675,7 +691,7 @@ function previewFrame(time) {
 
   const aspect = gl.drawingBufferWidth / gl.drawingBufferHeight;
   const projection = mat4Perspective((60 * Math.PI) / 180, aspect, 0.05, 200);
-  const viewMatrix = mat4LookAt([0, 1.32, 0.62], [0, 0.9, -6], [0, 1, 0]);
+  const viewMatrix = mat4LookAt(previewEye, previewTarget, [0, 1, 0]);
   drawScene(projection, viewMatrix, null, null);
 
   if (frameCounter % 8 === 0) {
@@ -694,6 +710,54 @@ function startPreview() {
   emaFrameMs = 0;
   frameCounter = 0;
   requestAnimationFrame(previewFrame);
+}
+
+// ---------------------------------------------------------------------------
+// Recenter: one-shot reset/reposition from a HUD button or a canvas double-tap.
+
+function recenterXR() {
+  if (!session || !referenceSpace || !currentFrame) {
+    setStatus("Recenter is waiting for the next VR frame.", "ready");
+    return;
+  }
+  const pose = currentFrame.getViewerPose(referenceSpace);
+  if (!pose) {
+    setStatus("Recenter: viewer pose unavailable this frame.", "error");
+    return;
+  }
+  const matrix = pose.transform.matrix;
+  let forwardX = -matrix[8];
+  let forwardZ = -matrix[10];
+  const length = Math.hypot(forwardX, forwardZ);
+  if (length < 1e-4) {
+    forwardX = 0;
+    forwardZ = -1;
+  } else {
+    forwardX /= length;
+    forwardZ /= length;
+  }
+  const yaw = Math.atan2(-forwardX, -forwardZ);
+  const position = pose.transform.position;
+  carTransform = mat4Mul(
+    mat4Translation(position.x + forwardX * 2, 0, position.z + forwardZ * 2),
+    mat4RotationY(yaw),
+  );
+  setStatus("Recentered: car placed 2 m ahead at floor level.", "ready");
+}
+
+function recenterFlat() {
+  previewEye = [...PREVIEW_EYE];
+  previewTarget = [...PREVIEW_TARGET];
+  carTransform = new Float32Array(identity);
+  setStatus("Flat preview recentered: car centered ahead.", "ready");
+}
+
+function recenterView() {
+  if (session) {
+    recenterXR();
+  } else {
+    recenterFlat();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -803,8 +867,21 @@ async function probeWebGPU() {
 function wireUI() {
   enterButton.addEventListener("click", enterVR);
   exitButton.addEventListener("click", exitVR);
+  recenterButton.addEventListener("click", recenterView);
   probeButton.addEventListener("click", probeWebGPU);
   ffrToggle.addEventListener("change", applyFixedFoveation);
+
+  let lastCanvasTap = 0;
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.button > 0) return;
+    const now = performance.now();
+    if (now - lastCanvasTap < 350) {
+      lastCanvasTap = 0;
+      recenterView();
+    } else {
+      lastCanvasTap = now;
+    }
+  });
 
   hudCollapse.addEventListener("click", () => {
     hud.classList.add("collapsed");
