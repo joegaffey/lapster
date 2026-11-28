@@ -34,7 +34,9 @@ differ from desktop Chrome:
   `getDigitalGoodsService` so it only runs in the installed PWA; a flat browser tab
   keeps an Enter VR button.
 - WebXR requires HTTPS (secure context).
-- Quest Browser does not support `display: fullscreen` for PWA installability; use
+- Quest Browser does not support `display: fullscreen` for PWA installability; Meta
+  requires `display` to be `standalone` or `minimal-ui` and does not support other
+  values (<https://developers.meta.com/vr/documentation/web/pwa-gs/>); use
   `standalone`.
 - Background execution, push, and storage are constrained/experimental on Quest;
   the experience must not depend on them.

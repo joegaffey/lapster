@@ -152,8 +152,10 @@ Rust/wgpu renderer presents to XR eye textures — is deferred to T2.
   [MDN permissions](https://developer.mozilla.org/en-US/docs/Web/API/WebXR_Device_API/Permissions_and_security),
   [MDN requestSession](https://developer.mozilla.org/en-US/docs/Web/API/XRSystem/requestSession).
 - Quest Browser does not support `display: fullscreen` for PWA installability;
-  use `standalone`. The current shared manifest uses `standalone` but
-  `orientation: any`; a VR entry should be landscape.
+  Meta requires `display` to be `standalone` or `minimal-ui` and does not support
+  other values: <https://developers.meta.com/vr/documentation/web/pwa-gs/>. The
+  current shared manifest uses `standalone` but `orientation: any`; a VR entry
+  should be landscape.
 - Background execution/push/storage are constrained. Meta's release notes list
   Background Fetch as enabled and Push Notifications as experimental/not available
   to all users: <https://latest.developers.meta.com/horizon/release-notes/web/>.
