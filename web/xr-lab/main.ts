@@ -29,6 +29,7 @@ const setClass = (id, value) => {
 };
 
 const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+const RECENTER_MARKER_LOCAL = [0, 1.05, -1.6];
 
 function mat4Mul(a, b) {
   const out = new Float32Array(16);
@@ -342,6 +343,11 @@ function drawScene(projection, viewMatrix, frame, viewerPose) {
     car(mat4Mul(mat4Translation(-0.34, 0.98, -0.72), mat4RotationX(-0.35))),
     [0.72, 0.78, 0.85, 1],
   );
+  // Gaze-dwell recenter marker above the nose, in front of the driver.
+  drawBox(
+    car(mat4Mul(mat4Translation(...RECENTER_MARKER_LOCAL), mat4Scale(0.16, 0.16, 0.16))),
+    [0.35, 0.95, 1, 1],
+  );
 
   if (session && frame && viewerPose && referenceSpace) {
     for (const source of Array.from(session.inputSources)) {
@@ -381,6 +387,7 @@ let lastFrameTime = 0;
 let emaFrameMs = 0;
 let frameCounter = 0;
 let currentFrame = null;
+let pendingXRRecenter = false;
 
 function setStatus(message, kind = "") {
   statusBox.textContent = message;
@@ -536,6 +543,11 @@ function onXRFrame(time, frame) {
   if (!viewerPose) return;
   currentFrame = frame;
 
+  if (pendingXRRecenter) {
+    pendingXRRecenter = false;
+    recenterXR();
+  }
+  updateGazeDwell(viewerPose, time);
   updateTiming(time);
   const layer = session.renderState.baseLayer;
   gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
@@ -567,6 +579,9 @@ function onSessionEnd() {
   glLayer = null;
   currentFrame = null;
   carTransform = new Float32Array(identity);
+  pendingXRRecenter = false;
+  dwellStartedAt = 0;
+  dwellArmed = true;
   lastFrameTime = 0;
   emaFrameMs = 0;
   frameCounter = 0;
@@ -618,8 +633,13 @@ async function enterVR() {
 
     referenceSpace = await session.requestReferenceSpace("local-floor");
     session.addEventListener("end", onSessionEnd);
+    session.addEventListener("select", () => recenterXR());
     session.addEventListener("inputsourceschange", () => {
       text("inputs", describeInputs(session?.inputSources, currentFrame));
+    });
+    referenceSpace.addEventListener("reset", () => {
+      pendingXRRecenter = true;
+      setStatus("Runtime recentered the reference space; aligning the car…", "ready");
     });
 
     setupFrameRate(session);
@@ -630,6 +650,9 @@ async function enterVR() {
     text("frame-time", "measuring…");
     exitButton.disabled = false;
     previewActive = false;
+    pendingXRRecenter = false;
+    dwellStartedAt = 0;
+    dwellArmed = true;
     lastFrameTime = 0;
     emaFrameMs = 0;
     frameCounter = 0;
@@ -713,7 +736,52 @@ function startPreview() {
 }
 
 // ---------------------------------------------------------------------------
-// Recenter: one-shot reset/reposition from a HUD button or a canvas double-tap.
+// Recenter: one-shot reset/reposition from a HUD button, canvas double-tap,
+// XR trigger, gaze dwell, or a runtime reference-space reset.
+
+const DWELL_LOOK_COS = Math.cos((5 * Math.PI) / 180);
+const DWELL_REARM_COS = Math.cos((8 * Math.PI) / 180);
+const DWELL_MS = 1200;
+let dwellStartedAt = 0;
+let dwellArmed = true;
+
+function markerWorldPosition() {
+  const matrix = carTransform;
+  const [x, y, z] = RECENTER_MARKER_LOCAL;
+  return [
+    matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12],
+    matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13],
+    matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14],
+  ];
+}
+
+function updateGazeDwell(viewerPose, time) {
+  if (!viewerPose) return;
+  const matrix = viewerPose.transform.matrix;
+  const position = viewerPose.transform.position;
+  const forward = normalize([-matrix[8], -matrix[9], -matrix[10]]);
+  const marker = markerWorldPosition();
+  const toMarker = normalize([
+    marker[0] - position.x,
+    marker[1] - position.y,
+    marker[2] - position.z,
+  ]);
+  const facing = dot(forward, toMarker);
+  if (!dwellArmed) {
+    if (facing < DWELL_REARM_COS) dwellArmed = true;
+    return;
+  }
+  if (facing < DWELL_LOOK_COS) {
+    dwellStartedAt = 0;
+    return;
+  }
+  if (!dwellStartedAt) dwellStartedAt = time;
+  if (time - dwellStartedAt >= DWELL_MS) {
+    dwellStartedAt = 0;
+    dwellArmed = false;
+    recenterXR();
+  }
+}
 
 function recenterXR() {
   if (!session || !referenceSpace || !currentFrame) {
@@ -742,6 +810,8 @@ function recenterXR() {
     mat4Translation(position.x + forwardX * 2, 0, position.z + forwardZ * 2),
     mat4RotationY(yaw),
   );
+  dwellStartedAt = 0;
+  dwellArmed = false;
   setStatus("Recentered: car placed 2 m ahead at floor level.", "ready");
 }
 
@@ -749,6 +819,8 @@ function recenterFlat() {
   previewEye = [...PREVIEW_EYE];
   previewTarget = [...PREVIEW_TARGET];
   carTransform = new Float32Array(identity);
+  dwellStartedAt = 0;
+  dwellArmed = true;
   setStatus("Flat preview recentered: car centered ahead.", "ready");
 }
 
