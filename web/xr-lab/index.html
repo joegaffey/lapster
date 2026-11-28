@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Permissions-Policy" content="xr-spatial-tracking=(self)" />
+    <link rel="manifest" href="../manifest.webmanifest" />
+    <meta name="theme-color" content="#080a0d" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Lapster XR Lab" />
+    <link rel="icon" href="../icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="../icons/icon-192.png" />
+    <title>Lapster — XR Lab (T1)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #080a0d;
+        color: #e6e8eb;
+      }
+      #view {
+        position: fixed;
+        inset: 0;
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      #hud {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        z-index: 10;
+        width: min(380px, calc(100vw - 24px));
+        max-height: calc(100vh - 24px);
+        overflow: auto;
+        padding: 14px 16px 16px;
+        border: 1px solid #2a303a;
+        border-radius: 4px;
+        background: rgba(10, 13, 17, 0.92);
+        backdrop-filter: blur(8px);
+        font-size: 11px;
+        line-height: 1.5;
+      }
+      #hud.collapsed {
+        display: none;
+      }
+      #hud-toggle {
+        position: fixed;
+        top: 12px;
+        right: 12px;
+        z-index: 11;
+        padding: 6px 10px;
+        border: 1px solid #2a303a;
+        border-radius: 3px;
+        background: rgba(10, 13, 17, 0.92);
+        color: #e6e8eb;
+        font: inherit;
+        font-size: 11px;
+        cursor: pointer;
+        backdrop-filter: blur(8px);
+      }
+      #hud-toggle[hidden] {
+        display: none;
+      }
+      .head-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 15px;
+        letter-spacing: 0.02em;
+      }
+      .subtitle {
+        margin: 2px 0 0;
+        color: #8f9bab;
+        font-size: 10px;
+      }
+      #hud-collapse {
+        padding: 3px 7px;
+        border: 1px solid #3a4350;
+        border-radius: 3px;
+        background: #151a21;
+        color: #cbd5e1;
+        font: inherit;
+        font-size: 10px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      h2 {
+        margin: 13px 0 5px;
+        font-size: 9px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        color: #8f9bab;
+      }
+      .status {
+        margin-top: 10px;
+        padding: 7px 9px;
+        border: 1px solid #3a4350;
+        border-radius: 3px;
+        background: #10151b;
+        color: #fbbf24;
+        overflow-wrap: anywhere;
+      }
+      .status.ready {
+        border-color: #14532d;
+        color: #34d399;
+      }
+      .status.error {
+        border-color: #7f1d1d;
+        color: #f87171;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      button.primary,
+      .actions button {
+        padding: 7px 11px;
+        border: 1px solid #3a4350;
+        border-radius: 3px;
+        background: #151a21;
+        color: #cbd5e1;
+        font: inherit;
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .actions button:hover:not(:disabled) {
+        background: #1c2430;
+      }
+      button.primary {
+        border-color: #0e7490;
+        background: #082f3a;
+        color: #a5f3fc;
+      }
+      button.primary:hover:not(:disabled) {
+        background: #0b3b4a;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid #38bdf8;
+        outline-offset: 1px;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 2px 12px;
+        margin: 0;
+      }
+      dt {
+        color: #8f9bab;
+      }
+      dd {
+        margin: 0;
+        text-align: right;
+        overflow-wrap: anywhere;
+        font-variant-numeric: tabular-nums;
+      }
+      dd.ok {
+        color: #34d399;
+      }
+      dd.bad {
+        color: #f87171;
+      }
+      dd.warn {
+        color: #fbbf24;
+      }
+      .multi {
+        margin: 0;
+        padding: 6px 8px;
+        border: 1px solid #232a33;
+        border-radius: 3px;
+        background: #0c1015;
+        color: #cbd5e1;
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+        min-height: 1.5em;
+      }
+      .toggle {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        margin-top: 8px;
+        color: #9aa4b2;
+      }
+      .toggle input {
+        accent-color: #38bdf8;
+      }
+      .error {
+        margin-top: 10px;
+        padding: 7px 9px;
+        border: 1px solid #7f1d1d;
+        border-radius: 3px;
+        background: rgba(127, 29, 29, 0.24);
+        color: #fca5a5;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+      .hint {
+        margin: 10px 0 0;
+        color: #667080;
+        font-size: 10px;
+        line-height: 1.55;
+      }
+      .hint a {
+        color: #9aa4b2;
+      }
+      @media (max-width: 720px) {
+        #hud {
+          top: 8px;
+          left: 8px;
+          width: calc(100vw - 16px);
+          max-height: 58vh;
+        }
+        #hud-toggle {
+          top: 8px;
+          right: 8px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" aria-label="Seated car scene rendered with WebGL2 and WebXR"></canvas>
+
+    <button id="hud-toggle" type="button" aria-expanded="true" aria-controls="hud" hidden>
+      Controls
+    </button>
+
+    <main id="hud">
+      <div class="head-row">
+        <div>
+          <h1>XR Lab — T1</h1>
+          <p class="subtitle">WebGL2 + WebXR · seated 6DoF · no production integration</p>
+        </div>
+        <button id="hud-collapse" type="button">Hide UI</button>
+      </div>
+
+      <div id="status" class="status">Starting…</div>
+
+      <div class="actions">
+        <button id="enter" class="primary" type="button" disabled>Enter VR</button>
+        <button id="exit" type="button" disabled>Exit VR</button>
+        <button id="probe" type="button">Probe WebGPU-XR</button>
+      </div>
+
+      <h2>Support</h2>
+      <dl>
+        <dt>navigator.xr</dt>
+        <dd id="support-xr">…</dd>
+        <dt>immersive-vr</dt>
+        <dd id="support-immersive">…</dd>
+        <dt>Secure context</dt>
+        <dd id="support-secure">…</dd>
+        <dt>Standalone / PWA</dt>
+        <dd id="support-standalone">…</dd>
+        <dt>Installed hint</dt>
+        <dd id="support-pwa-hint">…</dd>
+        <dt>WebGPU</dt>
+        <dd id="support-webgpu">…</dd>
+        <dt>XRGPUBinding</dt>
+        <dd id="support-xrgpu">…</dd>
+        <dt>Gamepad API</dt>
+        <dd id="support-gamepad">…</dd>
+        <dt>WebHID</dt>
+        <dd id="support-hid">…</dd>
+        <dt>WebGL2</dt>
+        <dd id="support-gl">…</dd>
+      </dl>
+
+      <h2>Session</h2>
+      <dl>
+        <dt>State</dt>
+        <dd id="session-state">idle</dd>
+        <dt>Supported rates</dt>
+        <dd id="rate-supported">—</dd>
+        <dt>Target rate</dt>
+        <dd id="rate-target">—</dd>
+        <dt>Nominal rate</dt>
+        <dd id="rate-current">—</dd>
+        <dt>Fixed foveation</dt>
+        <dd id="ffr-value">—</dd>
+      </dl>
+      <label class="toggle">
+        <input id="ffr" type="checkbox" checked />
+        Apply fixed foveation 0.5
+      </label>
+
+      <h2>Performance</h2>
+      <dl>
+        <dt>Frame time</dt>
+        <dd id="frame-time">—</dd>
+        <dt>Eye resolution</dt>
+        <dd id="eye-res">—</dd>
+      </dl>
+
+      <h2>Head pose</h2>
+      <dl>
+        <dt>Position</dt>
+        <dd id="head-pos">—</dd>
+        <dt>Orientation</dt>
+        <dd id="head-rot">—</dd>
+      </dl>
+
+      <h2>Input sources</h2>
+      <div id="inputs" class="multi">—</div>
+
+      <h2>Gamepads / wheel</h2>
+      <div id="gamepads" class="multi">—</div>
+
+      <h2>WebGPU-XR probe</h2>
+      <div id="gpu-probe" class="multi">Not run.</div>
+
+      <div id="error" class="error" role="alert" hidden></div>
+
+      <p class="hint">
+        Flat page only. The 2D panel is not visible inside the headset; use it in the
+        mirrored tab, after exiting, or through Chrome remote debugging. Debug ring is a
+        placeholder for a future cockpit wheel. <a href="../">Back to Lapster</a>.
+      </p>
+    </main>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
