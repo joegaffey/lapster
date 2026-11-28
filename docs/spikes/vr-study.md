@@ -501,11 +501,12 @@ Then update the `docs/adr/README.md` index with both entries (status Proposed).
 | Command | Passed | Notes |
 |---|---|---|
 | `./web/node_modules/.bin/esbuild web/xr-lab/main.ts --bundle --format=esm --outfile=web/xr-lab/main.js --external:../pkg/*` | Yes | 25.4 KB; matches the proposed build entry |
-| Headless Chromium load via Playwright (flat preview, panel, probe) | Yes | ~60 Hz preview, WebGL2 ANGLE/Vulkan, no page errors; 404 only for icon in temp harness |
+| Headless Chromium load via Playwright (flat preview, panel, probe) | Yes | ~60 Hz preview, WebGL2 ANGLE/Vulkan; final run had no page errors (an earlier temp-harness run 404'd the icon) |
 | `git diff --cached --check` (lab code) | Yes | No whitespace errors |
 | `git diff --check` (docs) | Yes | No whitespace errors |
+| `git diff --check origin/dev...HEAD` | Yes | No whitespace errors across the spike diff |
+| `npm --prefix web test` | Yes | 136/136 unit tests pass; the lab is additive |
 | `npm --prefix web run build:viewer` | Not run | Needs the architect build entry and a full Rust/wasm build; the architect runs the full gate |
-| `npm --prefix web test` | Not run | No shared source/test changes; the lab is additive |
 
 T1 is a manual hardware test on Quest/PC; the headless run only proves the flat
 WebGL2 path and capability panel. 90 Hz is not meaningful for the toy scene.
