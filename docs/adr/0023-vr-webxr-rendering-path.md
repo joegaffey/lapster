@@ -3,13 +3,8 @@
 - Status: Proposed
 - Date: 2026-11-28
 - Deciders: architect, product owner (technical)
-- Related: `docs/spikes/vr-study.md`, ADR draft `docs/spikes/vr-study-adr-0024.md`,
+- Related: `docs/spikes/vr-study.md`, `docs/adr/0024-vr-pwa-and-drive-integration.md`,
   `web/xr-lab/`, `docs/art-style.md` §10, ADR-0009 (spike subagent)
-- Intended path: `docs/adr/0023-vr-webxr-rendering-path.md`
-
-> Draft stored under `docs/spikes/` because `docs/adr/` is architect-owned in this
-> repository's permission model. The architect moves this file to the intended path,
-> updates `docs/adr/README.md`, and accepts/rejects it.
 
 ## Context
 
