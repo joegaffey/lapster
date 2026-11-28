@@ -450,17 +450,17 @@ establish the production rendering path.
   - `web/xr-lab/main.ts` — WebGL2 + WebXR lab; generated `main.js` is ignored.
   - `web/.gitignore` — ignores `xr-lab/main.js`.
   - `docs/spikes/vr-study.md` — this report.
-  - `docs/spikes/vr-study-adr-0023.md` — proposed ADR draft (rendering path).
-  - `docs/spikes/vr-study-adr-0024.md` — proposed ADR draft (PWA/Drive).
+  - `docs/adr/0023-vr-webxr-rendering-path.md` — Proposed ADR (rendering path).
+  - `docs/adr/0024-vr-pwa-and-drive-integration.md` — Proposed ADR (PWA/Drive).
 - Summary: a tryable WebGL2/WebXR seated-cockpit lab with support detection,
   frame-rate/foveation controls, controller/head-pose diagnostics, and a
   WebGPU-XR capability probe.
 
-### Architect-owned build-config patch (blocked for the spike)
+### Architect integration
 
 The spike role and sandbox forbid editing `web/scripts/**` and `docs/adr/**`.
-The lab will not be copied into the dev preview until the architect applies these
-two build entries. They are small and match the existing pattern.
+The architect applied these two build entries and moved the ADR drafts into
+`docs/adr/` before deploying the dev preview.
 
 `web/scripts/build-viewer.sh`, after the wheel-lab esbuild line (line ~68):
 
@@ -486,17 +486,13 @@ Optional launcher entry (root `index.html`, under Tools):
 +          </a>
 ```
 
-### ADR drafts (blocked for the spike)
+### ADRs (Proposed)
 
-`docs/adr/**` is architect-owned and denied to the spike. The complete Proposed
-drafts are in:
+`docs/adr/**` is architect-owned and denied to the spike. The architect moved the
+drafts into the ADR directory and indexed them:
 
-- `docs/spikes/vr-study-adr-0023.md`
-  → move to `docs/adr/0023-vr-webxr-rendering-path.md`
-- `docs/spikes/vr-study-adr-0024.md`
-  → move to `docs/adr/0024-vr-pwa-and-drive-integration.md`
-
-Then update the `docs/adr/README.md` index with both entries (status Proposed).
+- `docs/adr/0023-vr-webxr-rendering-path.md` — Proposed.
+- `docs/adr/0024-vr-pwa-and-drive-integration.md` — Proposed.
 
 ## Verification
 
