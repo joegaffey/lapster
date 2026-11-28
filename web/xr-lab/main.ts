@@ -503,7 +503,6 @@ function setupFrameRate(targetSession) {
 }
 
 function updateXRPanel(frame, pose, layer, eyeWidth, eyeHeight) {
-  updateTiming(performance.now());
   text("frame-time", frameTimeText());
   text(
     "eye-res",
@@ -627,6 +626,13 @@ async function enterVR() {
   } catch (error) {
     enterButton.disabled = !(immersiveSupported && window.isSecureContext);
     showError(error);
+    if (session) {
+      try {
+        await session.end();
+      } catch {
+        // Session may already have ended.
+      }
+    }
     session = null;
     referenceSpace = null;
     glLayer = null;

@@ -366,7 +366,7 @@ frame time and any Quest-specific limitations.
 
 ### T1 local findings
 
-- The xr-lab bundle compiles with esbuild (25.3 KB).
+- The xr-lab bundle compiles with esbuild (25.4 KB).
 - A headless Chromium load via Playwright rendered the flat WebGL2 preview at
   ~60 Hz (16.66 ms) with ANGLE/Vulkan, populated the support panel, and produced
   no page errors. The only 404 was the icon in a temporary harness that did not
@@ -441,7 +441,8 @@ establish the production rendering path.
 - Branch: `spike/vr-study`
 - Commits:
   - `d4fa7e6` — `spike(vr-study): add WebGL2 WebXR T1 lab`
-  - (docs commit containing this report and the ADR drafts follows)
+  - `9a334e4` — `spike(vr-study): add VR feasibility report and ADR drafts`
+  - this commit — XR frame-timing fix and report refresh
 - Files:
   - `web/xr-lab/index.html` — flat page, panel, Enter/Exit/Probe controls.
   - `web/xr-lab/main.ts` — WebGL2 + WebXR lab; generated `main.js` is ignored.
@@ -499,7 +500,7 @@ Then update the `docs/adr/README.md` index with both entries (status Proposed).
 
 | Command | Passed | Notes |
 |---|---|---|
-| `./web/node_modules/.bin/esbuild web/xr-lab/main.ts --bundle --format=esm --outfile=web/xr-lab/main.js --external:../pkg/*` | Yes | 25.3 KB; matches the proposed build entry |
+| `./web/node_modules/.bin/esbuild web/xr-lab/main.ts --bundle --format=esm --outfile=web/xr-lab/main.js --external:../pkg/*` | Yes | 25.4 KB; matches the proposed build entry |
 | Headless Chromium load via Playwright (flat preview, panel, probe) | Yes | ~60 Hz preview, WebGL2 ANGLE/Vulkan, no page errors; 404 only for icon in temp harness |
 | `git diff --cached --check` (lab code) | Yes | No whitespace errors |
 | `git diff --check` (docs) | Yes | No whitespace errors |
