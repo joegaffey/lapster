@@ -16,6 +16,8 @@ use wasm_bindgen::prelude::*;
 use wgpu::util::DeviceExt;
 
 const MAX_VIEWS: usize = 2;
+const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 const CLEAR: wgpu::Color = wgpu::Color {
     r: 0.02,
     g: 0.02,
@@ -55,6 +57,10 @@ struct ExternalTarget {
     // is a no-op for external framebuffers, so wgpu never deletes the XR layer.
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
+    // wgpu-owned depth, attached to the external FBO by the existing HAL
+    // depth-attachment path. Hardware must confirm the XR layer accepts it.
+    _depth_texture: wgpu::Texture,
+    depth_view: wgpu::TextureView,
     width: u32,
     height: u32,
 }
@@ -101,7 +107,7 @@ pub async fn probe_init(canvas: web_sys::HtmlCanvasElement) -> Result<String, Js
     // XRWebGLLayer's color attachment is an RGBA8 texture on the WebGL2
     // baseline. Keep the pipeline format fixed so the same pipeline can target
     // both a test FBO and the XR layer.
-    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let format = COLOR_FORMAT;
     let scene = build_scene(&device, format);
     let adapter_info = format!("{:?} · {}", info.backend, info.name);
 
@@ -229,7 +235,14 @@ pub fn render_external(
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -259,10 +272,11 @@ pub fn render_external(
         probe.frames += 1;
 
         Ok(format!(
-            "external-framebuffer={}x{} format={:?} views={} frame={} target={}",
+            "external-framebuffer={}x{} format={:?} depth={:?} views={} frame={} target={}",
             width,
             height,
             probe.format,
+            DEPTH_FORMAT,
             views,
             probe.frames,
             if recreate { "created" } else { "reused" },
@@ -326,10 +340,24 @@ fn create_external_target(
     };
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
+    let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("external-framebuffer-depth"),
+        size: desc.size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+
     Ok(ExternalTarget {
         framebuffer: framebuffer.clone(),
         _texture: texture,
         view,
+        _depth_texture: depth_texture,
+        depth_view,
         width,
         height,
     })
@@ -397,7 +425,13 @@ fn build_scene(device: &wgpu::Device, format: wgpu::TextureFormat) -> Scene {
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: None,
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
@@ -431,7 +465,13 @@ fn build_scene(device: &wgpu::Device, format: wgpu::TextureFormat) -> Scene {
             polygon_mode: wgpu::PolygonMode::Fill,
             conservative: false,
         },
-        depth_stencil: None,
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,

@@ -321,6 +321,7 @@ async function runSelfTest() {
     upright: bottomOccupancy > topOccupancy,
     complete,
     glError,
+    depthFormat: "depth24plus",
     passed:
       complete &&
       glError === 0 &&
@@ -372,7 +373,7 @@ function updateStats() {
     lines.push(`fixedFoveation: ${xr.layer.fixedFoveation ?? "n/a"}`);
   }
   lines.push("MSAA: off (external FBO is sample_count=1; no resolve copy)");
-  lines.push("format: rgba8unorm; depth: not attached to the XR FBO");
+  lines.push("format: rgba8unorm; depth: depth24plus (wgpu-owned, attached by the HAL)");
   setStats(lines.join("\n"));
 }
 
