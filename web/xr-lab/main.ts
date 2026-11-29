@@ -135,7 +135,7 @@ in vec3 aNormal;
 uniform mat4 uProjection;
 uniform mat4 uView;
 uniform mat4 uModel;
-uniform float uShade;
+uniform highp float uShade;
 out vec3 vNormal;
 void main() {
   vec4 world = uModel * vec4(aPosition, 1.0);
@@ -147,7 +147,7 @@ const FRAGMENT_SHADER = `#version 300 es
 precision mediump float;
 in vec3 vNormal;
 uniform vec4 uColor;
-uniform float uShade;
+uniform highp float uShade;
 out vec4 outColor;
 void main() {
   float light = 1.0;
