@@ -3899,7 +3899,7 @@ mod external_xr {
     use super::*;
     use crate::renderer::{ExternalView, Renderer};
     use crate::scene::Scene;
-    use crate::tuning::GpuTuning;
+    use crate::tuning::{CameraTuning, GpuTuning};
     use glam::{Mat4, Vec3};
 
     const EXTERNAL_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -3912,6 +3912,13 @@ mod external_xr {
     const XR_EYE_HEIGHT: f32 = 1.4;
     const XR_LOOK_HEIGHT: f32 = 1.0;
     const XR_FOV_Y: f32 = 1.0;
+    /// Side mode places the car closer and to the left of the local-floor
+    /// origin, so the standing eye at the origin looks along its right flank
+    /// from 2.2 m out. Expressing the requested right-eye offset on the car
+    /// keeps the flat self-test and the XR local-floor camera in agreement.
+    const XR_SIDE_CAR_X: f32 = -2.2;
+    const XR_SIDE_CAR_Z: f32 = -3.3;
+    const XR_SIDE_LOOK_HEIGHT: f32 = 0.75;
 
     struct ExternalTarget {
         framebuffer: web_sys::WebGlFramebuffer,
@@ -3931,6 +3938,124 @@ mod external_xr {
         fov_y: f32,
     }
 
+    /// Presentation camera presets for the external/VR viewer. All presets use
+    /// the same rigid scene world -> XR local-floor transform, so the flat
+    /// self-test and the headset see the same framing.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ViewMode {
+        Chase,
+        Side,
+        Cockpit,
+        Bonnet,
+    }
+
+    impl ViewMode {
+        fn parse(mode: &str) -> Option<Self> {
+            if mode.eq_ignore_ascii_case("chase") {
+                Some(Self::Chase)
+            } else if mode.eq_ignore_ascii_case("side") {
+                Some(Self::Side)
+            } else if mode.eq_ignore_ascii_case("cockpit") {
+                Some(Self::Cockpit)
+            } else if mode.eq_ignore_ascii_case("bonnet") {
+                Some(Self::Bonnet)
+            } else {
+                None
+            }
+        }
+
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Chase => "chase",
+                Self::Side => "side",
+                Self::Cockpit => "cockpit",
+                Self::Bonnet => "bonnet",
+            }
+        }
+    }
+
+    /// Build the rigid scene world -> local-floor transform that puts the car
+    /// origin at `car_origin` with its forward axis on local-floor -Z.
+    fn car_scene_transform(car_world: Mat4, car_origin: Vec3) -> Mat4 {
+        let (_, car_rotation, car_translation) = car_world.to_scale_rotation_translation();
+        Mat4::from_translation(car_origin)
+            * Mat4::from_quat(car_rotation.inverse())
+            * Mat4::from_translation(-car_translation)
+    }
+
+    /// Per-mode car placement plus the flat local-floor camera.
+    fn mode_framing(mode: ViewMode, car_world: Mat4) -> (Mat4, FlatCamera) {
+        match mode {
+            ViewMode::Chase => {
+                let car_origin = Vec3::new(0.0, 0.0, -XR_CAR_DISTANCE);
+                (
+                    car_scene_transform(car_world, car_origin),
+                    FlatCamera {
+                        eye: [0.0, XR_EYE_HEIGHT, 0.0],
+                        target: [0.0, XR_LOOK_HEIGHT, -XR_CAR_DISTANCE],
+                        fov_y: XR_FOV_Y,
+                    },
+                )
+            }
+            ViewMode::Side => {
+                let car_origin = Vec3::new(XR_SIDE_CAR_X, 0.0, XR_SIDE_CAR_Z);
+                (
+                    car_scene_transform(car_world, car_origin),
+                    FlatCamera {
+                        eye: [0.0, XR_EYE_HEIGHT, 0.0],
+                        target: [car_origin.x, XR_SIDE_LOOK_HEIGHT, car_origin.z],
+                        fov_y: XR_FOV_Y,
+                    },
+                )
+            }
+            ViewMode::Cockpit => {
+                let shot = CameraTuning::default().cockpit;
+                (
+                    car_scene_transform(car_world, Vec3::ZERO),
+                    FlatCamera {
+                        eye: shot.eye,
+                        target: shot.target,
+                        fov_y: shot.fov_y,
+                    },
+                )
+            }
+            ViewMode::Bonnet => {
+                let shot = CameraTuning::default().bonnet;
+                (
+                    car_scene_transform(car_world, Vec3::ZERO),
+                    FlatCamera {
+                        eye: shot.eye,
+                        target: shot.target,
+                        fov_y: shot.fov_y,
+                    },
+                )
+            }
+        }
+    }
+
+    fn scene_camera_for(scene_transform: &Mat4, flat_camera: &FlatCamera) -> Camera {
+        let inverse = scene_transform.inverse();
+        Camera {
+            eye: inverse
+                .transform_point3(Vec3::from_array(flat_camera.eye))
+                .to_array(),
+            target: inverse
+                .transform_point3(Vec3::from_array(flat_camera.target))
+                .to_array(),
+            fov_y: flat_camera.fov_y,
+        }
+    }
+
+    /// Optional `?camera=chase|side|cockpit|bonnet` used by the headless checks
+    /// (the page buttons call `set_camera_mode` directly).
+    fn query_view_mode() -> Option<ViewMode> {
+        let search = web_sys::window()?.location().search().ok()?;
+        let params = web_sys::UrlSearchParams::new_with_str(&search).ok()?;
+        params
+            .get("camera")
+            .and_then(|value| ViewMode::parse(&value))
+    }
+
     /// Production-scene renderer for a caller-owned external framebuffer.
     #[wasm_bindgen]
     pub struct ExternalViewer {
@@ -3942,6 +4067,8 @@ mod external_xr {
         /// origin without rebuilding the scene.
         scene_transform: Mat4,
         flat_camera: FlatCamera,
+        view_mode: ViewMode,
+        car_world: Mat4,
         frames: u32,
     }
 
@@ -3952,12 +4079,14 @@ mod external_xr {
         /// and create the external renderer.
         ///
         /// The scene is brought into XR local-floor space through a rigid
-        /// `scene_transform`: the car lands [`XR_CAR_DISTANCE`] metres ahead of
-        /// the origin with its forward axis on world -Z. The flat self-test uses
-        /// the same local-floor framing, so the preview and a headset agree.
+        /// `scene_transform` selected by the initial camera preset (default
+        /// chase: the car lands [`XR_CAR_DISTANCE`] metres ahead of the origin
+        /// with its forward axis on world -Z). The flat self-test uses the same
+        /// local-floor framing, so the preview and a headset agree.
         ///
-        /// Grass shader and grass-texture substitution are disabled here; the
-        /// page also passes `use_grass = false` on every external frame.
+        /// Grass shader, grass-texture substitution, and the outline/toon pass
+        /// are disabled here; the page also passes `use_grass = false` on every
+        /// external frame.
         pub async fn create(
             canvas: web_sys::HtmlCanvasElement,
             track_pack_bytes: js_sys::Uint8Array,
@@ -4030,26 +4159,11 @@ mod external_xr {
             // origin lands `XR_CAR_DISTANCE` ahead of (0, floor, 0).
             let car_world = crate::garage::car_transform(&metadata)
                 .map_err(|error| JsValue::from_str(&error))?;
-            let (_, car_rotation, car_translation) = car_world.to_scale_rotation_translation();
-            let scene_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, -XR_CAR_DISTANCE))
-                * Mat4::from_quat(car_rotation.inverse())
-                * Mat4::from_translation(-car_translation);
-            let flat_camera = FlatCamera {
-                eye: [0.0, XR_EYE_HEIGHT, 0.0],
-                target: [0.0, XR_LOOK_HEIGHT, -XR_CAR_DISTANCE],
-                fov_y: XR_FOV_Y,
-            };
-            let scene_camera = Camera {
-                eye: scene_transform
-                    .inverse()
-                    .transform_point3(Vec3::from_array(flat_camera.eye))
-                    .to_array(),
-                target: scene_transform
-                    .inverse()
-                    .transform_point3(Vec3::from_array(flat_camera.target))
-                    .to_array(),
-                fov_y: flat_camera.fov_y,
-            };
+            // `?camera=...` lets the headless checks exercise each preset; the
+            // page buttons use `set_camera_mode` instead.
+            let view_mode = query_view_mode().unwrap_or(ViewMode::Chase);
+            let (scene_transform, flat_camera) = mode_framing(view_mode, car_world);
+            let scene_camera = scene_camera_for(&scene_transform, &flat_camera);
 
             let mut renderer = Renderer::new_external(
                 canvas,
@@ -4060,6 +4174,8 @@ mod external_xr {
             )
             .await?;
             renderer.set_lines_visible(false);
+            // External/VR presentation: no outline/toon by default.
+            renderer.set_outline_enabled(false);
             renderer.set_baked_region(collision_center, region_half, ground_y);
             renderer.set_shadow_focus(shadow_focus, TRACK_SHADOW_EXTENT);
             renderer.set_grass_center_xz(scene_camera.eye[0], scene_camera.eye[2]);
@@ -4085,6 +4201,8 @@ mod external_xr {
                 debug_info,
                 scene_transform,
                 flat_camera,
+                view_mode,
+                car_world,
                 frames: 0,
             })
         }
@@ -4188,6 +4306,34 @@ mod external_xr {
             self.renderer.external_mode()
         }
 
+        /// Current presentation camera: `chase`, `side`, `cockpit`, or
+        /// `bonnet`.
+        pub fn camera_mode(&self) -> String {
+            self.view_mode.as_str().to_string()
+        }
+
+        /// Whether the outline/toon pass is enabled. Always `false` for the
+        /// external/VR presentation unless explicitly re-enabled.
+        pub fn toon(&self) -> bool {
+            self.renderer.outline_enabled()
+        }
+
+        /// Select a presentation camera and update the renderer camera so the
+        /// next flat self-test and XR frame use it.
+        pub fn set_camera_mode(&mut self, mode: &str) {
+            let Some(view_mode) = ViewMode::parse(mode) else {
+                return;
+            };
+            let (scene_transform, flat_camera) = mode_framing(view_mode, self.car_world);
+            let scene_camera = scene_camera_for(&scene_transform, &flat_camera);
+            self.view_mode = view_mode;
+            self.scene_transform = scene_transform;
+            self.flat_camera = flat_camera;
+            self.renderer
+                .set_grass_center_xz(scene_camera.eye[0], scene_camera.eye[2]);
+            self.renderer.set_camera(scene_camera);
+        }
+
         pub fn frames(&self) -> u32 {
             self.frames
         }
@@ -4198,8 +4344,8 @@ mod external_xr {
         }
 
         /// Camera used by the flat/offscreen self-test, expressed in the same
-        /// XR local-floor space as the headset pose: a cockpit-height eye with
-        /// the production car [`XR_CAR_DISTANCE`] metres ahead.
+        /// XR local-floor space as the headset pose. It tracks `camera_mode()`
+        /// so each preset can be verified headlessly.
         pub fn flat_camera(&self) -> String {
             serde_json::json!({
                 "eye": self.flat_camera.eye,

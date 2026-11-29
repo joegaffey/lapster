@@ -40,6 +40,20 @@
       }
       button.primary { border-color: #3b5bd0; background: #1c2a52; color: #dbe4ff; }
       button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .controls { align-items: center; gap: 8px; }
+      .control-label { color: var(--muted); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; }
+      .seg { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+      .seg button { padding: 8px 12px; }
+      .seg button.active, button.active { border-color: #3b5bd0; background: #1c2a52; color: #dbe4ff; }
+      select {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        padding: 9px 12px;
+        border-radius: 8px;
+        font: inherit;
+      }
+      #mode { margin-left: auto; }
       .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
       @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
       section {
@@ -66,16 +80,34 @@
       <h1>Lapster <code>sim-render</code> → <code>XRWebGLLayer</code> <span class="pill">T3c</span></h1>
       <p class="lede">
         Full production-scene probe for the <strong>single-renderer, no-flags</strong> path.
-        It builds the production Drive scene with <code>Scene::build_garage</code> (the real
-        Mazda RX-7 at the loop-spline track spawn), creates
+        It builds the production Drive scene with <code>Scene::build_garage</code> (a real
+        car pack at the loop-spline track spawn; default Mango MS7, Mazda RX-7
+        selectable), creates
         <code>Renderer::new_external</code> (WebGL2, RGBA8, no MSAA), and renders both eye
         viewports directly into <code>XRWebGLLayer.framebuffer</code> with grass disabled.
-        The XR local-floor origin is placed 6&nbsp;m behind the production car, so the car is
-        directly ahead in the headset and in the flat preview. No WebGPU, no
-        <code>XRGPUBinding</code>, no browser flags. <code>?selftest=1</code>
-        runs the headless-friendly offscreen readback check.
+        The XR local-floor origin is placed relative to the production car, so the car is
+        visible in the headset and in the flat preview. The default is <strong>Side</strong>
+        with the brighter <strong>Mango MS7</strong>; the camera buttons switch presets and
+        the car selector swaps packs. No WebGPU, no <code>XRGPUBinding</code>, no browser
+        flags. <code>?selftest=1</code> runs the headless-friendly offscreen readback check;
+        <code>?camera=</code> and <code>?car=</code> preselect the mode and car.
         <a href="./index.html">T3b probe</a> is unchanged.
       </p>
+      <div class="row controls">
+        <span class="control-label">Camera</span>
+        <div class="seg" role="group" aria-label="Camera mode">
+          <button class="cam" data-camera="chase" disabled>Chase</button>
+          <button class="cam active" data-camera="side" aria-pressed="true" disabled>Side</button>
+          <button class="cam" data-camera="cockpit" disabled>Cockpit</button>
+          <button class="cam" data-camera="bonnet" disabled>Bonnet</button>
+        </div>
+        <label class="control-label" for="car">Car</label>
+        <select id="car" disabled>
+          <option value="mango" selected>Mango MS7 (bright)</option>
+          <option value="mazda">Mazda RX-7</option>
+        </select>
+        <span class="pill" id="mode">camera: side · car: mango · toon=off</span>
+      </div>
       <div class="row">
         <button id="scenetest" class="primary" disabled>Run full-scene FBO test</button>
         <button id="enter" disabled>Enter VR</button>

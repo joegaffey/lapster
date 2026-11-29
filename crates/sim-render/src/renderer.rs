@@ -406,6 +406,10 @@ pub struct Renderer {
     debug_line_capacity: usize,
     debug_line_count: u32,
     debug_lines_visible: bool,
+    /// Draw the inverted-hull outline/toon pass in the track pass. On by
+    /// default for the production surface path; the external/XR wrapper turns
+    /// it off for a cleaner presentation.
+    outline_enabled: bool,
     camera: Camera,
     backend: String,
     surface_format: String,
@@ -1127,6 +1131,7 @@ impl Renderer {
             debug_line_capacity: 0,
             debug_line_count: 0,
             debug_lines_visible: false,
+            outline_enabled: true,
             camera: scene.camera,
             backend,
             surface_format,
@@ -1185,6 +1190,21 @@ impl Renderer {
 
     pub fn set_grass_shader_enabled(&mut self, enabled: bool) {
         self.grass_shader_enabled = enabled;
+    }
+
+    /// Enable or disable the inverted-hull outline/toon pass.
+    ///
+    /// Defaults to enabled so the production surface `render()` path keeps its
+    /// existing look. The external/XR wrapper disables it for the VR
+    /// presentation; `render_external()` honours the same flag.
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn set_outline_enabled(&mut self, enabled: bool) {
+        self.outline_enabled = enabled;
+    }
+
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn outline_enabled(&self) -> bool {
+        self.outline_enabled
     }
 
     pub fn set_grass_density(&mut self, density: f32) {
@@ -1698,21 +1718,23 @@ impl Renderer {
         stats.draws += 1;
         stats.triangles += 1;
 
-        pass.set_bind_group(0, camera_bind_group, &[]);
-        pass.set_pipeline(&self.outline_pipeline);
-        for mesh in &self.meshes {
-            if !mesh.visible {
-                continue;
+        if self.outline_enabled {
+            pass.set_bind_group(0, camera_bind_group, &[]);
+            pass.set_pipeline(&self.outline_pipeline);
+            for mesh in &self.meshes {
+                if !mesh.visible {
+                    continue;
+                }
+                let Some(outline) = &mesh.outline else {
+                    continue;
+                };
+                pass.set_bind_group(1, &mesh.model_bind_group, &[]);
+                pass.set_vertex_buffer(0, outline.vertex_buffer.slice(..));
+                pass.set_index_buffer(outline.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..outline.index_count, 0, 0..1);
+                stats.draws += 1;
+                stats.triangles += u64::from(outline.index_count / 3);
             }
-            let Some(outline) = &mesh.outline else {
-                continue;
-            };
-            pass.set_bind_group(1, &mesh.model_bind_group, &[]);
-            pass.set_vertex_buffer(0, outline.vertex_buffer.slice(..));
-            pass.set_index_buffer(outline.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..outline.index_count, 0, 0..1);
-            stats.draws += 1;
-            stats.triangles += u64::from(outline.index_count / 3);
         }
 
         pass.set_bind_group(
@@ -2084,13 +2106,14 @@ impl Renderer {
     #[allow(dead_code)] // Public seam for the XR page in the next packet.
     pub fn external_state(&self) -> String {
         format!(
-            "external-framebuffer={}x{} format={:?} depth={:?} msaa={} grass={} draws={} triangles={}",
+            "external-framebuffer={}x{} format={:?} depth={:?} msaa={} grass={} outline={} draws={} triangles={}",
             self.config.width,
             self.config.height,
             self.config.format,
             DEPTH_FORMAT,
             self.sample_count,
             if self.grass_shader_enabled { "on" } else { "off" },
+            if self.outline_enabled { "on" } else { "off" },
             self.last_external_stats.draws,
             self.last_external_stats.triangles,
         )

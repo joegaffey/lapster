@@ -39,6 +39,8 @@ fi
 # `assets/` is gitignored; the fixtures are the source of truth.
 mkdir -p "$HERE/assets"
 cp "$ROOT/fixtures/cars/mazda-rx7/mazda-rx7.sima" "$HERE/assets/mazda-rx7.sima"
+cp "$ROOT/fixtures/cars/67gp-mango-ms7/67gp-mango-ms7.sima" \
+  "$HERE/assets/67gp-mango-ms7.sima"
 cp "$ROOT/fixtures/tracks/loop-spline-point-terrain/pack.sima" \
   "$HERE/assets/loop-spline-point-terrain.sima"
 

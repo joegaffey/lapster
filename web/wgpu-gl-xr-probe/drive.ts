@@ -18,9 +18,51 @@ const errorBox = document.querySelector("#error");
 const enterButton = document.querySelector("#enter");
 const exitButton = document.querySelector("#exit");
 const sceneTestButton = document.querySelector("#scenetest");
+const cameraButtons = Array.from(
+  document.querySelectorAll("button[data-camera]"),
+);
+const carSelect = document.querySelector("#car");
+const modePill = document.querySelector("#mode");
 
 const params = new URLSearchParams(location.search);
 const AUTOTEST = params.get("selftest") === "1";
+
+// Bright-car default: the Mango MS7 gp67 pack reads clearly in the XR FBO.
+// Mazda stays selectable. Packs are staged next to the page by build.sh, with
+// the repo fixtures as the fallback.
+const CARS = {
+  mango: {
+    id: "mango",
+    label: "Mango MS7 (bright)",
+    packs: [
+      "./assets/67gp-mango-ms7.sima",
+      "../../fixtures/cars/67gp-mango-ms7/67gp-mango-ms7.sima",
+    ],
+  },
+  mazda: {
+    id: "mazda",
+    label: "Mazda RX-7",
+    packs: [
+      "./assets/mazda-rx7.sima",
+      "../../fixtures/cars/mazda-rx7/mazda-rx7.sima",
+    ],
+  },
+};
+const CAMERA_MODES = ["chase", "side", "cockpit", "bonnet"];
+const DEFAULT_CAR = "mango";
+const DEFAULT_CAMERA = "side";
+
+function normalizeCamera(value) {
+  const mode = String(value || "").toLowerCase();
+  return CAMERA_MODES.includes(mode) ? mode : DEFAULT_CAMERA;
+}
+
+function normalizeCar(value) {
+  const key = String(value || "").toLowerCase();
+  if (key === "mazda" || key === "mazda-rx7") return "mazda";
+  if (key === "mango" || key === "67gp-mango-ms7") return "mango";
+  return DEFAULT_CAR;
+}
 
 const logLines = [];
 const counters = { blits: 0, bindsToTarget: 0 };
@@ -52,7 +94,19 @@ if (glProto) {
 const state = {
   gl: null,
   viewer: null,
-  scene: { loaded: false, loading: false, info: null, loadMs: 0 },
+  scene: {
+    loaded: false,
+    loading: false,
+    info: null,
+    loadMs: 0,
+    carId: null,
+    track: null,
+  },
+  selection: {
+    car: normalizeCar(params.get("car")),
+    camera: normalizeCamera(params.get("camera")),
+  },
+  loadToken: 0,
   xr: {
     session: null,
     layer: null,
@@ -93,6 +147,46 @@ function showError(error) {
 
 function clearError() {
   if (errorBox) errorBox.textContent = "";
+}
+
+function selectedCar() {
+  return CARS[state.selection.car] || CARS[DEFAULT_CAR];
+}
+
+function disposeViewer(viewer) {
+  if (!viewer) return;
+  try {
+    if (typeof viewer.free === "function") viewer.free();
+  } catch (error) {
+    log(`scene: viewer dispose failed: ${String(error.message || error)}`);
+  }
+}
+
+function updateControls() {
+  for (const button of cameraButtons) {
+    const active = button.dataset.camera === state.selection.camera;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+  if (carSelect) carSelect.value = state.selection.car;
+  if (modePill) {
+    modePill.textContent = `camera: ${state.selection.camera} · car: ${
+      state.selection.car
+    } · toon=off`;
+  }
+}
+
+function setControlsDisabled(disabled) {
+  for (const button of cameraButtons) button.disabled = disabled;
+  if (carSelect) carSelect.disabled = disabled;
+}
+
+function selectCamera(value) {
+  state.selection.camera = normalizeCamera(value);
+  if (state.viewer) state.viewer.set_camera_mode(state.selection.camera);
+  updateControls();
+  updateStats();
+  log(`camera: ${state.selection.camera}`);
 }
 
 function summarize(values) {
@@ -316,19 +410,8 @@ async function fetchFirstPack(paths) {
   throw lastError || new Error("no pack URLs tried");
 }
 
-async function loadScene() {
-  if (state.scene.loaded || state.scene.loading) return;
-  state.scene.loading = true;
-  clearError();
-  const car = await fetchFirstPack([
-    "./assets/mazda-rx7.sima",
-    "../../fixtures/cars/mazda-rx7/mazda-rx7.sima",
-  ]);
-  log(
-    `scene: car pack ${(car.bytes.byteLength / (1024 * 1024)).toFixed(
-      1,
-    )} MiB from ${car.url}`,
-  );
+async function loadTrack() {
+  if (state.scene.track) return state.scene.track;
   const track = await fetchFirstPack([
     "./assets/loop-spline-point-terrain.sima",
     "../../fixtures/tracks/loop-spline-point-terrain/pack.sima",
@@ -338,33 +421,100 @@ async function loadScene() {
       1,
     )} MiB from ${track.url}`,
   );
+  state.scene.track = track;
+  return track;
+}
 
-  const started = performance.now();
-  const viewer = await ExternalViewer.create(
-    canvas,
-    track.bytes,
-    car.bytes,
-    canvas.width,
-    canvas.height,
-  );
-  state.viewer = viewer;
-  state.scene.loadMs = performance.now() - started;
-  state.scene.info = JSON.parse(viewer.scene_info());
-  state.scene.loaded = true;
-  state.scene.loading = false;
+function endXR() {
+  const session = state.xr.session;
+  if (!session) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    try {
+      session.addEventListener("end", done);
+    } catch {
+      /* ignore */
+    }
+    try {
+      const ending = session.end();
+      if (ending && typeof ending.catch === "function") ending.catch(done);
+    } catch {
+      done();
+    }
+    setTimeout(done, 1500);
+  });
+}
 
-  const info = state.scene.info;
-  log(
-    `scene: built production scene in ${fmt(state.scene.loadMs, 0)} ms`,
-  );
-  log(
-    `scene: ${info.stats.vertices} verts · ${info.stats.triangles} tris · ${info.stats.textures} textures · ${info.stats.drawCalls} source draws`,
-  );
-  log(`state: ${viewer.state()}`);
-  log(
-    `external: mode=${viewer.external_mode()} grass=${viewer.grass()} grassTexture=${viewer.grass_texture()}`,
-  );
+async function loadSelectedCar() {
+  if (state.scene.loading) return;
+  const token = ++state.loadToken;
+  const car = selectedCar();
+  state.scene.loading = true;
+  state.scene.loaded = false;
+  state.scene.info = null;
+  state.scene.carId = null;
+  setControlsDisabled(true);
+  clearError();
   updateStats();
+  try {
+    await endXR();
+    log(`scene: selected car ${car.label}`);
+    const track = await loadTrack();
+    const carPack = await fetchFirstPack(car.packs);
+    log(
+      `scene: car pack ${(carPack.bytes.byteLength / (1024 * 1024)).toFixed(
+        1,
+      )} MiB from ${carPack.url}`,
+    );
+    if (token !== state.loadToken) return;
+
+    disposeViewer(state.viewer);
+    state.viewer = null;
+
+    const started = performance.now();
+    const viewer = await ExternalViewer.create(
+      canvas,
+      track.bytes,
+      carPack.bytes,
+      canvas.width,
+      canvas.height,
+    );
+    if (token !== state.loadToken) {
+      disposeViewer(viewer);
+      return;
+    }
+    state.viewer = viewer;
+    viewer.set_camera_mode(state.selection.camera);
+    state.scene.loadMs = performance.now() - started;
+    state.scene.info = JSON.parse(viewer.scene_info());
+    state.scene.carId = car.id;
+    state.scene.loaded = true;
+
+    const info = state.scene.info;
+    log(`scene: built production scene in ${fmt(state.scene.loadMs, 0)} ms`);
+    log(
+      `scene: ${info.stats.vertices} verts · ${info.stats.triangles} tris · ${info.stats.textures} textures · ${info.stats.drawCalls} source draws`,
+    );
+    log(`state: ${viewer.state()}`);
+    log(
+      `external: mode=${viewer.external_mode()} grass=${viewer.grass()} grassTexture=${viewer.grass_texture()} outline=${viewer.toon()} camera=${viewer.camera_mode()}`,
+    );
+  } catch (error) {
+    if (token === state.loadToken) showError(error);
+    throw error;
+  } finally {
+    if (token === state.loadToken) {
+      state.scene.loading = false;
+      setControlsDisabled(false);
+      updateControls();
+      updateStats();
+    }
+  }
 }
 
 async function detect() {
@@ -413,6 +563,9 @@ async function runSelfTest() {
   if (!gl) throw new Error("webgl2 unavailable");
   if (!viewer) throw new Error("production scene not loaded");
   const sceneInfo = state.scene.info || {};
+  const carId = state.scene.carId || state.selection.car;
+  const selectedCamera = state.selection.camera;
+  const viewerCamera = viewer.camera_mode();
 
   const width = 1024;
   const height = 512;
@@ -489,6 +642,12 @@ async function runSelfTest() {
     viewer.grass_texture() === false &&
     parsed.grass === "off" &&
     parsedSecond.grass === "off";
+  const outlineOff =
+    viewer.toon() === false &&
+    parsed.outline === "off" &&
+    parsedSecond.outline === "off";
+  const cameraMatches = viewerCamera === selectedCamera;
+  const carMatches = carId === state.selection.car;
   const externalMode = viewer.external_mode() === true;
   const productionScene = !!(
     sceneInfo &&
@@ -517,6 +676,12 @@ async function runSelfTest() {
 
   const result = {
     mode: "t3c-production-drive-scene",
+    car: carId,
+    carLabel: selectedCar().label,
+    carMatches,
+    camera: viewerCamera,
+    selectedCamera,
+    cameraMatches,
     scene: sceneInfo.stats,
     flatCamera: cam,
     renderInfo,
@@ -533,6 +698,8 @@ async function runSelfTest() {
     depthFormat: "Depth32Float",
     externalMode,
     grassOff,
+    outlineOff,
+    toon: viewer.toon(),
     grassShader: viewer.grass(),
     grassTexture: viewer.grass_texture(),
     productionScene,
@@ -552,6 +719,9 @@ async function runSelfTest() {
     nonEmptyBothEyes &&
     viewsDiffer &&
     grassOff &&
+    outlineOff &&
+    cameraMatches &&
+    carMatches &&
     externalMode &&
     productionScene &&
     productionCar &&
@@ -582,7 +752,7 @@ async function runSelfTest() {
   log(`  ${renderInfo}`);
   log(`  reuse: ${second}`);
   log(
-    `  grassOff=${grassOff} externalMode=${externalMode} car=${productionCar} styleTrees=${!noStyleTrees} draws=${draws} triangles=${triangles}`,
+    `  grassOff=${grassOff} outlineOff=${outlineOff} camera=${viewerCamera} car=${carId} productionCar=${productionCar} styleTrees=${!noStyleTrees} draws=${draws} triangles=${triangles}`,
   );
   log(`  cpu_ms=${fmt(cpuMs, 3)}`);
 
@@ -610,8 +780,17 @@ function updateStats() {
     lines.push("scene: loading…");
   }
   lines.push(`viewer: ${state.viewer ? "external production renderer" : "not created"}`);
+  lines.push(
+    `camera: ${state.selection.camera} · car: ${selectedCar().label} (${
+      state.selection.car
+    })`,
+  );
   if (state.viewer) {
-    lines.push(`grass: ${state.viewer.grass() ? "on" : "off"}`);
+    lines.push(
+      `grass: ${state.viewer.grass() ? "on" : "off"} · toon/outline: ${
+        state.viewer.toon() ? "on" : "off"
+      }`,
+    );
   }
   lines.push(`frames: ${xr.frames}`);
   if (deltas) {
@@ -797,6 +976,30 @@ async function main() {
 
   enterButton.disabled = !detection.hasXR || !detection.immersive;
   sceneTestButton.disabled = true;
+  updateControls();
+
+  for (const button of cameraButtons) {
+    button.addEventListener("click", () =>
+      selectCamera(button.dataset.camera),
+    );
+  }
+  if (carSelect) {
+    carSelect.addEventListener("change", async () => {
+      const next = normalizeCar(carSelect.value);
+      if (next === state.selection.car && state.scene.loaded) {
+        updateControls();
+        return;
+      }
+      state.selection.car = next;
+      updateControls();
+      try {
+        await loadSelectedCar();
+        sceneTestButton.disabled = !state.scene.loaded;
+      } catch (error) {
+        showError(error);
+      }
+    });
+  }
 
   sceneTestButton.addEventListener("click", async () => {
     clearError();
@@ -819,8 +1022,8 @@ async function main() {
   });
 
   try {
-    await loadScene();
-    sceneTestButton.disabled = false;
+    await loadSelectedCar();
+    sceneTestButton.disabled = !state.scene.loaded;
   } catch (error) {
     state.scene.loading = false;
     showError(error);
