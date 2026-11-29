@@ -1512,6 +1512,12 @@ impl Renderer {
     }
 
     pub fn render(&mut self) -> Result<(), JsValue> {
+        if self.external_mode {
+            // External/XR frames are encoded by `render_external` into a
+            // caller-owned framebuffer; the canvas surface is never configured
+            // in this mode, so do not acquire or present it.
+            return Ok(());
+        }
         if self.grass_shader_enabled {
             self.grass_field.process_pending(GRASS_CLUMPS_PER_FRAME);
             self.sync_grass_chunks();

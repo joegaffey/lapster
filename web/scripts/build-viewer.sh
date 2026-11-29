@@ -16,7 +16,8 @@ printf '{"version":"%s"}\n' "$VERSION" > web/version.json
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
-cargo build -p sim-render --release --target wasm32-unknown-unknown
+bash web/wgpu-gl-xr-probe/prepare-wgpu-hal.sh
+cargo build -p sim-render --release --target wasm32-unknown-unknown --features xr-external
 wasm-bindgen --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/sim_render.wasm
 WASM_OPT="$(bash web/scripts/ensure-wasm-opt.sh)"
 "$WASM_OPT" -O3 \

@@ -85,14 +85,28 @@ import {
   saveRelayUrl,
 } from "../src/net/room.ts";
 import type { PlayerInfo, StateMessage } from "../src/net/protocol.ts";
-import { SNAPSHOT_STATE } from "../src/types/asset-layout.ts";
+import { SNAPSHOT_STATE, SNAPSHOT_STATE_FLOATS } from "../src/types/asset-layout.ts";
 import { versionedWasmUrl } from "../src/wasm-init.ts";
+
+interface CockpitShot {
+  eye: [number, number, number];
+  target: [number, number, number];
+  fovY: number;
+}
+
+interface DriveCockpitApi {
+  beginCockpitCalibration: () => string;
+  endCockpitCalibration: () => string;
+  cockpitCamera: () => string;
+  setCockpitCamera: (shot: unknown) => string;
+}
 
 declare global {
   interface Window {
     __driveViewerReady?: boolean;
     __driveViewerError?: string;
     __driveViewer?: DriveViewer;
+    __driveCockpit?: DriveCockpitApi;
     __driveAudio?: EngineSimAudio;
     __remoteAudio?: RemoteEngineAudio;
     __wheelFfb?: WheelFfb;
@@ -635,6 +649,183 @@ function toggleCameraMode() {
   );
 }
 
+// T3d: per-car cockpit calibration. The console helpers write this key so the
+// chosen eye/target survives reloads without any menu UI. Mazda RX-7 first; the
+// key always uses the car pack id returned by the viewer.
+const COCKPIT_STORAGE_PREFIX = "lapster.cockpit.v1.";
+const COCKPIT_FIRST_CAR_ID = "mazda-rx7";
+
+function cockpitStorageKey(carId: string): string {
+  return `${COCKPIT_STORAGE_PREFIX}${carId}`;
+}
+
+function finiteTriple(value: unknown): [number, number, number] | null {
+  if (!Array.isArray(value) || value.length < 3) {
+    return null;
+  }
+  const triple = [Number(value[0]), Number(value[1]), Number(value[2])];
+  return triple.every((item) => Number.isFinite(item))
+    ? (triple as [number, number, number])
+    : null;
+}
+
+function parseCockpitShot(value: unknown): CockpitShot | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const eye = finiteTriple(record.eye);
+  const target = finiteTriple(record.target);
+  const fovY = Number(record.fovY);
+  if (!eye || !target || !Number.isFinite(fovY)) {
+    return null;
+  }
+  return { eye, target, fovY };
+}
+
+function loadCockpitShot(carId: string): CockpitShot | null {
+  try {
+    const raw = localStorage.getItem(cockpitStorageKey(carId));
+    return raw ? parseCockpitShot(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCockpitShot(carId: string, shot: CockpitShot): void {
+  try {
+    localStorage.setItem(cockpitStorageKey(carId), JSON.stringify(shot));
+  } catch {
+    // Storage may be unavailable in private or embedded contexts.
+  }
+}
+
+function applyCockpitShot(target: DriveViewer, shot: CockpitShot): boolean {
+  try {
+    target.set_cockpit_camera(shot.eye, shot.target, shot.fovY);
+    return true;
+  } catch (error) {
+    console.warn("cockpit camera update failed", error);
+    return false;
+  }
+}
+
+// Build a SAB-style snapshot from the flat viewer so the external/XR viewer can
+// be fed the exact same local pose in the main-thread physics fallback, where
+// the page has telemetry rather than a raw worker frame.
+function localFrameFromViewer(
+  target: DriveViewer,
+  telemetry?: any,
+  brake = 0,
+): Float32Array | null {
+  try {
+    const stats = telemetry ?? JSON.parse(target.telemetry());
+    const reference = JSON.parse(target.xr_reference());
+    const position = reference?.car?.position ?? stats.position ?? [0, 0, 0];
+    const rotation = reference?.car?.rotation ?? [0, 0, 0, 1];
+    const velocity = stats.velocity ?? [0, 0, 0];
+    const frame = new Float32Array(SNAPSHOT_STATE_FLOATS);
+    for (let axis = 0; axis < 3; axis += 1) {
+      frame[SNAPSHOT_STATE.position + axis] = Number(position[axis]) || 0;
+      frame[SNAPSHOT_STATE.velocity + axis] = Number(velocity[axis]) || 0;
+      frame[SNAPSHOT_STATE.contactCenter + axis] =
+        Number(position[axis]) || 0;
+    }
+    for (let axis = 0; axis < 4; axis += 1) {
+      frame[SNAPSHOT_STATE.rotation + axis] = Number(rotation[axis]) || 0;
+    }
+    frame[SNAPSHOT_STATE.contactNormal + 1] = 1;
+    const wheels = Array.isArray(stats.wheels) ? stats.wheels : [];
+    let surfaceIds = 0;
+    for (let index = 0; index < 4; index += 1) {
+      const wheel = wheels[index] ?? {};
+      frame[SNAPSHOT_STATE.wheelAngularSpeeds + index] =
+        Number(wheel.angularVelocity) || 0;
+      frame[SNAPSHOT_STATE.suspensionTravel + index] =
+        Number(wheel.compression) || 0;
+      frame[SNAPSHOT_STATE.slipRatio + index] = Number(wheel.slipRatio) || 0;
+      frame[SNAPSHOT_STATE.slipAngle + index] = Number(wheel.slipAngle) || 0;
+      frame[SNAPSHOT_STATE.tireLoad + index] = Number(wheel.load) || 0;
+      frame[SNAPSHOT_STATE.contactFlags + index] = wheel.contact ? 1 : 0;
+      frame[SNAPSHOT_STATE.surfaceFriction + index] =
+        Number(wheel.surfaceFriction) || 0;
+      frame[SNAPSHOT_STATE.wheelSteerAngle + index] =
+        Number(wheel.steerAngle) || 0;
+      frame[SNAPSHOT_STATE.wheelSpinAngle + index] =
+        Number(wheel.spinAngle) || 0;
+      const surfaceId = Number(wheel.surfaceId);
+      if (Number.isFinite(surfaceId)) {
+        surfaceIds |= (Math.max(0, Math.trunc(surfaceId)) & 0x3f) << (index * 6);
+      }
+    }
+    frame[SNAPSHOT_STATE.engineRpm] = Number(stats.rpm) || 0;
+    frame[SNAPSHOT_STATE.rackTorque] = Number(stats.steeringRackTorque) || 0;
+    frame[SNAPSHOT_STATE.brake] = Math.min(1, Math.max(0, Number(brake) || 0));
+    frame[SNAPSHOT_STATE.gear] = Math.round(Number(stats.gear) || 0);
+    frame[SNAPSHOT_STATE.absActive] = stats.absActive ? 1 : 0;
+    frame[SNAPSHOT_STATE.escActivity] = Number(stats.escActivity) || 0;
+    frame[SNAPSHOT_STATE.tick] = Number(stats.tick) || 0;
+    frame[SNAPSHOT_STATE.surfaceIds] = surfaceIds;
+    return frame;
+  } catch {
+    return null;
+  }
+}
+
+function sub3(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function cross3(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function normalize3(value: ArrayLike<number>): number[] {
+  const length = Math.hypot(value[0], value[1], value[2]) || 1;
+  return [value[0] / length, value[1] / length, value[2] / length];
+}
+
+function mat4Multiply(a: ArrayLike<number>, b: ArrayLike<number>): Float32Array {
+  const out = new Float32Array(16);
+  for (let column = 0; column < 4; column += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      out[column * 4 + row] =
+        a[row] * b[column * 4] +
+        a[4 + row] * b[column * 4 + 1] +
+        a[8 + row] * b[column * 4 + 2] +
+        a[12 + row] * b[column * 4 + 3];
+    }
+  }
+  return out;
+}
+
+// Rigid scene-world -> XR local-floor transform with the cockpit eye at the
+// local-floor origin and the car's forward on local -Z. Per-eye XR view
+// matrices multiply by this so the headset pose is the cockpit camera.
+function cockpitWorldToLocal(reference: any): Float32Array {
+  const world = reference?.world ?? {};
+  const eye = (world.eye ?? [0, 0, 0]) as ArrayLike<number>;
+  const target = (world.target ?? [0, 0, -1]) as ArrayLike<number>;
+  const upIn = (world.up ?? [0, 1, 0]) as ArrayLike<number>;
+  const forward = normalize3(sub3(target, eye));
+  const right = normalize3(cross3(forward, upIn));
+  const up = cross3(right, forward);
+  const back = [-forward[0], -forward[1], -forward[2]];
+  const tx = -(right[0] * eye[0] + right[1] * eye[1] + right[2] * eye[2]);
+  const ty = -(up[0] * eye[0] + up[1] * eye[1] + up[2] * eye[2]);
+  const tz = -(back[0] * eye[0] + back[1] * eye[1] + back[2] * eye[2]);
+  return new Float32Array([
+    right[0], up[0], back[0], 0,
+    right[1], up[1], back[1], 0,
+    right[2], up[2], back[2], 0,
+    tx, ty, tz, 1,
+  ]);
+}
+
 function setNetBadge(message: string, error = false): void {
   netBadge.hidden = !mpMode;
   netBadge.textContent = message;
@@ -712,6 +903,7 @@ function renderRemotePlayers(
   now: number,
   localState: Float32Array,
   deltaSeconds: number,
+  mirror: DriveViewer | null = null,
 ): void {
   const viewer = window.__driveViewer;
   if (!viewer) {
@@ -726,6 +918,13 @@ function renderRemotePlayers(
         viewer.set_remote_state(remote.rig, frame);
       } catch (error) {
         console.warn("remote car update failed", error);
+      }
+      if (mirror) {
+        try {
+          mirror.set_remote_state(remote.rig, frame);
+        } catch (error) {
+          console.warn("VR remote car update failed", error);
+        }
       }
       const dx = frame[SNAPSHOT_STATE.position] - localX;
       const dz = frame[SNAPSHOT_STATE.position + 2] - localZ;
@@ -752,6 +951,7 @@ function resetAiBuffers(): void {
 function renderAiFrames(
   now: number,
   localState: Float32Array | null,
+  mirror: DriveViewer | null = null,
 ): void {
   const viewer = window.__driveViewer;
   if (!viewer) {
@@ -820,6 +1020,13 @@ function renderAiFrames(
       viewer.set_remote_state(slot, drawn);
     } catch (error) {
       console.warn("AI car update failed", error);
+    }
+    if (mirror) {
+      try {
+        mirror.set_remote_state(slot, drawn);
+      } catch (error) {
+        console.warn("VR AI car update failed", error);
+      }
     }
     if (localX !== null && localZ !== null) {
       const dx = source[SNAPSHOT_STATE.position] - localX;
@@ -1814,8 +2021,24 @@ async function boot() {
     viewer.set_collision_debug(true);
   }
   saveSelectedBay(carBay, categoryCars.length);
+  // Reuse these exact arguments when the Enter VR action builds the external
+  // viewer, so XR runs the same car/track/AI/race state as the flat page.
+  const driveCreateArgs = {
+    trackBytes: trackPack.bytes,
+    slotCarPacks,
+    carBay,
+    tuningJson: storedDevTuning ?? undefined,
+    remoteSlots: mpMode ? REMOTE_SLOTS : aiCount,
+    carPaint,
+    slotPaintable,
+  };
 
   const info = JSON.parse(viewer.info());
+  const cockpitCarId = info.car.id;
+  const storedCockpitShot = loadCockpitShot(cockpitCarId);
+  if (storedCockpitShot) {
+    applyCockpitShot(viewer, storedCockpitShot);
+  }
   const initial = JSON.parse(viewer.telemetry());
   const raceView = JSON.parse(viewer.race());
   raceSectorCount =
@@ -2006,6 +2229,320 @@ async function boot() {
   }
   window.__driveViewer = driver;
 
+  // ---- T3d: Enter VR from the current Drive state -------------------------
+  // The XR viewer is built on a hidden WebGL2 canvas so it never competes with
+  // the flat viewer's WebGPU/WebGL context. It mirrors the same local/AI/remote
+  // frames each XR frame and renders the production scene per eye, cockpit only.
+  const enterVrButton = document.querySelector<HTMLButtonElement>("#enter-vr")!;
+  let xrSession: any = null;
+  let xrLayer: any = null;
+  let xrRefSpace: any = null;
+  let xrViewer: DriveViewer | null = null;
+  let xrCanvas: HTMLCanvasElement | null = null;
+  let xrGl: WebGL2RenderingContext | null = null;
+  let xrActive = false;
+  let xrFrameCount = 0;
+
+  function setEnterVrAvailability(supported: boolean) {
+    enterVrButton.hidden = !supported;
+    enterVrButton.disabled = !supported;
+    enterVrButton.textContent = supported ? "Enter VR" : "VR unavailable";
+  }
+
+  void (async () => {
+    const xr = (navigator as any).xr;
+    if (!xr || typeof xr.isSessionSupported !== "function") {
+      setEnterVrAvailability(false);
+      return;
+    }
+    try {
+      setEnterVrAvailability(await xr.isSessionSupported("immersive-vr"));
+    } catch (error) {
+      console.warn("VR support check failed", error);
+      setEnterVrAvailability(false);
+    }
+  })();
+
+  function mirrorCurrentStatesTo(target: DriveViewer, now: number) {
+    for (const remote of remotePlayers.values()) {
+      const frame = remote.buffer.frame(now);
+      if (frame) {
+        try {
+          target.set_remote_state(remote.rig, frame);
+        } catch {
+          // A missing rig is handled by the next flat frame.
+        }
+      }
+    }
+    for (const [slot, buffer] of aiBuffers) {
+      const frame =
+        aiSmoothedFrames.get(slot) ??
+        buffer.frame(now) ??
+        aiRawFrames.get(slot) ??
+        null;
+      if (frame) {
+        try {
+          target.set_remote_state(slot, frame);
+        } catch {
+          // A missing rig is handled by the next flat frame.
+        }
+      }
+    }
+  }
+
+  async function createXrViewer(): Promise<DriveViewer> {
+    let external = xrViewer;
+    if (!external) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 1024;
+      canvas.height = 768;
+      const gl = canvas.getContext("webgl2", {
+        xrCompatible: true,
+        alpha: false,
+        antialias: false,
+        depth: true,
+        stencil: false,
+      }) as WebGL2RenderingContext | null;
+      if (!gl) {
+        throw new Error("VR needs a WebGL2 context");
+      }
+      external = await DriveViewer.create_external(
+        canvas,
+        driveCreateArgs.trackBytes,
+        driveCreateArgs.slotCarPacks,
+        driveCreateArgs.carBay,
+        driveCreateArgs.tuningJson,
+        driveCreateArgs.remoteSlots,
+        driveCreateArgs.carPaint,
+        driveCreateArgs.slotPaintable,
+      );
+      external.set_camera_mode("cockpit");
+      xrCanvas = canvas;
+      xrGl = gl;
+      xrViewer = external;
+    }
+    // Seed every session entry from the current flat Drive state.
+    external.set_body_visible(bodyVisible);
+    const stored = loadCockpitShot(cockpitCarId);
+    if (stored) {
+      applyCockpitShot(external, stored);
+    }
+    if (physicsWorker) {
+      const latest = playerState?.latest();
+      if (latest) {
+        external.render_remote(latest);
+      }
+    } else {
+      const frame = localFrameFromViewer(viewer);
+      if (frame) {
+        external.render_remote(frame);
+      }
+    }
+    mirrorCurrentStatesTo(external, performance.now());
+    return external;
+  }
+
+  function renderXrFrame(frame: any) {
+    if (!xrViewer || !xrLayer || !xrRefSpace) {
+      return;
+    }
+    const pose = frame.getViewerPose(xrRefSpace);
+    if (!pose || !Array.isArray(pose.views) || pose.views.length === 0) {
+      return;
+    }
+    const views = pose.views;
+    const count = Math.min(views.length, 2);
+    const reference = JSON.parse(xrViewer.xr_reference());
+    const worldToLocal = cockpitWorldToLocal(reference);
+    const viewports = new Float32Array(count * 4);
+    const projections = new Float32Array(count * 16);
+    const viewMatrices = new Float32Array(count * 16);
+    for (let index = 0; index < count; index += 1) {
+      const view = views[index];
+      const viewport = xrLayer.getViewport(view);
+      viewports.set(
+        [viewport.x, viewport.y, viewport.width, viewport.height],
+        index * 4,
+      );
+      projections.set(view.projectionMatrix, index * 16);
+      viewMatrices.set(
+        mat4Multiply(view.transform.inverse.matrix, worldToLocal),
+        index * 16,
+      );
+    }
+    const width = xrLayer.framebufferWidth;
+    const height = xrLayer.framebufferHeight;
+    try {
+      const state = xrViewer.render_xr(
+        xrLayer.framebuffer,
+        width,
+        height,
+        viewports,
+        projections,
+        viewMatrices,
+      );
+      if (xrFrameCount === 0) {
+        console.log(`[vr] layer ${width}x${height} ${state}`);
+      }
+      xrFrameCount += 1;
+    } catch (error) {
+      console.error("[vr] render failed", error);
+    }
+  }
+
+  function onXrEnd() {
+    xrActive = false;
+    xrSession = null;
+    xrLayer = null;
+    xrRefSpace = null;
+    enterVrButton.disabled = false;
+    status.textContent = "ready";
+    status.className = "status ready";
+    lastFrame = performance.now() / 1000;
+    console.log("[vr] session ended");
+    scheduleFlatFrame();
+  }
+
+  const xrFrame = (time: number, frame: any) => {
+    if (!xrActive || !xrSession) {
+      return;
+    }
+    let ok = true;
+    try {
+      ok = stepDrive(time);
+      if (ok) {
+        renderXrFrame(frame);
+      }
+    } catch (error) {
+      fail(error);
+      ok = false;
+    }
+    if (ok && xrActive && xrSession) {
+      xrSession.requestAnimationFrame(xrFrame);
+    } else if (xrSession) {
+      void xrSession.end().catch(() => {});
+    }
+  };
+
+  async function enterVr() {
+    if (xrActive) {
+      return;
+    }
+    const xr = (navigator as any).xr;
+    if (!xr) {
+      throw new Error("WebXR is unavailable");
+    }
+    enterVrButton.disabled = true;
+    status.textContent = "entering VR";
+    let session: any = null;
+    try {
+      // Request the session first so the browser keeps the click's transient
+      // activation while the external viewer is built.
+      session = await xr.requestSession("immersive-vr", {
+        requiredFeatures: ["local-floor"],
+      });
+      const external = await createXrViewer();
+      if (xrGl && typeof (xrGl as any).makeXRCompatible === "function") {
+        await (xrGl as any).makeXRCompatible();
+      }
+      const Layer = (window as any).XRWebGLLayer;
+      if (typeof Layer !== "function") {
+        throw new Error("XRWebGLLayer is unavailable");
+      }
+      const layer = new Layer(session, xrGl, {
+        alpha: false,
+        antialias: false,
+        depth: true,
+        stencil: false,
+      });
+      if ("fixedFoveation" in layer) {
+        layer.fixedFoveation = 1.0;
+      }
+      session.updateRenderState({ baseLayer: layer });
+      const refSpace = await session.requestReferenceSpace("local-floor");
+      xrViewer = external;
+      xrSession = session;
+      xrLayer = layer;
+      xrRefSpace = refSpace;
+      xrActive = true;
+      xrFrameCount = 0;
+      lastFrame = performance.now() / 1000;
+      session.requestAnimationFrame(xrFrame);
+      session.addEventListener("end", onXrEnd, { once: true });
+      status.textContent = "VR";
+      console.log(
+        `[vr] started ${cockpitCarId} on ${info.asset.id}; cockpit only`,
+      );
+    } catch (error) {
+      xrActive = false;
+      xrSession = null;
+      xrLayer = null;
+      xrRefSpace = null;
+      if (session) {
+        try {
+          await session.end();
+        } catch {
+          // Ignore a failed cleanup.
+        }
+      }
+      setEnterVrAvailability(true);
+      status.textContent = "ready";
+      status.className = "status ready";
+      scheduleFlatFrame();
+      throw error;
+    }
+  }
+
+  enterVrButton.addEventListener("click", () => {
+    void enterVr().catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      status.textContent = `VR: ${message}`;
+      status.className = "status error";
+      console.error("[vr] enter failed", error);
+    });
+  });
+
+  if (devMode || BUILD_CHANNEL === "dev") {
+    window.__driveCockpit = {
+      beginCockpitCalibration() {
+        setCameraMode("cockpit");
+        const current = viewer.cockpit_camera();
+        console.log(
+          `[cockpit] calibrating ${cockpitCarId} (first car: ${COCKPIT_FIRST_CAR_ID})`,
+        );
+        console.log(
+          "[cockpit] adjust with __driveCockpit.setCockpitCamera({ eye:[x,y,z], target:[x,y,z], fovY:1 })",
+        );
+        console.log(`[cockpit] current ${current}`);
+        return current;
+      },
+      endCockpitCalibration() {
+        const current = viewer.cockpit_camera();
+        console.log(`[cockpit] final ${cockpitCarId} ${current}`);
+        return current;
+      },
+      cockpitCamera() {
+        return viewer.cockpit_camera();
+      },
+      setCockpitCamera(shot: unknown) {
+        const parsed = parseCockpitShot(shot);
+        if (!parsed) {
+          throw new Error(
+            "setCockpitCamera expects { eye: [x, y, z], target: [x, y, z], fovY: number }",
+          );
+        }
+        applyCockpitShot(viewer, parsed);
+        if (xrViewer) {
+          applyCockpitShot(xrViewer, parsed);
+        }
+        saveCockpitShot(cockpitCarId, parsed);
+        const line = JSON.stringify(parsed);
+        console.log(`[cockpit] ${cockpitCarId} ${line}`);
+        return line;
+      },
+    };
+  }
+
   if (spectatorSlot !== null) {
     // Follow an AI car and hide the local body; input stays locked neutral so
     // the player cannot steer the race from the spectator camera.
@@ -2174,7 +2711,7 @@ async function boot() {
   status.className = "status ready";
   window.__driveViewerReady = true;
 
-  const frame = (nowMs: number) => {
+  const stepDrive = (nowMs: number): boolean => {
     const now = nowMs / 1000;
     const delta = Math.min(Math.max(now - lastFrame, 0), 0.05);
     lastFrame = now;
@@ -2351,9 +2888,13 @@ async function boot() {
         }
         const remoteState = playerState.frame(renderNow);
         if (remoteState) {
-          renderRemotePlayers(renderNow, remoteState, delta);
-          renderAiFrames(renderNow, remoteState);
+          const mirror = xrActive ? xrViewer : null;
+          renderRemotePlayers(renderNow, remoteState, delta, mirror);
+          renderAiFrames(renderNow, remoteState, mirror);
           viewer.render_remote(remoteState);
+          if (mirror) {
+            mirror.render_remote(remoteState);
+          }
           const telemetry = JSON.parse(driver.telemetry());
           lastSpeedMps = telemetry.speedMps;
           lastRpm = telemetry.rpm;
@@ -2385,6 +2926,16 @@ async function boot() {
         );
         wheel?.updateTelemetry(telemetry);
         updateHud(telemetry);
+        if (xrActive && xrViewer) {
+          const mirrorFrame = localFrameFromViewer(viewer, telemetry, brake);
+          if (mirrorFrame) {
+            try {
+              xrViewer.render_remote(mirrorFrame);
+            } catch (error) {
+              console.warn("VR local car update failed", error);
+            }
+          }
+        }
       }
 
       frames += 1;
@@ -2395,13 +2946,32 @@ async function boot() {
         frames = 0;
         accumulated = 0;
       }
-      requestAnimationFrame(frame);
+      return true;
     } catch (error) {
       fail(error);
+      return false;
     }
   };
 
-  requestAnimationFrame(frame);
+  let flatLoopScheduled = false;
+  const scheduleFlatFrame = () => {
+    if (flatLoopScheduled) {
+      return;
+    }
+    flatLoopScheduled = true;
+    requestAnimationFrame(frame);
+  };
+  const frame = (nowMs: number) => {
+    flatLoopScheduled = false;
+    if (xrActive) {
+      return;
+    }
+    if (stepDrive(nowMs)) {
+      scheduleFlatFrame();
+    }
+  };
+
+  scheduleFlatFrame();
   requestAnimationFrame(hideLoading);
 }
 

@@ -2,6 +2,8 @@
 
 mod camera;
 mod chase;
+#[cfg(feature = "xr-external")]
+mod external;
 mod garage;
 mod grass;
 mod particles;
@@ -19,7 +21,7 @@ use crate::particles::{ParticleInstance, ParticleSystem};
 use crate::renderer::{CarShadowMode, EnvironmentShadowMode};
 pub use crate::renderer::{ExternalView, PassStats};
 use crate::scene::{CarRig, CockpitNeedleSource, GarageBay, LineVertex, Scene, SceneTexture};
-use crate::tuning::{GpuTuning, ParticleTuning, TuningConfig};
+use crate::tuning::{CameraShot, GpuTuning, ParticleTuning, TuningConfig};
 use glam::{Mat4, Quat, Vec3};
 use sim_core::{
     CollisionBox, Controls, PhysicsTuning, RaceTracker, TrackCollider, Vehicle, VehicleState,
@@ -2218,6 +2220,8 @@ pub struct DriveViewer {
     racing_line_visible: bool,
     collision_box: CollisionBox,
     collision_debug: bool,
+    #[cfg(feature = "xr-external")]
+    xr_target: Option<crate::external::ExternalTarget>,
 }
 
 #[wasm_bindgen]
@@ -2232,6 +2236,36 @@ impl DriveViewer {
         remote_slots: Option<usize>,
         car_paint: Option<usize>,
         slot_paintable: js_sys::Array,
+    ) -> Result<DriveViewer, JsValue> {
+        Self::create_internal(
+            canvas,
+            track_pack_bytes,
+            slot_car_packs,
+            car_bay,
+            tuning_json,
+            remote_slots,
+            car_paint,
+            slot_paintable,
+            false,
+        )
+        .await
+    }
+
+    /// Shared constructor for the flat surface viewer and the external/XR
+    /// viewer. `external` builds the same production scene but selects
+    /// [`renderer::Renderer::new_external`], which renders into a caller-owned
+    /// `XRWebGLLayer.framebuffer` instead of the canvas surface.
+    #[allow(clippy::too_many_arguments)]
+    async fn create_internal(
+        canvas: web_sys::HtmlCanvasElement,
+        track_pack_bytes: js_sys::Uint8Array,
+        slot_car_packs: js_sys::Array,
+        car_bay: Option<usize>,
+        tuning_json: Option<String>,
+        remote_slots: Option<usize>,
+        car_paint: Option<usize>,
+        slot_paintable: js_sys::Array,
+        external: bool,
     ) -> Result<DriveViewer, JsValue> {
         let mut tuning = tuning_json
             .and_then(|json| serde_json::from_str::<TuningConfig>(&json).ok())
@@ -2431,8 +2465,19 @@ impl DriveViewer {
             .first()
             .is_some_and(|bay| bay.original_body_texture.is_some());
         let racing_line_mesh = mesh_index_by_name(&scene, "racing_line");
-        let mut renderer =
-            renderer::Renderer::new(canvas, width, height, scene, &tuning.gpu).await?;
+        let mut renderer = if external {
+            renderer::Renderer::new_external(canvas, width, height, scene, &tuning.gpu).await?
+        } else {
+            renderer::Renderer::new(canvas, width, height, scene, &tuning.gpu).await?
+        };
+        if external {
+            // XR presentation: grass, grass-texture substitution and the
+            // outline/toon pass are off. The surface path's defaults are
+            // untouched.
+            renderer.set_grass_shader_enabled(false);
+            renderer.set_grass_texture_enabled(false);
+            renderer.set_outline_enabled(false);
+        }
         renderer.set_baked_region(track_shadow_center, baked_half_extent, ground_y);
         set_tree_visibility(
             &mut renderer,
@@ -2490,6 +2535,8 @@ impl DriveViewer {
             racing_line_visible: true,
             collision_box,
             collision_debug: false,
+            #[cfg(feature = "xr-external")]
+            xr_target: None,
         };
         drive.renderer.set_shadow_tuning(&drive.tuning.shadows);
         drive
@@ -3312,6 +3359,63 @@ impl DriveViewer {
         self.camera_mode.as_str().to_string()
     }
 
+    /// Apply a car-local cockpit eye/target (metres) and vertical FOV for the
+    /// active car. The page owns per-car persistence; pass the stored override
+    /// after loading or when the driver calibrates the shot in the console.
+    pub fn set_cockpit_camera(
+        &mut self,
+        eye: &[f32],
+        target: &[f32],
+        fov_y: f32,
+    ) -> Result<(), JsValue> {
+        if eye.len() < 3 || target.len() < 3 {
+            return Err(JsValue::from_str("cockpit eye/target need three values"));
+        }
+        let eye = [eye[0], eye[1], eye[2]];
+        let target = [target[0], target[1], target[2]];
+        if !eye
+            .iter()
+            .chain(target.iter())
+            .all(|value| value.is_finite())
+            || !fov_y.is_finite()
+        {
+            return Err(JsValue::from_str("cockpit camera values must be finite"));
+        }
+        let shot = &mut self.tuning.camera.cockpit;
+        shot.eye = eye;
+        shot.target = target;
+        shot.fov_y = fov_y.clamp(0.1, 3.0);
+        if self.camera_mode == CameraMode::Cockpit {
+            self.update_camera(None);
+        }
+        Ok(())
+    }
+
+    /// Current cockpit shot as `{ "eye": [...], "target": [...], "fovY": n }`.
+    pub fn cockpit_camera(&self) -> String {
+        cockpit_camera_json(&self.tuning.camera.cockpit)
+    }
+
+    /// Car asset id, so the page can key per-car cockpit overrides.
+    pub fn car_id(&self) -> String {
+        self.car_id.clone()
+    }
+
+    /// XR cockpit reference for building per-eye world view matrices.
+    ///
+    /// Returns the car's world pose, the car-local cockpit shot, and the
+    /// cockpit eye/target/up resolved into world space. `render_xr` treats the
+    /// matrices it receives as scene-world to eye.
+    pub fn xr_reference(&self) -> String {
+        let (position, rotation) = self.visual_pose();
+        xr_reference_json(
+            position.to_array(),
+            rotation.to_array(),
+            &self.tuning.camera.cockpit,
+            self.camera_mode.as_str(),
+        )
+    }
+
     pub fn set_particle_quality(&mut self, quality: &str) -> Result<(), JsValue> {
         let next = ParticleQuality::parse(quality)
             .ok_or_else(|| JsValue::from_str("expected high, low, or off"))?;
@@ -3736,6 +3840,183 @@ impl DriveViewer {
     }
 }
 
+/// T3d: external/XR presentation for the production Drive viewer.
+///
+/// `create_external` builds the same vehicle, scene, particles and race state as
+/// [`DriveViewer::create`] but selects the external renderer. `render_xr` then
+/// encodes the current scene into a caller-owned `XRWebGLLayer.framebuffer`, one
+/// viewport per eye, without touching the surface path.
+#[cfg(feature = "xr-external")]
+#[wasm_bindgen]
+impl DriveViewer {
+    /// Build an external/XR Drive viewer. Same arguments as
+    /// [`DriveViewer::create`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_external(
+        canvas: web_sys::HtmlCanvasElement,
+        track_pack_bytes: js_sys::Uint8Array,
+        slot_car_packs: js_sys::Array,
+        car_bay: Option<usize>,
+        tuning_json: Option<String>,
+        remote_slots: Option<usize>,
+        car_paint: Option<usize>,
+        slot_paintable: js_sys::Array,
+    ) -> Result<DriveViewer, JsValue> {
+        Self::create_internal(
+            canvas,
+            track_pack_bytes,
+            slot_car_packs,
+            car_bay,
+            tuning_json,
+            remote_slots,
+            car_paint,
+            slot_paintable,
+            true,
+        )
+        .await
+    }
+
+    /// Render the current Drive scene into `framebuffer` for the supplied eyes.
+    ///
+    /// `viewports` is `[x, y, width, height]` per eye, `projections` is a
+    /// column-major `projectionMatrix` per eye, and `view_matrices` is a
+    /// column-major scene-world -> eye matrix per eye (built by the page from
+    /// [`DriveViewer::xr_reference`]). Grass and outline/toon stay off for XR.
+    /// The returned string is the compact
+    /// [`renderer::Renderer::external_state`].
+    pub fn render_xr(
+        &mut self,
+        framebuffer: web_sys::WebGlFramebuffer,
+        width: u32,
+        height: u32,
+        viewports: &[f32],
+        projections: &[f32],
+        view_matrices: &[f32],
+    ) -> Result<String, JsValue> {
+        if !self.renderer.external_mode() {
+            return Err(JsValue::from_str(
+                "render_xr requires DriveViewer::create_external",
+            ));
+        }
+        if width == 0 || height == 0 {
+            return Err(JsValue::from_str("external target has zero size"));
+        }
+        let view_count = viewports.len() / 4;
+        if view_count == 0 {
+            return Err(JsValue::from_str("no eye viewports supplied"));
+        }
+        let view_count = view_count.min(crate::external::MAX_EXTERNAL_VIEWS);
+        if projections.len() < view_count * 16 || view_matrices.len() < view_count * 16 {
+            return Err(JsValue::from_str("eye matrices are too short"));
+        }
+
+        // XR presentation: grass and outline/toon are off. This only mutates
+        // the external renderer; a surface viewer never reaches this path.
+        self.renderer.set_grass_shader_enabled(false);
+        self.renderer.set_outline_enabled(false);
+
+        let mut views = Vec::with_capacity(view_count);
+        for index in 0..view_count {
+            let viewport = [
+                viewports[index * 4],
+                viewports[index * 4 + 1],
+                viewports[index * 4 + 2],
+                viewports[index * 4 + 3],
+            ];
+            let view =
+                crate::external::mat4_from_slice(&view_matrices[index * 16..index * 16 + 16]);
+            let projection =
+                crate::external::mat4_from_slice(&projections[index * 16..index * 16 + 16]);
+            let camera_world = view.inverse();
+            let eye = camera_world.col(3).truncate();
+            let right = camera_world.col(0).truncate();
+            let up = camera_world.col(1).truncate();
+            // wgpu's GLES backend applies naga's ADJUST_COORDINATE_SPACE Y flip
+            // to every target; a WebGL framebuffer already uses GL's bottom-left
+            // origin, so cancel it (same as the T3c ExternalViewer).
+            let flip_y = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
+            let view_proj = flip_y * projection * view;
+            views.push(ExternalView {
+                viewport,
+                view_proj: view_proj.to_cols_array_2d(),
+                eye: eye.to_array(),
+                right: right.to_array(),
+                up: up.to_array(),
+            });
+        }
+
+        crate::external::ExternalTarget::ensure(
+            &mut self.xr_target,
+            self.renderer.device(),
+            &framebuffer,
+            width,
+            height,
+        )?;
+        let target = self
+            .xr_target
+            .as_ref()
+            .ok_or_else(|| JsValue::from_str("external target is missing"))?;
+        self.renderer
+            .render_external(target.view(), width, height, &views, false)?;
+        Ok(self.renderer.external_state())
+    }
+
+    /// Whether this viewer was built for external/XR presentation.
+    pub fn external_mode(&self) -> bool {
+        self.renderer.external_mode()
+    }
+
+    /// Last external render state without rendering a new frame.
+    pub fn xr_state(&self) -> String {
+        self.renderer.external_state()
+    }
+}
+
+/// JSON for the current cockpit shot (car-local eye/target and vertical FOV).
+fn cockpit_camera_json(shot: &CameraShot) -> String {
+    serde_json::json!({
+        "eye": shot.eye,
+        "target": shot.target,
+        "fovY": shot.fov_y,
+    })
+    .to_string()
+}
+
+/// XR cockpit reference: the car's world pose plus the car-local cockpit shot,
+/// and the cockpit eye/target/up resolved into world space. The web page builds
+/// per-eye world view matrices from this and passes them to
+/// [`DriveViewer::render_xr`].
+fn xr_reference_json(
+    position: [f32; 3],
+    rotation: [f32; 4],
+    shot: &CameraShot,
+    camera_mode: &str,
+) -> String {
+    let position = Vec3::from_array(position);
+    let rotation = Quat::from_array(rotation);
+    let eye = position + rotation * Vec3::from_array(shot.eye);
+    let target = position + rotation * Vec3::from_array(shot.target);
+    let up = rotation * Vec3::Y;
+    serde_json::json!({
+        "cameraMode": camera_mode,
+        "car": {
+            "position": position.to_array(),
+            "rotation": rotation.to_array(),
+        },
+        "cockpit": {
+            "eye": shot.eye,
+            "target": shot.target,
+            "fovY": shot.fov_y,
+        },
+        "world": {
+            "eye": eye.to_array(),
+            "target": target.to_array(),
+            "up": up.to_array(),
+        },
+    })
+    .to_string()
+}
+
 /// Picks the camera pose, preferring a valid spectator remote rig.
 fn resolve_camera_pose(
     local: (Vec3, Quat),
@@ -3897,13 +4178,11 @@ fn camera_step_dt(last: Option<f64>, now: f64) -> f32 {
 #[cfg(feature = "xr-external")]
 mod external_xr {
     use super::*;
+    use crate::external::{mat4_from_slice, ExternalTarget, MAX_EXTERNAL_VIEWS};
     use crate::renderer::{ExternalView, Renderer};
     use crate::scene::Scene;
     use crate::tuning::{CameraTuning, GpuTuning};
     use glam::{Mat4, Vec3};
-
-    const EXTERNAL_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-    const MAX_EXTERNAL_VIEWS: usize = 2;
     /// Production car origin in XR local-floor space. Placing the car ahead of
     /// the local-floor origin puts it in view for a user standing at recentre.
     const XR_CAR_DISTANCE: f32 = 6.0;
@@ -3919,17 +4198,6 @@ mod external_xr {
     const XR_SIDE_CAR_X: f32 = -2.2;
     const XR_SIDE_CAR_Z: f32 = -3.3;
     const XR_SIDE_LOOK_HEIGHT: f32 = 0.75;
-
-    struct ExternalTarget {
-        framebuffer: web_sys::WebGlFramebuffer,
-        // Kept alive while wgpu references the external framebuffer. The HAL
-        // never deletes a caller-owned framebuffer, so this only releases the
-        // wgpu wrapper.
-        _texture: wgpu::Texture,
-        view: wgpu::TextureView,
-        width: u32,
-        height: u32,
-    }
 
     #[derive(Clone, Copy)]
     struct FlatCamera {
@@ -4268,13 +4536,19 @@ mod external_xr {
                 });
             }
 
-            self.ensure_target(&framebuffer, width, height)?;
+            ExternalTarget::ensure(
+                &mut self.target,
+                self.renderer.device(),
+                &framebuffer,
+                width,
+                height,
+            )?;
             let target = self
                 .target
                 .as_ref()
                 .ok_or_else(|| JsValue::from_str("external target is missing"))?;
             self.renderer
-                .render_external(&target.view, width, height, &views, false)?;
+                .render_external(target.view(), width, height, &views, false)?;
             self.frames += 1;
             Ok(self.renderer.external_state())
         }
@@ -4355,94 +4629,58 @@ mod external_xr {
             .to_string()
         }
     }
-
-    impl ExternalViewer {
-        fn ensure_target(
-            &mut self,
-            framebuffer: &web_sys::WebGlFramebuffer,
-            width: u32,
-            height: u32,
-        ) -> Result<(), JsValue> {
-            let recreate = match &self.target {
-                Some(target) => {
-                    target.width != width
-                        || target.height != height
-                        || !same_framebuffer(&target.framebuffer, framebuffer)
-                }
-                None => true,
-            };
-            if !recreate {
-                return Ok(());
-            }
-
-            let device = self.renderer.device();
-            let desc = wgpu::TextureDescriptor {
-                label: Some("sim-render-xr-external-framebuffer"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: EXTERNAL_COLOR_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            };
-            let hal_desc = wgpu_hal::TextureDescriptor {
-                label: None,
-                size: desc.size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: desc.dimension,
-                format: EXTERNAL_COLOR_FORMAT,
-                usage: wgpu::wgt::TextureUses::COLOR_TARGET,
-                memory_flags: wgpu_hal::MemoryFlags::empty(),
-                view_formats: Vec::new(),
-            };
-            let hal_texture = unsafe {
-                let hal_device = device.as_hal::<wgpu_hal::gles::Api>().ok_or_else(|| {
-                    JsValue::from_str(
-                        "device is not the GLES backend; no external-framebuffer seam",
-                    )
-                })?;
-                hal_device.texture_from_raw_framebuffer(framebuffer.clone(), &hal_desc)
-            };
-            let texture = unsafe {
-                device.create_texture_from_hal::<wgpu_hal::gles::Api>(
-                    hal_texture,
-                    &desc,
-                    wgpu::TextureUses::UNINITIALIZED,
-                )
-            };
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-            self.target = Some(ExternalTarget {
-                framebuffer: framebuffer.clone(),
-                _texture: texture,
-                view,
-                width,
-                height,
-            });
-            Ok(())
-        }
-    }
-
-    fn mat4_from_slice(slice: &[f32]) -> Mat4 {
-        let mut values = [0.0f32; 16];
-        values.copy_from_slice(&slice[..16]);
-        Mat4::from_cols_array(&values)
-    }
-
-    fn same_framebuffer(a: &web_sys::WebGlFramebuffer, b: &web_sys::WebGlFramebuffer) -> bool {
-        js_sys::Object::is(&JsValue::from(a.clone()), &JsValue::from(b.clone()))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_vec3_close(actual: &serde_json::Value, expected: [f32; 3]) {
+        let actual = actual.as_array().expect("coordinate array");
+        assert_eq!(actual.len(), 3);
+        for (index, expected) in expected.into_iter().enumerate() {
+            let actual = actual[index].as_f64().expect("coordinate") as f32;
+            assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn cockpit_camera_json_shape() {
+        let shot = CameraShot {
+            eye: [0.1, 1.2, 0.3],
+            target: [0.1, 1.1, -20.0],
+            fov_y: 1.0,
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(&cockpit_camera_json(&shot)).expect("parse cockpit camera");
+        assert_vec3_close(&value["eye"], [0.1, 1.2, 0.3]);
+        assert_vec3_close(&value["target"], [0.1, 1.1, -20.0]);
+        assert!((value["fovY"].as_f64().expect("fov") - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn xr_reference_shape_and_world_transform() {
+        let shot = CameraShot {
+            eye: [0.0, 1.0, 0.0],
+            target: [0.0, 1.0, -1.0],
+            fov_y: 0.9,
+        };
+        let rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let value: serde_json::Value = serde_json::from_str(&xr_reference_json(
+            [2.0, 0.0, 3.0],
+            rotation.to_array(),
+            &shot,
+            "cockpit",
+        ))
+        .expect("parse xr reference");
+
+        assert_eq!(value["cameraMode"], serde_json::json!("cockpit"));
+        assert_vec3_close(&value["car"]["position"], [2.0, 0.0, 3.0]);
+        assert_vec3_close(&value["cockpit"]["eye"], [0.0, 1.0, 0.0]);
+        assert_vec3_close(&value["world"]["eye"], [2.0, 1.0, 3.0]);
+        assert_vec3_close(&value["world"]["target"], [1.0, 1.0, 3.0]);
+        assert_vec3_close(&value["world"]["up"], [0.0, 1.0, 0.0]);
+    }
     use sim_types::{
         Aabb, AeroSpec, BrakeSpec, DriveLayout, DrivetrainSpec, EngineSpec, Layout,
         LayoutDirection, PacejkaCoefficients, SectorSpec, SpawnPoint, StartFinish, SteeringSpec,
