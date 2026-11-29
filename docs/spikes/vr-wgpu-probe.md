@@ -562,13 +562,65 @@ WebGL2 baseline and the scoped JS/WebGL2 presenter as the fallback.
 {
   "spike": "vr-wgpu-probe",
   "status": "COMPLETE",
-  "objective": "Prove whether wgpu 30.0.1 can present stereo to WebXR via XRGPUBinding and whether sim-render can reuse it; test wgpu WebGL2 + XRWebGLLayer for a no-copy seam.",
+  "objective": "Determine whether wgpu 30.0.1 can present stereo to WebXR via XRGPUBinding and whether the existing sim-render Mazda renderer can be reused; test wgpu WebGL2 + XRWebGLLayer for a no-copy seam.",
   "interfaces_tested": [
-    "wgpu 30.0.1: Device::as_webgpu, Texture::as_webgpu, Device::create_texture_from_webgpu_handle, RequestAdapterOptions",
-    "WebXR: navigator.xr, isSessionSupported, requestSession({requiredFeatures:['webgpu','local-floor']})",
-    "WebXR/WebGPU: XRGPUBinding, getPreferredColorFormat, createProjectionLayer, getViewSubImage, getViewDescriptor, updateRenderState({layers})",
-    "WebXR baseline: XRWebGLLayer, WebGL2 xrCompatible/makeXRCompatible",
-    "sim-render: Renderer::render surface path, MSAA resolve, camera_uniform, Depth32Float"
+    "crates/sim-render (wgpu 30.0.1; Renderer::render surface path, MSAA resolve, camera_uniform, Depth32Float)",
+    "wgpu 30.0.1: RequestAdapterOptions, Device::as_webgpu, Texture::as_webgpu, Device::create_texture_from_webgpu_handle",
+    "WebXR: navigator.xr.isSessionSupported, requestSession('immersive-vr', requiredFeatures ['webgpu','local-floor'])",
+    "WebXR/WebGPU binding: XRGPUBinding, getPreferredColorFormat, createProjectionLayer, getViewSubImage, getViewDescriptor, updateRenderState({layers})",
+    "WebXR/WebGL2 baseline: XRWebGLLayer, WebGL2 xrCompatible/makeXRCompatible",
+    "web/xr-lab/main.ts (T1 lab; read-only reference)"
+  ],
+  "changes": {
+    "branch": "spike/vr-wgpu-probe",
+    "commits": ["8e7abc4", "7cac0ac"],
+    "files": [
+      "web/wgpu-xr-probe/Cargo.toml",
+      "web/wgpu-xr-probe/src/lib.rs",
+      "web/wgpu-xr-probe/main.ts",
+      "web/wgpu-xr-probe/index.html",
+      "web/wgpu-xr-probe/build.sh",
+      "web/wgpu-xr-probe/.gitignore",
+      "docs/spikes/vr-wgpu-probe.md"
+    ],
+    "summary": "Standalone wgpu 30.0.1 wasm probe that renders a cube+grid per XR view via XRGPUBinding, plus a non-XR interop self-test and Test A GL seam diagnostic. No production integration."
+  },
+  "verification": [
+    { "cmd": "cargo build --release --target wasm32-unknown-unknown --manifest-path web/wgpu-xr-probe/Cargo.toml", "passed": true },
+    { "cmd": "web/wgpu-xr-probe/build.sh (cargo + wasm-bindgen + esbuild)", "passed": true },
+    { "cmd": "headless Chromium 156 load (capability panel)", "passed": true },
+    { "cmd": "probe_selftest with --enable-unsafe-webgpu --enable-features=Vulkan", "passed": true },
+    { "cmd": "probe_init_xr adapter-shim path (headless, no XR runtime)", "passed": true },
+    { "cmd": "Test A wgpu GL surface seam diagnostic", "passed": true },
+    { "cmd": "git diff --check origin/dev...HEAD", "passed": true },
+    { "cmd": "actual XR session / stereo / frame time on hardware", "passed": false }
+  ],
+  "findings": [
+    "wgpu 30.0.1 already ships Device::as_webgpu(), Texture::as_webgpu(), and Device::create_texture_from_webgpu_handle(); only RequestAdapterOptions::xr_compatible is missing.",
+    "create_texture_from_webgpu_handle wrapped a JS GPUTexture and rendered to it with no WebGPU validation error in headless Chromium 156/SwiftShader.",
+    "A narrow requestAdapter({xrCompatible:true}) shim produced a wgpu device whose as_webgpu() is a real GPUDevice; this is the object XRGPUBinding needs.",
+    "Test A fails: wgpu's WebGL2 HAL surface owns a private renderbuffer/framebuffer and presents by blitting to the default framebuffer; no public no-copy seam to XRWebGLLayer.framebuffer.",
+    "sim-render is adaptable to WebGPU-XR with a presentation refactor (device injection, per-eye external color/depth targets, raw XR matrices, MSAA off for FFR).",
+    "Actual XR session, stereo, and frame times remain a hardware test; no XR runtime/headset on this rig."
+  ],
+  "risks": [
+    "XRGPUBinding/WebXR-WebGPU is an Editor's Draft and may change.",
+    "WebGPU-in-WebXR remains flag-gated on Quest/Chrome; a user-facing build cannot depend on chrome://flags.",
+    "The JS requestAdapter shim is spike-only; production needs the one-field wgpu patch or a pinned fork.",
+    "The one-field patch changes a #[repr(C)] struct ABI and needs a rebase plan.",
+    "MSAA/intermediate buffers may defeat fixed foveation; XR should measure with MSAA off.",
+    "Raw external-texture descriptor mismatches produce validation errors; depth format support varies."
+  ],
+  "recommendation": "test",
+  "open_questions": [
+    "Does Quest Browser 156 (and desktop Chrome + OpenXR) render stereo via XRGPUBinding with no validation errors?",
+    "What are getPreferredColorFormat() and the accepted depth format on each target?",
+    "What is the real Mazda + spline per-eye frame time at 72/90 Hz with MSAA off/on and FFR?",
+    "Is the WebXR experiments/incubations flag required on 156.0 for a user-facing build?",
+    "Should production take the one-field wgpu patch now or wait for upstream issue #8329?",
+    "Is multiview/space-warp available and worth it, or is two-pass per-eye the only path?",
+    "Does getViewDescriptor() remain stable across Quest/Chrome versions?",
+    "What is the sim-render MSAA-off visual/perf trade-off for FFR?"
   ]
 }
 ```
