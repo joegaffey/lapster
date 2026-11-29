@@ -15,6 +15,13 @@
 
 use std::cell::RefCell;
 
+// T3c: force the production renderer crate (and its wasm-bindgen
+// `ExternalViewer` exports) to be linked into this probe cdylib. The probe
+// references the exported JS class from drive.ts; without this link edge Cargo
+// treats the dependency as unused and wasm-bindgen drops the exports.
+#[allow(unused_extern_crates)]
+extern crate sim_render;
+
 use bytemuck::{Pod, Zeroable};
 use sim_asset::Pack;
 use sim_types::{CarVisual, NodeTransform, RaceData, TrackMetadata, TrackVisual};

@@ -17,6 +17,7 @@ use crate::camera::Camera;
 use crate::chase::ChaseAnimation;
 use crate::particles::{ParticleInstance, ParticleSystem};
 use crate::renderer::{CarShadowMode, EnvironmentShadowMode};
+pub use crate::renderer::{ExternalView, PassStats};
 use crate::scene::{CarRig, CockpitNeedleSource, GarageBay, LineVertex, Scene, SceneTexture};
 use crate::tuning::{GpuTuning, ParticleTuning, TuningConfig};
 use glam::{Mat4, Quat, Vec3};
@@ -3882,6 +3883,377 @@ fn performance_now() -> f64 {
 fn camera_step_dt(last: Option<f64>, now: f64) -> f32 {
     last.map(|last| ((now - last) as f32).clamp(0.0, 0.05))
         .unwrap_or(0.0)
+}
+
+/// T3c spike: wasm wrapper that renders the full production `sim-render` scene
+/// into an externally-owned `WebGLFramebuffer` (including
+/// `XRWebGLLayer.framebuffer`) through the T3a external-framebuffer seam.
+///
+/// The feature is off by default and is only built by the standalone
+/// `web/wgpu-gl-xr-probe` workspace, which supplies the patched
+/// `wgpu-hal::gles::Device::texture_from_raw_framebuffer` constructor through
+/// its own `[patch.crates-io]`. The normal root `sim-render` build never sees
+/// this module.
+#[cfg(feature = "xr-external")]
+mod external_xr {
+    use super::*;
+    use crate::renderer::{ExternalView, Renderer};
+    use crate::scene::Scene;
+    use crate::tuning::GpuTuning;
+    use glam::{Mat4, Vec3};
+
+    const EXTERNAL_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+    const MAX_EXTERNAL_VIEWS: usize = 2;
+    const FLAT_EYE_DISTANCE: f32 = 6.0;
+    const FLAT_EYE_HEIGHT: f32 = 1.2;
+
+    struct ExternalTarget {
+        framebuffer: web_sys::WebGlFramebuffer,
+        // Kept alive while wgpu references the external framebuffer. The HAL
+        // never deletes a caller-owned framebuffer, so this only releases the
+        // wgpu wrapper.
+        _texture: wgpu::Texture,
+        view: wgpu::TextureView,
+        width: u32,
+        height: u32,
+    }
+
+    #[derive(Clone, Copy)]
+    struct FlatCamera {
+        eye: [f32; 3],
+        target: [f32; 3],
+        fov_y: f32,
+    }
+
+    /// Production-scene renderer for a caller-owned external framebuffer.
+    #[wasm_bindgen]
+    pub struct ExternalViewer {
+        renderer: Renderer,
+        target: Option<ExternalTarget>,
+        debug_info: String,
+        flat_camera: FlatCamera,
+        frames: u32,
+    }
+
+    #[wasm_bindgen]
+    impl ExternalViewer {
+        /// Parse the track + car packs, build the same style-spike production
+        /// scene the flat viewer uses, and create the external renderer.
+        ///
+        /// Grass shader and grass-texture substitution are disabled here; the
+        /// page also passes `use_grass = false` on every external frame.
+        pub async fn create(
+            canvas: web_sys::HtmlCanvasElement,
+            track_pack_bytes: js_sys::Uint8Array,
+            car_pack_bytes: js_sys::Uint8Array,
+            width: u32,
+            height: u32,
+        ) -> Result<ExternalViewer, JsValue> {
+            let track_bytes = track_pack_bytes.to_vec();
+            let track_pack = sim_asset::Pack::from_bytes(&track_bytes).map_err(js_error)?;
+            if track_pack.kind() != sim_types::AssetKind::Track {
+                return Err(JsValue::from_str("expected a track pack"));
+            }
+            let visual = track_pack.track_visual_owned().map_err(js_error)?;
+            let metadata = track_pack.track_metadata_owned().map_err(js_error)?;
+            let collision = track_pack.track_collision_owned().map_err(js_error)?;
+            let manifest = track_pack.manifest().clone();
+            drop(track_pack);
+
+            let car_bytes = car_pack_bytes.to_vec();
+            let car_pack = sim_asset::Pack::from_bytes(&car_bytes).map_err(js_error)?;
+            if car_pack.kind() != sim_types::AssetKind::Car {
+                return Err(JsValue::from_str("expected a car pack"));
+            }
+            let car_visual = car_pack.car_visual_owned().map_err(js_error)?;
+            drop(car_pack);
+
+            let scene = Scene::build_style_spike_with_car(
+                &visual,
+                &metadata,
+                &collision,
+                &manifest,
+                &car_visual,
+            )
+            .map_err(|error| JsValue::from_str(&error))?;
+
+            // Mirror the production TrackViewer setup before the scene moves
+            // into the renderer.
+            let camera = scene.camera;
+            let shadow_focus = camera.target;
+            let (collision_center, region_half) = track_region(&collision, &metadata);
+            let region_center = metadata
+                .spawns
+                .first()
+                .map(|spawn| spawn.position)
+                .unwrap_or(collision_center);
+            let collider = TrackCollider::from_collision(&collision, &metadata);
+            let ground_y = collider
+                .raycast(
+                    Vec3::new(region_center[0], region_center[1] + 100.0, region_center[2]),
+                    Vec3::NEG_Y,
+                    300.0,
+                )
+                .map(|hit| hit.point.y)
+                .unwrap_or(region_center[1]);
+            let (tree_high_meshes, tree_low_meshes, tree_card_meshes) = tree_mesh_indices(&scene);
+            let racing_line_mesh = mesh_index_by_name(&scene, "racing_line");
+            let debug_info = scene.debug_info.clone();
+            let flat_camera = scene
+                .style_car_transform
+                .map(|transform| {
+                    let position = transform.col(3).truncate();
+                    let forward = transform
+                        .transform_vector3(Vec3::NEG_Z)
+                        .normalize_or(Vec3::NEG_Z);
+                    FlatCamera {
+                        eye: (position - forward * FLAT_EYE_DISTANCE + Vec3::Y * FLAT_EYE_HEIGHT)
+                            .to_array(),
+                        target: (position + Vec3::Y * 0.6).to_array(),
+                        fov_y: 1.0,
+                    }
+                })
+                .unwrap_or(FlatCamera {
+                    eye: camera.eye,
+                    target: camera.target,
+                    fov_y: camera.fov_y,
+                });
+
+            let mut renderer = Renderer::new_external(
+                canvas,
+                width.max(1),
+                height.max(1),
+                scene,
+                &GpuTuning::default(),
+            )
+            .await?;
+            renderer.set_lines_visible(false);
+            renderer.set_baked_region(collision_center, region_half, ground_y);
+            renderer.set_shadow_focus(shadow_focus, TRACK_SHADOW_EXTENT);
+            renderer.set_grass_center_xz(camera.eye[0], camera.eye[2]);
+            renderer.set_camera(camera);
+            set_tree_visibility(
+                &mut renderer,
+                &tree_high_meshes,
+                &tree_low_meshes,
+                &tree_card_meshes,
+                TreeDetail::High,
+            );
+            if let Some(index) = racing_line_mesh {
+                // The style scene draws the racing line by default; keep it on
+                // to match the full production view.
+                renderer.set_mesh_visible(index, true);
+            }
+            renderer.set_grass_shader_enabled(false);
+            renderer.set_grass_texture_enabled(false);
+
+            Ok(ExternalViewer {
+                renderer,
+                target: None,
+                debug_info,
+                flat_camera,
+                frames: 0,
+            })
+        }
+
+        /// Render one stereo/XR frame into `framebuffer`.
+        ///
+        /// `viewports` is `[x, y, width, height]` per eye, `projections` is a
+        /// column-major `projectionMatrix` per eye, and `view_matrices` is the
+        /// column-major `view.transform.inverse.matrix` per eye (world -> eye).
+        /// The wrapper applies the GLES Y-flip correction, derives the camera
+        /// basis for the production lighting/billboard uniforms, and calls
+        /// `Renderer::render_external` with grass disabled.
+        pub fn render(
+            &mut self,
+            framebuffer: web_sys::WebGlFramebuffer,
+            width: u32,
+            height: u32,
+            viewports: &[f32],
+            projections: &[f32],
+            view_matrices: &[f32],
+        ) -> Result<String, JsValue> {
+            if width == 0 || height == 0 {
+                return Err(JsValue::from_str("external target has zero size"));
+            }
+            let view_count = viewports.len() / 4;
+            if view_count == 0 {
+                return Err(JsValue::from_str("no eye viewports supplied"));
+            }
+            let view_count = view_count.min(MAX_EXTERNAL_VIEWS);
+            if projections.len() < view_count * 16 || view_matrices.len() < view_count * 16 {
+                return Err(JsValue::from_str("eye matrices are too short"));
+            }
+
+            let mut views = Vec::with_capacity(view_count);
+            for index in 0..view_count {
+                let viewport = [
+                    viewports[index * 4],
+                    viewports[index * 4 + 1],
+                    viewports[index * 4 + 2],
+                    viewports[index * 4 + 3],
+                ];
+                let view = mat4_from_slice(&view_matrices[index * 16..index * 16 + 16]);
+                let projection = mat4_from_slice(&projections[index * 16..index * 16 + 16]);
+                let camera_world = view.inverse();
+                let eye = camera_world.col(3).truncate();
+                let right = camera_world.col(0).truncate();
+                let up = camera_world.col(1).truncate();
+                // wgpu's GLES backend applies naga's ADJUST_COORDINATE_SPACE Y
+                // flip to every target; a WebGL framebuffer already uses GL's
+                // bottom-left origin, so cancel it (same as T3a/T3b).
+                let flip_y = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
+                let view_proj = flip_y * projection * view;
+                views.push(ExternalView {
+                    viewport,
+                    view_proj: view_proj.to_cols_array_2d(),
+                    eye: eye.to_array(),
+                    right: right.to_array(),
+                    up: up.to_array(),
+                });
+            }
+
+            self.ensure_target(&framebuffer, width, height)?;
+            let target = self
+                .target
+                .as_ref()
+                .ok_or_else(|| JsValue::from_str("external target is missing"))?;
+            self.renderer
+                .render_external(&target.view, width, height, &views, false)?;
+            self.frames += 1;
+            Ok(self.renderer.external_state())
+        }
+
+        /// Update the nominal target size and drop the cached HAL wrapper.
+        /// `render` also accepts a size each frame and recreates on change.
+        pub fn resize(&mut self, width: u32, height: u32) {
+            self.target = None;
+            self.renderer
+                .resize(width.max(1) as f32, height.max(1) as f32);
+        }
+
+        /// One-line renderer state: format, depth, MSAA, grass, draw counts.
+        pub fn state(&self) -> String {
+            self.renderer.external_state()
+        }
+
+        /// Whether the grass shader is enabled (always `false` for this spike).
+        pub fn grass(&self) -> bool {
+            self.renderer.grass_shader_enabled()
+        }
+
+        /// Whether grass-texture substitution is enabled.
+        pub fn grass_texture(&self) -> bool {
+            self.renderer.grass_texture_enabled()
+        }
+
+        pub fn external_mode(&self) -> bool {
+            self.renderer.external_mode()
+        }
+
+        pub fn frames(&self) -> u32 {
+            self.frames
+        }
+
+        /// Compact production scene debug JSON (asset stats, spawns, meshes).
+        pub fn scene_info(&self) -> String {
+            self.debug_info.clone()
+        }
+
+        /// Camera used by the flat/offscreen self-test: a close eye behind the
+        /// placed car so both eyes show the production car, track and foliage.
+        pub fn flat_camera(&self) -> String {
+            serde_json::json!({
+                "eye": self.flat_camera.eye,
+                "target": self.flat_camera.target,
+                "fovY": self.flat_camera.fov_y,
+            })
+            .to_string()
+        }
+    }
+
+    impl ExternalViewer {
+        fn ensure_target(
+            &mut self,
+            framebuffer: &web_sys::WebGlFramebuffer,
+            width: u32,
+            height: u32,
+        ) -> Result<(), JsValue> {
+            let recreate = match &self.target {
+                Some(target) => {
+                    target.width != width
+                        || target.height != height
+                        || !same_framebuffer(&target.framebuffer, framebuffer)
+                }
+                None => true,
+            };
+            if !recreate {
+                return Ok(());
+            }
+
+            let device = self.renderer.device();
+            let desc = wgpu::TextureDescriptor {
+                label: Some("sim-render-xr-external-framebuffer"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: EXTERNAL_COLOR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            };
+            let hal_desc = wgpu_hal::TextureDescriptor {
+                label: None,
+                size: desc.size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: desc.dimension,
+                format: EXTERNAL_COLOR_FORMAT,
+                usage: wgpu::wgt::TextureUses::COLOR_TARGET,
+                memory_flags: wgpu_hal::MemoryFlags::empty(),
+                view_formats: Vec::new(),
+            };
+            let hal_texture = unsafe {
+                let hal_device = device.as_hal::<wgpu_hal::gles::Api>().ok_or_else(|| {
+                    JsValue::from_str(
+                        "device is not the GLES backend; no external-framebuffer seam",
+                    )
+                })?;
+                hal_device.texture_from_raw_framebuffer(framebuffer.clone(), &hal_desc)
+            };
+            let texture = unsafe {
+                device.create_texture_from_hal::<wgpu_hal::gles::Api>(
+                    hal_texture,
+                    &desc,
+                    wgpu::TextureUses::UNINITIALIZED,
+                )
+            };
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+            self.target = Some(ExternalTarget {
+                framebuffer: framebuffer.clone(),
+                _texture: texture,
+                view,
+                width,
+                height,
+            });
+            Ok(())
+        }
+    }
+
+    fn mat4_from_slice(slice: &[f32]) -> Mat4 {
+        let mut values = [0.0f32; 16];
+        values.copy_from_slice(&slice[..16]);
+        Mat4::from_cols_array(&values)
+    }
+
+    fn same_framebuffer(a: &web_sys::WebGlFramebuffer, b: &web_sys::WebGlFramebuffer) -> bool {
+        js_sys::Object::is(&JsValue::from(a.clone()), &JsValue::from(b.clone()))
+    }
 }
 
 #[cfg(test)]

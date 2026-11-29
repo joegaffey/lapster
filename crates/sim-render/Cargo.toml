@@ -8,6 +8,13 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# T3c spike: expose a wasm wrapper that renders the production scene into an
+# externally-owned WebGL framebuffer (XRWebGLLayer). Off by default so the root
+# workspace build is unchanged; the probe workspace supplies the patched
+# wgpu-hal via its own [patch.crates-io].
+xr-external = ["dep:wgpu-hal"]
+
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 console_error_panic_hook = "0.1"
@@ -20,5 +27,8 @@ sim-core = { path = "../sim-core" }
 sim-types = { path = "../sim-types" }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Performance", "Window", "console"] }
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Performance", "WebGlFramebuffer", "Window", "console"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["webgl", "webgpu", "wgsl"] }
+# T3c spike only: the patched `texture_from_raw_framebuffer` constructor used by
+# the `xr-external` wasm wrapper. Never built unless that feature is enabled.
+wgpu-hal = { version = "=30.0.1", optional = true, features = ["gles"] }

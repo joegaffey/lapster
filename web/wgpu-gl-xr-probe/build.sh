@@ -29,6 +29,12 @@ fi
   --outfile="$HERE/main.js" \
   --external:../pkg/*
 
+# T3c: full production-scene page (ExternalViewer).
+"$ESBUILD" "$HERE/drive.ts" \
+  --bundle --format=esm \
+  --outfile="$HERE/drive.js" \
+  --external:../pkg/*
+
 # Stage the real packs next to the page so it can fetch them relative to itself.
 # `assets/` is gitignored; the fixtures are the source of truth.
 mkdir -p "$HERE/assets"
@@ -36,5 +42,5 @@ cp "$ROOT/fixtures/cars/mazda-rx7/mazda-rx7.sima" "$HERE/assets/mazda-rx7.sima"
 cp "$ROOT/fixtures/tracks/loop-spline-point-terrain/pack.sima" \
   "$HERE/assets/loop-spline-point-terrain.sima"
 
-echo "Built $HERE/main.js and $OUT/"
+echo "Built $HERE/main.js, $HERE/drive.js and $OUT/"
 echo "Staged assets: $(du -h "$HERE/assets/"*.sima | tr '\n' ' ')"
