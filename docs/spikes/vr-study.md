@@ -29,6 +29,27 @@ Rust/wgpu renderer presents to XR eye textures — is deferred to T2.
 - Exploratory study of the potential experience; PWA initially, production
   conversion only if successful.
 
+### No-flags constraint (2026-11-29)
+
+The product owner does not accept a VR solution that requires browser flags.
+WebGPU-XR is therefore **not a production dependency**; it remains research until
+the binding ships unflagged. The near-term no-flags path is WebGL2 +
+`XRWebGLLayer`, which T1 implements.
+
+T2 results that force this pivot:
+
+- **wgpu WebGL2 → `XRWebGLLayer`: no-go.** wgpu's WebGL2 HAL surface owns a
+  private renderbuffer/framebuffer and presents by blitting to the canvas default
+  framebuffer; there is no public no-copy seam to the XR layer framebuffer.
+- **wgpu WebGPU → `XRGPUBinding`: promising but not shippable.** wgpu 30.0.1
+  already has two of the three primitives; only
+  `RequestAdapterOptions::xr_compatible` is missing. But WebXR/WebGPU is an
+  Editor's Draft and flag-gated in Chrome and Quest Browser.
+
+Consequence: the first VR slice needs either a **separate WebGL2 XR presenter** or
+a **wgpu WebGL2 HAL patch/fork**. That is a rendering-backend epic, not a small
+fallback. The 90 fps WebGPU target is deferred.
+
 ## Prior art
 
 - **WebXR + WebGL2** is the shipped baseline. `XRWebGLLayer` binds a WebGL
@@ -67,6 +88,20 @@ Rust/wgpu renderer presents to XR eye textures — is deferred to T2.
   [unstable APIs guide](https://wasm-bindgen.github.io/wasm-bindgen/web-sys/unstable-apis.html),
   [`XrSystem` docs](https://docs.rs/web-sys/latest/web_sys/struct.XrSystem.html)).
   This affects any Rust-side XR integration, not the T1 JS lab.
+- **External analysis assessed (2026-11-29):** a generic Gemini primer,
+  "WebXR Development with Rust and Wgpu" (created 2026-11-05, shared 2026-11-29,
+  <https://share.gemini.google/gC9wutib0vmR>), was reviewed against this spike. It
+  confirms the split of responsibilities (JS XR session loop, WASM `wgpu` core,
+  `wasm-bindgen` matrix bridge), mandatory stereo (two-pass or multiview),
+  zero-copy typed arrays, preallocation, the 8-11 ms frame budget, and a
+  track/vehicle/headset transform hierarchy. It is **not** a design input for the
+  rendering path: it predates the no-flags constraint, assumes the wgpu-to-XR
+  presentation seam is trivial (the T2 no-go), never names `XRGPUBinding`/
+  `xrCompatible` or the Editor's Draft/flag status, and recommends WebGPU-only
+  render bundles that the near-term WebGL2 presenter cannot use. Two corrections:
+  `XRWebGLLayer.getFramebufferResolution()` is not a real API (use
+  `framebufferWidth`/`framebufferHeight` + `getViewport`), and WebHID is a
+  progressive enhancement for force feedback, not the primary wheel/pedal path.
 
 ## Research and citations
 
@@ -424,16 +459,18 @@ frame time and any Quest-specific limitations.
 
 | Decision | Status | Rationale |
 |---|---|---|
-| WebGL2 XR baseline (T1) | **GO** | Implemented and locally verified; shipped WebXR path |
-| WebGPU-XR as a default today | **NO-GO** | Editor's Draft; flag-gated; no reliable baseline |
-| wgpu WebGPU-XR | **CONDITIONAL GO** | T2 must prove interop on wgpu 30.0.1 |
-| wgpu WebGL2 → XR framebuffer | **CONDITIONAL GO** | T2b must find a no-copy seam |
-| JS/WebGL2 production presenter | **FALLBACK ONLY** | Acceptable to de-risk, not as a second engine |
+| WebGL2 XR baseline (T1) | **GO** | Implemented, no flags; S25 3DoF; 6DoF pending PC/Quest |
+| WebGPU-XR as a production path today | **NO-GO** | Product requires no flags; Editor's Draft; flag-gated |
+| wgpu WebGPU-XR | **RESEARCH ONLY** | T2 probe works headlessly; not shippable while flag-gated |
+| wgpu WebGL2 → XR framebuffer | **NO-GO** | T2 Test A: private framebuffer/blit; no public no-copy seam |
+| Separate WebGL2 XR presenter | **GO — NEXT (T3)** | Only no-flags path; rendering-backend epic |
 | Separate VR UI/page | **NO-GO** | Product direction: same Drive page, no separate UI |
 | Single-player first, multiplayer-compatible | **GO** | Keep existing net/race paths; no XR-only net path |
+| 90 fps WebGPU | **DEFERRED** | Wait for unflagged WebXR/WebGPU; near-term target is stable WebGL2 XR |
 
-Overall: proceed to T2. The T1 lab is safe to test externally; it does not
-establish the production rendering path.
+Overall: T1 is the no-flags WebGL2 baseline. T2 proved WebGPU-XR is flag-gated;
+the product no-flags constraint rejects it. The next step is **T3**: a scoped
+WebGL2 XR presenter for the real Mazda + spline track, behind the same Drive page.
 
 ## Interfaces tested
 
@@ -526,13 +563,16 @@ WebGL2 path and capability panel. 90 Hz is not meaningful for the toy scene.
 
 ## Recommendation
 
-**test**
+**test T1; pivot to T3.**
 
-Deploy the signed-off `spike/vr-study` branch to the dev preview and run T1 on a
-Quest and a PC. The lab is a safe, standalone probe. Do not promote it into
-production and do not commit to WebGPU-XR until T2 answers the wgpu interop
-question. After T1 is observed, proceed to T2 (wgpu WebGPU-XR) and T2b
-(wgpu WebGL2 → XR framebuffer).
+T1 is the no-flags WebGL2 XR baseline and is safe to test externally. T2 proved
+WebGPU-XR is flag-gated and wgpu's WebGL2 backend cannot target the XR
+framebuffer. The product owner rejects flag-dependent VR, so WebGPU-XR is
+research only for now.
+
+Proceed to **T3**: a scoped WebGL2 XR presenter for the real Mazda + spline
+track, behind the same Drive page, with shared physics/race/net/scene data and no
+separate UI. Do not promote the T1 lab into production; it is the baseline proof.
 
 ## Debt
 
@@ -563,6 +603,15 @@ question. After T1 is observed, proceed to T2 (wgpu WebGPU-XR) and T2b
    fits the per-eye budget?
 8. Is multiview available and worth it on the chosen path, or is two-pass per-eye
    the only supported option?
+
+### Corrections to external analyses
+
+- Do not use `XRWebGLLayer.getFramebufferResolution()`; it is not specified. Read
+  `baseLayer.framebufferWidth`/`framebufferHeight` and per-view
+  `getViewport(view)` (as T1 does).
+- Treat WebHID as force-feedback enhancement only (Chromium-desktop-oriented,
+  Quest unverified), not the primary wheel/pedal path. Gamepad API remains the
+  portable path (`adr/0024` decision 3).
 
 ## Product-requirement traceability
 
@@ -599,6 +648,28 @@ question. After T1 is observed, proceed to T2 (wgpu WebGPU-XR) and T2b
 7. Exit: pass → update ADR-0023 to prefer wgpu WebGPU-XR with the patch and a
    rebase plan; fail → choose option E (scoped JS/WebGL2 presenter) or pause and
    report the cost to the product owner.
+
+T2 result: the wgpu WebGL2 → XR path is a no-go (no public no-copy seam); the
+wgpu WebGPU-XR path is technically promising but flag-gated. It is now research
+only because the product requires a no-flags solution.
+
+## T3 no-flags WebGL2 XR presenter (next)
+
+1. Branch `spike/vr-webgl2-presenter` from `spike/vr-study` (after T1 hardware
+   sign-off) or from `dev`.
+2. Start from the T1 WebGL2 XR loop. Add the real Mazda + spline geometry and the
+   existing scene/material data; do not build a parallel gameplay stack.
+3. Put the presenter behind the same Drive-page seam: shared physics client,
+   race director, net client, car/track state, and UI. No separate page or UI.
+4. Render per eye directly into `XRWebGLLayer`; use `fixedFoveation`, measure
+   72/90, and keep MSAA off where it blocks FFR.
+5. Reuse the T1 input baseline: Gamepad for wheel/pedals, `XRInputSource` for
+   controllers, WebHID only as a progressive enhancement.
+6. Measure the real Mazda + spline per-eye frame time and visual parity against
+   the flat wgpu renderer. Treat this as a rendering-backend epic, not a small
+   fallback.
+7. Exit: if the presenter meets the frame/quality bar, record it in ADR-0023 and
+   plan the Drive integration. If not, report the cost and pause VR.
 
 ## Try it: dev preview
 
@@ -651,7 +722,7 @@ Spike sign-off (architect to complete)
 - Interfaces tested: WebXR Device API + `XRWebGLLayer` (WebGL2 baseline),
   `supportedFrameRates`/`updateTargetFrameRate`/`fixedFoveation`, Gamepad/WebHID
   detection, WebGPU/`XRGPUBinding` capability detection.
-- Decision: pending (recommend `test`, then T2)
+- Decision: T1 `test`; T2 research only (flag-gated); T3 WebGL2 XR presenter next
 - Verification: esbuild + headless flat-preview run + `git diff --check`; full
   Rust/wasm gate and hardware T1 pending architect sign-off.
 - Architect:
