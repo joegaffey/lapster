@@ -2471,12 +2471,13 @@ impl DriveViewer {
             renderer::Renderer::new(canvas, width, height, scene, &tuning.gpu).await?
         };
         if external {
-            // XR presentation: grass, grass-texture substitution and the
-            // outline/toon pass are off. The surface path's defaults are
-            // untouched.
+            // XR presentation: grass, grass-texture substitution, the
+            // outline/toon pass and the static debug line geometry are off.
+            // The surface path's defaults are untouched.
             renderer.set_grass_shader_enabled(false);
             renderer.set_grass_texture_enabled(false);
             renderer.set_outline_enabled(false);
+            renderer.set_lines_visible(false);
         }
         renderer.set_baked_region(track_shadow_center, baked_half_extent, ground_y);
         set_tree_visibility(
