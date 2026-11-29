@@ -12,9 +12,17 @@ const url =
   process.argv[2] ||
   "http://127.0.0.1:8811/web/wgpu-gl-xr-probe/?scene=1";
 const sceneMode = url.includes("scene=1");
+const driveMode = url.includes("drive.html");
 const screenshotPath =
   process.env.SCREENSHOT ||
-  path.join(os.tmpdir(), sceneMode ? "lapster-t3b-scene.png" : "lapster-t3a-cube.png");
+  path.join(
+    os.tmpdir(),
+    driveMode
+      ? "lapster-t3c-production.png"
+      : sceneMode
+        ? "lapster-t3b-scene.png"
+        : "lapster-t3a-cube.png",
+  );
 
 (async () => {
   const browser = await chromium.launch({
@@ -35,11 +43,17 @@ const screenshotPath =
   page.on("pageerror", (error) => logs.push(`pageerror: ${error.message}`));
   await page.goto(url, { waitUntil: "load" });
   await page.waitForFunction(
-    () => window.__sceneDone === true || window.__selftestDone === true,
-    { timeout: 180000 },
+    () =>
+      window.__driveDone === true ||
+      window.__sceneDone === true ||
+      window.__selftestDone === true,
+    { timeout: 240000 },
   );
   const result = await page.evaluate(
-    () => window.__sceneResult || window.__selftestResult,
+    () =>
+      window.__driveResult ||
+      window.__sceneResult ||
+      window.__selftestResult,
   );
   const panel = await page.evaluate(
     () => document.querySelector("#panel")?.textContent || "",
@@ -47,8 +61,8 @@ const screenshotPath =
   const error = await page.evaluate(
     () => document.querySelector("#error")?.textContent || "",
   );
-  // The real-scene page draws the validation readback into #preview; capture it.
-  const target = sceneMode ? "#preview" : "#gl";
+  // The real-scene and T3c pages draw the validation readback into #preview.
+  const target = sceneMode || driveMode ? "#preview" : "#gl";
   try {
     const element = await page.$(target);
     if (element) await element.screenshot({ path: screenshotPath });

@@ -57,6 +57,22 @@ PY
   done
 done
 
+# T3c full-production-scene page in the probe directory.
+if [[ -f "$ROOT/web/wgpu-gl-xr-probe/drive.js" ]]; then
+  mkdir -p "$DIST/web/wgpu-gl-xr-probe"
+  cp "$ROOT/web/wgpu-gl-xr-probe/drive.html" "$DIST/web/wgpu-gl-xr-probe/drive.html"
+  cp "$ROOT/web/wgpu-gl-xr-probe/drive.js" "$DIST/web/wgpu-gl-xr-probe/drive.js"
+  python3 - "$DIST/web/wgpu-gl-xr-probe/drive.js" "$VERSION" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+version = sys.argv[2]
+source = path.read_text()
+source = source.replace('"../pkg/', f'"../pkg/{version}/')
+path.write_text(source)
+PY
+fi
+
 if [[ -f "$DIST/web/worker/physics-worker.js" ]]; then
   python3 - "$DIST/web/worker/physics-worker.js" "$VERSION" <<'PY'
 from pathlib import Path

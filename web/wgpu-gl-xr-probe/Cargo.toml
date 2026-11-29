@@ -28,6 +28,10 @@ wgpu-hal = { version = "=30.0.1", features = ["gles"] }
 # types. Path deps only; the probe stays outside the root workspace.
 sim-asset = { path = "../../crates/sim-asset" }
 sim-types = { path = "../../crates/sim-types" }
+# T3c: the production renderer with the feature-gated wasm wrapper. The
+# `[patch.crates-io]` below supplies the external-framebuffer constructor to
+# sim-render's optional wgpu-hal dependency too.
+sim-render = { path = "../../crates/sim-render", features = ["xr-external"] }
 
 # T3a local patch: expose wgpu-hal's existing ExternalFramebuffer texture path.
 # `vendor/wgpu-hal` is materialised and patched by prepare-wgpu-hal.sh and is

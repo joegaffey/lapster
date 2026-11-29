@@ -1513,6 +1513,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "wgpu",
+ "wgpu-hal",
 ]
 
 [[package]]
