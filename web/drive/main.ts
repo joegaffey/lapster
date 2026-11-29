@@ -94,6 +94,24 @@ interface CockpitShot {
   fovY: number;
 }
 
+interface DialTexture {
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+}
+
+interface CockpitOffset {
+  x: number;
+  y: number;
+}
+
+// T3d: VR-only default cockpit nudges for cars whose flat shot sits too high
+// or too far right once the headset drives the eye pose. Values are metres and
+// only apply when the car has no stored calibration.
+const VR_COCKPIT_DEFAULT_OFFSETS: Record<string, CockpitOffset> = {
+  "mazda-rx7": { x: -0.2, y: -0.15 },
+};
+
 interface DriveCockpitApi {
   beginCockpitCalibration: () => string;
   endCockpitCalibration: () => string;
@@ -709,6 +727,21 @@ function applyCockpitShot(target: DriveViewer, shot: CockpitShot): boolean {
     console.warn("cockpit camera update failed", error);
     return false;
   }
+}
+
+function offsetCockpitShot(
+  shot: CockpitShot,
+  offset: CockpitOffset,
+): CockpitShot {
+  return {
+    eye: [shot.eye[0] + offset.x, shot.eye[1] + offset.y, shot.eye[2]],
+    target: [
+      shot.target[0] + offset.x,
+      shot.target[1] + offset.y,
+      shot.target[2],
+    ],
+    fovY: shot.fovY,
+  };
 }
 
 // Build a SAB-style snapshot from the flat viewer so the external/XR viewer can
@@ -2245,6 +2278,40 @@ async function boot() {
   let xrFrameCount = 0;
   let xrRecenterPending = false;
   let xrOffsetUnsupported = false;
+  let xrDefaultCockpitShot: CockpitShot | null = null;
+  const dialTextures: {
+    speedometer: DialTexture | null;
+    rpm: DialTexture | null;
+    gear: DialTexture | null;
+  } = {
+    speedometer: null,
+    rpm: null,
+    gear: null,
+  };
+
+  function applyDialTexturesTo(target: DriveViewer): void {
+    if (dialTextures.speedometer) {
+      target.set_speedometer_texture(
+        dialTextures.speedometer.width,
+        dialTextures.speedometer.height,
+        dialTextures.speedometer.rgba,
+      );
+    }
+    if (dialTextures.rpm) {
+      target.set_rpm_texture(
+        dialTextures.rpm.width,
+        dialTextures.rpm.height,
+        dialTextures.rpm.rgba,
+      );
+    }
+    if (dialTextures.gear) {
+      target.set_gear_texture(
+        dialTextures.gear.width,
+        dialTextures.gear.height,
+        dialTextures.gear.rgba,
+      );
+    }
+  }
 
   function setEnterVrAvailability(supported: boolean) {
     enterVrButton.hidden = !supported;
@@ -2383,15 +2450,28 @@ async function boot() {
         driveCreateArgs.slotPaintable,
       );
       external.set_camera_mode("cockpit");
+      xrDefaultCockpitShot = parseCockpitShot(
+        JSON.parse(external.cockpit_camera()),
+      );
       xrCanvas = canvas;
       xrGl = gl;
       xrViewer = external;
     }
     // Seed every session entry from the current flat Drive state.
     external.set_body_visible(bodyVisible);
+    external.set_racing_line_visible(false);
+    applyDialTexturesTo(external);
     const stored = loadCockpitShot(cockpitCarId);
     if (stored) {
       applyCockpitShot(external, stored);
+    } else {
+      const offset = VR_COCKPIT_DEFAULT_OFFSETS[cockpitCarId];
+      if (offset && xrDefaultCockpitShot) {
+        applyCockpitShot(
+          external,
+          offsetCockpitShot(xrDefaultCockpitShot, offset),
+        );
+      }
     }
     if (physicsWorker) {
       const latest = playerState?.latest();
@@ -2730,15 +2810,21 @@ async function boot() {
   });
   setupAiAudioControl();
   await Promise.all([
-    loadDialTexture("speedometer.png", (width, height, rgba) =>
-      viewer.set_speedometer_texture(width, height, rgba),
-    ),
-    loadDialTexture("rpms.png", (width, height, rgba) =>
-      viewer.set_rpm_texture(width, height, rgba),
-    ),
-    loadDialTexture("7seg.png", (width, height, rgba) =>
-      viewer.set_gear_texture(width, height, rgba),
-    ),
+    loadDialTexture("speedometer.png", (width, height, rgba) => {
+      dialTextures.speedometer = { width, height, rgba };
+      viewer.set_speedometer_texture(width, height, rgba);
+      xrViewer?.set_speedometer_texture(width, height, rgba);
+    }),
+    loadDialTexture("rpms.png", (width, height, rgba) => {
+      dialTextures.rpm = { width, height, rgba };
+      viewer.set_rpm_texture(width, height, rgba);
+      xrViewer?.set_rpm_texture(width, height, rgba);
+    }),
+    loadDialTexture("7seg.png", (width, height, rgba) => {
+      dialTextures.gear = { width, height, rgba };
+      viewer.set_gear_texture(width, height, rgba);
+      xrViewer?.set_gear_texture(width, height, rgba);
+    }),
   ]);
   if (devMode && settings) {
     setupDevMenu(driver, {
