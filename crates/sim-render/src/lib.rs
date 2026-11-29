@@ -3904,8 +3904,14 @@ mod external_xr {
 
     const EXTERNAL_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     const MAX_EXTERNAL_VIEWS: usize = 2;
-    const FLAT_EYE_DISTANCE: f32 = 6.0;
-    const FLAT_EYE_HEIGHT: f32 = 1.2;
+    /// Production car origin in XR local-floor space. Placing the car ahead of
+    /// the local-floor origin puts it in view for a user standing at recentre.
+    const XR_CAR_DISTANCE: f32 = 6.0;
+    /// Flat-preview eye/look heights, in the same local-floor space as the XR
+    /// head pose so the preview and a headset see the same framing.
+    const XR_EYE_HEIGHT: f32 = 1.4;
+    const XR_LOOK_HEIGHT: f32 = 1.0;
+    const XR_FOV_Y: f32 = 1.0;
 
     struct ExternalTarget {
         framebuffer: web_sys::WebGlFramebuffer,
@@ -3931,14 +3937,24 @@ mod external_xr {
         renderer: Renderer,
         target: Option<ExternalTarget>,
         debug_info: String,
+        /// Scene world -> XR local-floor. The production car sits at the spawn
+        /// in scene space; this rigid transform brings it in front of the XR
+        /// origin without rebuilding the scene.
+        scene_transform: Mat4,
         flat_camera: FlatCamera,
         frames: u32,
     }
 
     #[wasm_bindgen]
     impl ExternalViewer {
-        /// Parse the track + car packs, build the same style-spike production
-        /// scene the flat viewer uses, and create the external renderer.
+        /// Parse the track + car packs, build the production Drive scene
+        /// (`Scene::build_garage`) with the real car at the production spawn,
+        /// and create the external renderer.
+        ///
+        /// The scene is brought into XR local-floor space through a rigid
+        /// `scene_transform`: the car lands [`XR_CAR_DISTANCE`] metres ahead of
+        /// the origin with its forward axis on world -Z. The flat self-test uses
+        /// the same local-floor framing, so the preview and a headset agree.
         ///
         /// Grass shader and grass-texture substitution are disabled here; the
         /// page also passes `use_grass = false` on every external frame.
@@ -3961,26 +3977,35 @@ mod external_xr {
             drop(track_pack);
 
             let car_bytes = car_pack_bytes.to_vec();
-            let car_pack = sim_asset::Pack::from_bytes(&car_bytes).map_err(js_error)?;
-            if car_pack.kind() != sim_types::AssetKind::Car {
-                return Err(JsValue::from_str("expected a car pack"));
-            }
-            let car_visual = car_pack.car_visual_owned().map_err(js_error)?;
-            drop(car_pack);
+            let car_data = parse_garage_pack(&car_bytes)?;
+            let car = crate::garage::GarageCar {
+                physics: &car_data.physics,
+                visual: &car_data.visual,
+                manifest: &car_data.manifest,
+            };
 
-            let scene = Scene::build_style_spike_with_car(
+            // Production Drive scene: the real track plus the real car parked
+            // at the track spawn. No style-spike vegetation is built here.
+            let scene = Scene::build_garage(
                 &visual,
                 &metadata,
                 &collision,
                 &manifest,
-                &car_visual,
+                std::slice::from_ref(&car),
+                1,
+                0,
+                false,
+                true,
+                &[false],
+                Some(&[0]),
             )
             .map_err(|error| JsValue::from_str(&error))?;
 
-            // Mirror the production TrackViewer setup before the scene moves
-            // into the renderer.
-            let camera = scene.camera;
-            let shadow_focus = camera.target;
+            // Mirror the production Drive setup before the scene moves into the
+            // renderer. `Scene::build_garage` already placed the car at the
+            // production spawn via `garage::car_transform`.
+            let production_camera = scene.camera;
+            let shadow_focus = production_camera.target;
             let (collision_center, region_half) = track_region(&collision, &metadata);
             let region_center = metadata
                 .spawns
@@ -3999,25 +4024,32 @@ mod external_xr {
             let (tree_high_meshes, tree_low_meshes, tree_card_meshes) = tree_mesh_indices(&scene);
             let racing_line_mesh = mesh_index_by_name(&scene, "racing_line");
             let debug_info = scene.debug_info.clone();
-            let flat_camera = scene
-                .style_car_transform
-                .map(|transform| {
-                    let position = transform.col(3).truncate();
-                    let forward = transform
-                        .transform_vector3(Vec3::NEG_Z)
-                        .normalize_or(Vec3::NEG_Z);
-                    FlatCamera {
-                        eye: (position - forward * FLAT_EYE_DISTANCE + Vec3::Y * FLAT_EYE_HEIGHT)
-                            .to_array(),
-                        target: (position + Vec3::Y * 0.6).to_array(),
-                        fov_y: 1.0,
-                    }
-                })
-                .unwrap_or(FlatCamera {
-                    eye: camera.eye,
-                    target: camera.target,
-                    fov_y: camera.fov_y,
-                });
+
+            // Map the production spawn into XR local-floor space. The car
+            // forward axis (car_rotation * -Z) becomes world -Z and the car
+            // origin lands `XR_CAR_DISTANCE` ahead of (0, floor, 0).
+            let car_world = crate::garage::car_transform(&metadata)
+                .map_err(|error| JsValue::from_str(&error))?;
+            let (_, car_rotation, car_translation) = car_world.to_scale_rotation_translation();
+            let scene_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, -XR_CAR_DISTANCE))
+                * Mat4::from_quat(car_rotation.inverse())
+                * Mat4::from_translation(-car_translation);
+            let flat_camera = FlatCamera {
+                eye: [0.0, XR_EYE_HEIGHT, 0.0],
+                target: [0.0, XR_LOOK_HEIGHT, -XR_CAR_DISTANCE],
+                fov_y: XR_FOV_Y,
+            };
+            let scene_camera = Camera {
+                eye: scene_transform
+                    .inverse()
+                    .transform_point3(Vec3::from_array(flat_camera.eye))
+                    .to_array(),
+                target: scene_transform
+                    .inverse()
+                    .transform_point3(Vec3::from_array(flat_camera.target))
+                    .to_array(),
+                fov_y: flat_camera.fov_y,
+            };
 
             let mut renderer = Renderer::new_external(
                 canvas,
@@ -4030,8 +4062,8 @@ mod external_xr {
             renderer.set_lines_visible(false);
             renderer.set_baked_region(collision_center, region_half, ground_y);
             renderer.set_shadow_focus(shadow_focus, TRACK_SHADOW_EXTENT);
-            renderer.set_grass_center_xz(camera.eye[0], camera.eye[2]);
-            renderer.set_camera(camera);
+            renderer.set_grass_center_xz(scene_camera.eye[0], scene_camera.eye[2]);
+            renderer.set_camera(scene_camera);
             set_tree_visibility(
                 &mut renderer,
                 &tree_high_meshes,
@@ -4040,8 +4072,8 @@ mod external_xr {
                 TreeDetail::High,
             );
             if let Some(index) = racing_line_mesh {
-                // The style scene draws the racing line by default; keep it on
-                // to match the full production view.
+                // The production track draws the racing line by default; keep
+                // it on to match the full Drive view.
                 renderer.set_mesh_visible(index, true);
             }
             renderer.set_grass_shader_enabled(false);
@@ -4051,6 +4083,7 @@ mod external_xr {
                 renderer,
                 target: None,
                 debug_info,
+                scene_transform,
                 flat_camera,
                 frames: 0,
             })
@@ -4060,8 +4093,9 @@ mod external_xr {
         ///
         /// `viewports` is `[x, y, width, height]` per eye, `projections` is a
         /// column-major `projectionMatrix` per eye, and `view_matrices` is the
-        /// column-major `view.transform.inverse.matrix` per eye (world -> eye).
-        /// The wrapper applies the GLES Y-flip correction, derives the camera
+        /// column-major `view.transform.inverse.matrix` per eye (local-floor
+        /// world -> eye). The wrapper maps that into production scene space,
+        /// applies the GLES Y-flip correction, derives the scene-space camera
         /// basis for the production lighting/billboard uniforms, and calls
         /// `Renderer::render_external` with grass disabled.
         pub fn render(
@@ -4095,7 +4129,10 @@ mod external_xr {
                 ];
                 let view = mat4_from_slice(&view_matrices[index * 16..index * 16 + 16]);
                 let projection = mat4_from_slice(&projections[index * 16..index * 16 + 16]);
-                let camera_world = view.inverse();
+                // XR supplies local-floor world -> eye. Map into production
+                // scene space so the car at its spawn is directly ahead.
+                let scene_view = view * self.scene_transform;
+                let camera_world = scene_view.inverse();
                 let eye = camera_world.col(3).truncate();
                 let right = camera_world.col(0).truncate();
                 let up = camera_world.col(1).truncate();
@@ -4103,7 +4140,7 @@ mod external_xr {
                 // flip to every target; a WebGL framebuffer already uses GL's
                 // bottom-left origin, so cancel it (same as T3a/T3b).
                 let flip_y = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
-                let view_proj = flip_y * projection * view;
+                let view_proj = flip_y * projection * scene_view;
                 views.push(ExternalView {
                     viewport,
                     view_proj: view_proj.to_cols_array_2d(),
@@ -4160,8 +4197,9 @@ mod external_xr {
             self.debug_info.clone()
         }
 
-        /// Camera used by the flat/offscreen self-test: a close eye behind the
-        /// placed car so both eyes show the production car, track and foliage.
+        /// Camera used by the flat/offscreen self-test, expressed in the same
+        /// XR local-floor space as the headset pose: a cockpit-height eye with
+        /// the production car [`XR_CAR_DISTANCE`] metres ahead.
         pub fn flat_camera(&self) -> String {
             serde_json::json!({
                 "eye": self.flat_camera.eye,

@@ -66,11 +66,13 @@
       <h1>Lapster <code>sim-render</code> → <code>XRWebGLLayer</code> <span class="pill">T3c</span></h1>
       <p class="lede">
         Full production-scene probe for the <strong>single-renderer, no-flags</strong> path.
-        It builds the real Mazda RX-7 + loop-spline production scene with
-        <code>Scene::build_style_spike_with_car</code>, creates
+        It builds the production Drive scene with <code>Scene::build_garage</code> (the real
+        Mazda RX-7 at the loop-spline track spawn), creates
         <code>Renderer::new_external</code> (WebGL2, RGBA8, no MSAA), and renders both eye
         viewports directly into <code>XRWebGLLayer.framebuffer</code> with grass disabled.
-        No WebGPU, no <code>XRGPUBinding</code>, no browser flags. <code>?selftest=1</code>
+        The XR local-floor origin is placed 6&nbsp;m behind the production car, so the car is
+        directly ahead in the headset and in the flat preview. No WebGPU, no
+        <code>XRGPUBinding</code>, no browser flags. <code>?selftest=1</code>
         runs the headless-friendly offscreen readback check.
         <a href="./index.html">T3b probe</a> is unchanged.
       </p>
@@ -95,7 +97,8 @@
       <section style="margin-top: 16px">
         <h2>What this proves</h2>
         <ol>
-          <li>The page renders the production <code>sim-render</code> scene (car/track materials, textures, shadows, sky, car shader), not the T3b flat shader.</li>
+          <li>The page renders the production Drive <code>sim-render</code> scene (real car at the track spawn; car/track materials, textures, shadows, sky, car shader), not the style-spike scene or the T3b flat shader.</li>
+          <li>The production car is placed ahead of the XR local-floor origin; the flat self-test uses the same framing and asserts the car and absence of style-spike vegetation.</li>
           <li>Grass is disabled at creation and reported as <code>grass=off</code> in the renderer state.</li>
           <li>Both eyes render through the T3a no-copy external-FBO seam with zero <code>blitFramebuffer</code> calls.</li>
           <li>The flat self-test reads back both eye viewports and requires both non-empty and different.</li>

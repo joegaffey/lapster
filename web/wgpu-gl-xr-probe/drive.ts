@@ -1,8 +1,9 @@
 // @ts-nocheck
-// T3c spike: render the full production sim-render scene into an
-// XRWebGLLayer framebuffer through the T3a external-FBO seam. No WebGPU, no
-// XRGPUBinding, no flags. Grass is disabled. `?selftest=1` runs the flat
-// offscreen readback check for headless verification.
+// T3c spike: render the production Drive scene (real car at the track spawn)
+// into an XRWebGLLayer framebuffer through the T3a external-FBO seam. The car
+// sits 6 m ahead of the XR local-floor origin. No WebGPU, no XRGPUBinding, no
+// flags. Grass is disabled. `?selftest=1` runs the flat offscreen readback
+// check for headless verification.
 //
 // This page complements (and does not replace) the T3b flat-shader probe in
 // index.html/main.ts.
@@ -496,6 +497,18 @@ async function runSelfTest() {
     sceneInfo.stats.vertices > 1000 &&
     sceneInfo.stats.triangles > 1000
   );
+  // The production Drive scene carries the real car and track only. The
+  // style-spike scene instead has a `vegetation` block and `style-*` meshes.
+  const meshNames = Array.isArray(sceneInfo.meshes)
+    ? sceneInfo.meshes.map((mesh) => String(mesh.name))
+    : [];
+  const productionCar = !!(
+    sceneInfo.car &&
+    sceneInfo.stats &&
+    Number(sceneInfo.stats.carTriangles || 0) > 0
+  );
+  const noStyleVegetation = !sceneInfo.vegetation && !sceneInfo.massFoliage;
+  const noStyleTrees = !meshNames.some((name) => name.startsWith("style-"));
   const draws = Number(parsed.draws || 0);
   const triangles = Number(parsed.triangles || 0);
   const nonEmptyBothEyes =
@@ -503,7 +516,7 @@ async function runSelfTest() {
   const viewsDiffer = eyes.diffFraction > 0.01 && eyes.meanAbsDiff > 1.0;
 
   const result = {
-    mode: "t3c-production-scene",
+    mode: "t3c-production-drive-scene",
     scene: sceneInfo.stats,
     flatCamera: cam,
     renderInfo,
@@ -523,6 +536,9 @@ async function runSelfTest() {
     grassShader: viewer.grass(),
     grassTexture: viewer.grass_texture(),
     productionScene,
+    productionCar,
+    noStyleVegetation,
+    noStyleTrees,
     draws,
     triangles,
     nonEmptyBothEyes,
@@ -538,6 +554,9 @@ async function runSelfTest() {
     grassOff &&
     externalMode &&
     productionScene &&
+    productionCar &&
+    noStyleVegetation &&
+    noStyleTrees &&
     draws > 0 &&
     triangles > 0;
 
@@ -562,7 +581,9 @@ async function runSelfTest() {
   log(`  centres: left=${eyes.centerLeft.join(",")} right=${eyes.centerRight.join(",")}`);
   log(`  ${renderInfo}`);
   log(`  reuse: ${second}`);
-  log(`  grassOff=${grassOff} externalMode=${externalMode} draws=${draws} triangles=${triangles}`);
+  log(
+    `  grassOff=${grassOff} externalMode=${externalMode} car=${productionCar} styleTrees=${!noStyleTrees} draws=${draws} triangles=${triangles}`,
+  );
   log(`  cpu_ms=${fmt(cpuMs, 3)}`);
 
   if (!glError) {
