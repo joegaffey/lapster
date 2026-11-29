@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the T3a wgpu WebGL2 -> XRWebGLLayer probe. Standalone: does not touch
+# Build the T3a/T3b wgpu WebGL2 -> XRWebGLLayer probe. Standalone: does not touch
 # the root workspace, package.json, or web/scripts.
 set -euo pipefail
 
@@ -29,4 +29,12 @@ fi
   --outfile="$HERE/main.js" \
   --external:../pkg/*
 
+# Stage the real packs next to the page so it can fetch them relative to itself.
+# `assets/` is gitignored; the fixtures are the source of truth.
+mkdir -p "$HERE/assets"
+cp "$ROOT/fixtures/cars/mazda-rx7/mazda-rx7.sima" "$HERE/assets/mazda-rx7.sima"
+cp "$ROOT/fixtures/tracks/loop-spline-point-terrain/pack.sima" \
+  "$HERE/assets/loop-spline-point-terrain.sima"
+
 echo "Built $HERE/main.js and $OUT/"
+echo "Staged assets: $(du -h "$HERE/assets/"*.sima | tr '\n' ' ')"

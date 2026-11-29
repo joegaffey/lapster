@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
     <meta name="color-scheme" content="dark" />
-    <title>Lapster wgpu WebGL2 → XRWebGLLayer probe (T3a)</title>
+    <title>Lapster wgpu WebGL2 → XRWebGLLayer probe (T3b)</title>
     <style>
       :root {
         color-scheme: dark;
@@ -28,7 +28,7 @@
       }
       main { max-width: 1120px; margin: 0 auto; padding: 24px; }
       h1 { font-size: 20px; margin: 0 0 4px; }
-      p.lede { color: var(--muted); margin: 0 0 18px; max-width: 78ch; }
+      p.lede { color: var(--muted); margin: 0 0 18px; max-width: 82ch; }
       .row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
       button {
         appearance: none;
@@ -56,24 +56,28 @@
       .status { color: var(--muted); }
       #error { color: var(--bad); min-height: 1.4em; margin-top: 12px; white-space: pre-wrap; }
       .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; color: var(--muted); }
-      canvas { width: 100%; max-width: 480px; aspect-ratio: 2 / 1; border: 1px solid var(--line); border-radius: 8px; background: #000; }
+      canvas#gl { width: 100%; max-width: 480px; aspect-ratio: 2 / 1; border: 1px solid var(--line); border-radius: 8px; background: #000; }
+      canvas#preview { width: 100%; aspect-ratio: 2 / 1; border: 1px solid var(--line); border-radius: 8px; background: #000; image-rendering: pixelated; margin-top: 10px; }
       ol { margin: 0; padding-left: 20px; color: var(--muted); }
       li { margin-bottom: 5px; }
     </style>
   </head>
   <body>
     <main>
-      <h1>Lapster wgpu WebGL2 → XRWebGLLayer <span class="pill">T3a</span></h1>
+      <h1>Lapster wgpu WebGL2 → XRWebGLLayer <span class="pill">T3b</span></h1>
       <p class="lede">
-        Minimal Rust/wgpu 30.0.1 wasm probe for the <strong>single-renderer, no-flags</strong>
-        path. It creates a WebGL2 context with <code>xrCompatible:true</code>, wraps an external
+        Real-scene probe for the <strong>single-renderer, no-flags</strong> path.
+        It creates a WebGL2 context with <code>xrCompatible:true</code>, wraps an external
         <code>WebGLFramebuffer</code> (including <code>XRWebGLLayer.framebuffer</code>) with a
         local wgpu-hal patch, and renders both eye viewports into it with no copy or blit.
-        The flat button runs the same seam against an offscreen FBO so it can be verified
-        headless.
+        By default it loads the <strong>Mazda RX-7</strong> and
+        <strong>loop-spline track</strong> packs (real geometry; textures are optional and
+        not used in T3b) and places the car at the start/finish grid, with the camera at
+        cockpit height. Add <code>?selftest=1</code> for the original cube/grid probe.
       </p>
       <div class="row">
-        <button id="test" class="primary" disabled>Run FBO self-test</button>
+        <button id="scenetest" class="primary" disabled>Run real-scene FBO test</button>
+        <button id="test" disabled>Run cube/grid self-test</button>
         <button id="enter" disabled>Enter VR</button>
         <button id="exit" disabled>Exit VR</button>
       </div>
@@ -87,13 +91,15 @@
           <pre id="stats" class="status">Not in a session.</pre>
           <div id="error" role="alert"></div>
           <canvas id="gl" width="1024" height="512"></canvas>
+          <canvas id="preview" width="1024" height="512"></canvas>
         </section>
       </div>
       <section style="margin-top: 16px">
         <h2>What this proves</h2>
         <ol>
           <li>wgpu-hal 30.0.1 already binds an external <code>WebGLFramebuffer</code> as the render target; the patch only exposes a constructor.</li>
-          <li>The flat FBO self-test reads back two tinted eye viewports, counts zero <code>blitFramebuffer</code> calls, and confirms a direct bind of the passed FBO.</li>
+          <li>Real Mazda RX-7 + loop-spline track vertex/index buffers are built in Rust with the production pack reader and drawn per eye through that same FBO.</li>
+          <li>The flat test reads back two eye viewports, counts zero <code>blitFramebuffer</code> calls, and confirms a direct bind of the passed FBO; the readback above is validation-only.</li>
           <li>The XR path passes <code>XRWebGLLayer.framebuffer</code>, per-eye <code>view.viewport</code>, <code>projectionMatrix</code>, and <code>transform.inverse.matrix</code> to the same wasm call.</li>
         </ol>
       </section>
