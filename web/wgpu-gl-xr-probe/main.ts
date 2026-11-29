@@ -433,7 +433,7 @@ async function enterVR() {
         const tints = new Float32Array(views.length * 4);
         for (let index = 0; index < views.length; index += 1) {
           const view = views[index];
-          const vp = view.viewport;
+          const vp = layer.getViewport(view);
           viewports.set([vp.x, vp.y, vp.width, vp.height], index * 4);
           projections.set(view.projectionMatrix, index * 16);
           viewMatrices.set(view.transform.inverse.matrix, index * 16);
