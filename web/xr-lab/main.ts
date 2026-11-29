@@ -637,7 +637,10 @@ async function enterVR() {
     setupFrameRate(session);
     applyFixedFoveation();
 
-    setStatus("VR session running. Seated 6DoF on local-floor.", "ready");
+    setStatus(
+      "VR session running on local-floor. Tracking depth depends on the runtime (3DoF or 6DoF).",
+      "ready",
+    );
     text("session-state", "running");
     text("frame-time", "measuring…");
     exitButton.disabled = false;

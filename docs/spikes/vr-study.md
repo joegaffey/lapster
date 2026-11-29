@@ -379,6 +379,21 @@ frame time and any Quest-specific limitations.
   the "no reliable default WebGPU-XR baseline" expected in a non-XR environment.
 - Gamepad API and WebHID were present on desktop Chromium. Quest behavior is T3.
 
+### T1 hardware results (partial, 2026-11-29)
+
+- **Desktop flat preview: pass** after the shader precision fix (`d3b0136`).
+  No program-link error; the preview renders.
+- **Samsung S25, Android Chrome immersive: enters VR, stable/smooth, but 3DoF.**
+  Rotational tracking only; no positional tracking from this phone/viewer. The
+  WebGL2 XR baseline, stereo session, recenter, and input detection are
+  validated. Seated **6DoF is not available on this device**; it must be
+  validated on PC/Quest-class hardware.
+- **PC VR: pending.**
+- **Wheel/pedals: pending.**
+- **Installed PWA auto-entry: pending.**
+- The 3DoF result is a device/runtime limitation, not a T1 failure. T1 remains
+  open for the PC VR, wheel/pedals, PWA, and frame-time measurements.
+
 ## Risks
 
 - **wgpu interop is the critical unknown.** If neither WebGPU-XR nor wgpu-WebGL2-
@@ -558,7 +573,7 @@ question. After T1 is observed, proceed to T2 (wgpu WebGPU-XR) and T2b
 | Single-player first, multiplayer-compatible | ADR-0024 decision 5; XR presenter consumes the same race/net state; T4 verifies |
 | PWA initially, production only if successful | ADR-0024 decision 4; T1 detects PWA/standalone; T4 verifies install + auto-enter |
 | 90 fps WebGPU target, WebGL2 fallback | ADR-0023; T2 measures wgpu WebGPU-XR; T3 measures 72/90 with FFR |
-| Seated 6DoF | T1 lab uses `local-floor` and head-tracked views |
+| Seated 6DoF | T1 lab uses `local-floor`; the S25/viewer is 3DoF; 6DoF must be validated on PC/Quest-class hardware |
 | Wheel/pedals + other inputs | ADR-0024 decision 3; T1 detects Gamepad/WebHID; T3 maps them |
 | Mazda + spline track first | T3 uses the existing Mazda and spline fixture; T1 is a toy scene only |
 
