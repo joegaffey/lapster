@@ -43,6 +43,10 @@ if (glProto) {
   };
 }
 
+const params = new URLSearchParams(location.search);
+const RAW_CLEAR = params.get("rawclear") === "1";
+const NO_DEPTH = params.get("nodepth") === "1";
+
 const state = {
   gl: null,
   adapter: "",
@@ -266,6 +270,7 @@ async function runSelfTest() {
     projections,
     views,
     tints,
+    !NO_DEPTH,
   );
   const cpuMs = performance.now() - started;
   const blits = counters.blits - blitsBefore;
@@ -301,6 +306,7 @@ async function runSelfTest() {
     projections,
     views,
     tints,
+    !NO_DEPTH,
   );
 
   const result = {
@@ -443,19 +449,56 @@ async function enterVR() {
         const width = layer.framebufferWidth;
         const height = layer.framebufferHeight;
         gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-        const started = performance.now();
-        render_external(
-          layer.framebuffer,
-          width,
-          height,
-          views.length,
-          viewports,
-          projections,
-          viewMatrices,
-          tints,
-        );
-        const cpuMs = performance.now() - started;
-        gl.flush();
+        const framebufferStatus = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+        const firstFrame = state.xr.frames === 0;
+        if (firstFrame) {
+          const framebuffer = layer.framebuffer;
+          const framebufferType = framebuffer
+            ? (framebuffer.constructor && framebuffer.constructor.name) || typeof framebuffer
+            : "missing";
+          log(
+            `rawclear=${RAW_CLEAR ? 1 : 0} nodepth=${NO_DEPTH ? 1 : 0} layer framebuffer: ${
+              framebuffer ? "present" : "absent"
+            } type=${String(framebufferType)}`,
+          );
+          log(
+            `layer size: ${width}x${height} FBO status after bind: ${
+              framebufferStatus === gl.FRAMEBUFFER_COMPLETE
+                ? "COMPLETE"
+                : `0x${framebufferStatus.toString(16)}`
+            }`,
+          );
+          const colorFormat =
+            layer.colorFormat ?? layer.color_format ?? "not exposed (assumed RGBA8/rgba8unorm)";
+          log(`layer color format: ${String(colorFormat)}`);
+        }
+        let cpuMs = 0;
+        if (RAW_CLEAR) {
+          gl.disable(gl.SCISSOR_TEST);
+          gl.viewport(0, 0, width, height);
+          gl.clearColor(1, 0, 1, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.flush();
+        } else {
+          const started = performance.now();
+          render_external(
+            layer.framebuffer,
+            width,
+            height,
+            views.length,
+            viewports,
+            projections,
+            viewMatrices,
+            tints,
+            !NO_DEPTH,
+          );
+          cpuMs = performance.now() - started;
+          gl.flush();
+        }
+        const center = readPixel(gl, Math.floor(width / 2), Math.floor(height / 2));
+        if (firstFrame || state.xr.frames % 60 === 0) {
+          log(`center RGBA${RAW_CLEAR ? " (rawclear)" : ""}: ${center.join(",")}`);
+        }
 
         if (state.xr.lastTime) pushRing(state.xr.frameDeltas, time - state.xr.lastTime);
         state.xr.lastTime = time;
@@ -513,7 +556,6 @@ async function main() {
     if (session) session.end();
   });
 
-  const params = new URLSearchParams(location.search);
   if (params.get("selftest") === "1") {
     try {
       const result = await runSelfTest();

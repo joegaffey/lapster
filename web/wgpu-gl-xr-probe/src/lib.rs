@@ -43,6 +43,8 @@ struct ViewUniform {
 struct Scene {
     cube_pipeline: wgpu::RenderPipeline,
     grid_pipeline: wgpu::RenderPipeline,
+    cube_pipeline_no_depth: wgpu::RenderPipeline,
+    grid_pipeline_no_depth: wgpu::RenderPipeline,
     cube_buffer: wgpu::Buffer,
     cube_count: u32,
     grid_buffer: wgpu::Buffer,
@@ -59,8 +61,9 @@ struct ExternalTarget {
     view: wgpu::TextureView,
     // wgpu-owned depth, attached to the external FBO by the existing HAL
     // depth-attachment path. Hardware must confirm the XR layer accepts it.
-    _depth_texture: wgpu::Texture,
-    depth_view: wgpu::TextureView,
+    _depth_texture: Option<wgpu::Texture>,
+    depth_view: Option<wgpu::TextureView>,
+    depth: bool,
     width: u32,
     height: u32,
 }
@@ -152,6 +155,7 @@ pub fn render_external(
     projections: &[f32],
     view_matrices: &[f32],
     tints: &[f32],
+    use_depth: bool,
 ) -> Result<String, JsValue> {
     if width == 0 || height == 0 {
         return Err(js_err("framebuffer has zero size"));
@@ -178,6 +182,7 @@ pub fn render_external(
             Some(target) => {
                 target.width != width
                     || target.height != height
+                    || target.depth != use_depth
                     || !same_framebuffer(&target.framebuffer, &framebuffer)
             }
             None => true,
@@ -189,6 +194,7 @@ pub fn render_external(
                 width,
                 height,
                 probe.format,
+                use_depth,
             )?);
         }
 
@@ -235,14 +241,20 @@ pub fn render_external(
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &target.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
+                depth_stencil_attachment: if use_depth {
+                    target.depth_view.as_ref().map(|view| {
+                        wgpu::RenderPassDepthStencilAttachment {
+                            view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }
+                    })
+                } else {
+                    None
+                },
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -257,12 +269,20 @@ pub fn render_external(
                 pass.set_viewport(x, y, w, h, 0.0, 1.0);
                 pass.set_scissor_rect(x as u32, y as u32, w as u32, h as u32);
 
-                pass.set_pipeline(&probe.scene.grid_pipeline);
+                pass.set_pipeline(if use_depth {
+                    &probe.scene.grid_pipeline
+                } else {
+                    &probe.scene.grid_pipeline_no_depth
+                });
                 pass.set_bind_group(0, &probe.scene.bind_groups[index], &[]);
                 pass.set_vertex_buffer(0, probe.scene.grid_buffer.slice(..));
                 pass.draw(0..probe.scene.grid_count, 0..1);
 
-                pass.set_pipeline(&probe.scene.cube_pipeline);
+                pass.set_pipeline(if use_depth {
+                    &probe.scene.cube_pipeline
+                } else {
+                    &probe.scene.cube_pipeline_no_depth
+                });
                 pass.set_vertex_buffer(0, probe.scene.cube_buffer.slice(..));
                 pass.draw(0..probe.scene.cube_count, 0..1);
             }
@@ -272,11 +292,11 @@ pub fn render_external(
         probe.frames += 1;
 
         Ok(format!(
-            "external-framebuffer={}x{} format={:?} depth={:?} views={} frame={} target={}",
+            "external-framebuffer={}x{} format={:?} depth={} views={} frame={} target={}",
             width,
             height,
             probe.format,
-            DEPTH_FORMAT,
+            if use_depth { "depth24plus" } else { "off" },
             views,
             probe.frames,
             if recreate { "created" } else { "reused" },
@@ -294,6 +314,7 @@ fn create_external_target(
     width: u32,
     height: u32,
     format: wgpu::TextureFormat,
+    use_depth: bool,
 ) -> Result<ExternalTarget, JsValue> {
     let desc = wgpu::TextureDescriptor {
         label: Some("xr-layer-framebuffer"),
@@ -340,17 +361,22 @@ fn create_external_target(
     };
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("external-framebuffer-depth"),
-        size: desc.size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let (depth_texture, depth_view) = if use_depth {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("external-framebuffer-depth"),
+            size: desc.size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        (Some(texture), Some(view))
+    } else {
+        (None, None)
+    };
 
     Ok(ExternalTarget {
         framebuffer: framebuffer.clone(),
@@ -358,6 +384,7 @@ fn create_external_target(
         view,
         _depth_texture: depth_texture,
         depth_view,
+        depth: use_depth,
         width,
         height,
     })
@@ -405,87 +432,73 @@ fn build_scene(device: &wgpu::Device, format: wgpu::TextureFormat) -> Scene {
         ],
     })];
 
-    let cube_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("cube pipeline"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &vertex_buffers,
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
-            // No depth attachment on the no-copy external path; a convex cube
-            // with back faces drawn first is sufficient for the seam proof.
-            cull_mode: None,
-            unclipped_depth: false,
-            polygon_mode: wgpu::PolygonMode::Fill,
-            conservative: false,
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
+    let make_pipeline = |label: &str, topology: wgpu::PrimitiveTopology, use_depth: bool| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &vertex_buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                // A convex cube with back faces drawn first does not need depth.
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: if use_depth {
+                Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                })
+            } else {
+                None
+            },
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
 
-    let grid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("grid pipeline"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &vertex_buffers,
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::LineList,
-            strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
-            cull_mode: None,
-            unclipped_depth: false,
-            polygon_mode: wgpu::PolygonMode::Fill,
-            conservative: false,
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
+    let cube_pipeline = make_pipeline(
+        "cube pipeline",
+        wgpu::PrimitiveTopology::TriangleList,
+        true,
+    );
+    let grid_pipeline = make_pipeline(
+        "grid pipeline",
+        wgpu::PrimitiveTopology::LineList,
+        true,
+    );
+    let cube_pipeline_no_depth = make_pipeline(
+        "cube pipeline (no depth)",
+        wgpu::PrimitiveTopology::TriangleList,
+        false,
+    );
+    let grid_pipeline_no_depth = make_pipeline(
+        "grid pipeline (no depth)",
+        wgpu::PrimitiveTopology::LineList,
+        false,
+    );
 
     let cube_vertices = cube_vertices();
     let grid_vertices = grid_vertices();
@@ -522,6 +535,8 @@ fn build_scene(device: &wgpu::Device, format: wgpu::TextureFormat) -> Scene {
     Scene {
         cube_pipeline,
         grid_pipeline,
+        cube_pipeline_no_depth,
+        grid_pipeline_no_depth,
         cube_buffer,
         cube_count: cube_vertices.len() as u32,
         grid_buffer,
