@@ -22,21 +22,51 @@ into `XRWebGLLayer.framebuffer` through the T3a no-copy external-FBO seam.
 
 ## Result
 
-**The full production scene renders in both eyes through the external FBO,
-with no copy, and grass off.**
+**The production Drive scene (real car + loop-spline track) renders in both
+eyes through the external FBO, with no copy, the car ahead of the XR origin,
+and grass off.**
 
-- Scene: 561,187 vertices, 228,246 triangles, 17 textures, 24 source draws.
-- Frame: **80 draws**, **536,354 triangles** (both eyes + shadow/outline work),
+- Scene: 571,238 vertices, 227,290 triangles, 18 textures, 42 source draws
+  (track: 208,188 triangles / 18 draws; car: 19,102 triangles / 24 draws).
+- Frame: **98 draws**, **497,794 triangles** (both eyes + shadow/outline work),
   `Rgba8Unorm`, `Depth32Float`, `sample_count=1` (MSAA off), grass off.
 - **0 `blitFramebuffer`**, 2 direct external-FBO binds.
 - `FRAMEBUFFER_COMPLETE`, `glGetError() == 0`, no wgpu validation errors.
-- Both eyes ≈99.8% non-background; the images differ (7.4% of pixels,
-  mean per-channel |Δ| 3.18).
+- Both eyes nonlinear; the images differ (6.75% of pixels, mean per-channel
+  |Δ| 3.07).
 - Same external target reused on the next frame.
+- The flat camera is the XR framing: eye `[0, 1.4, 0]`, target
+  `[0, 1.0, -6]` (local-floor), with the production car 6 m ahead.
+- The self-test asserts the production car is present and that no style-spike
+  vegetation/`style-*` meshes are built.
 - The T3b flat probe and cube/grid self-test remain available.
 
 Not validated: a real headset XR session, hardware stereo/IPD, layer depth
 acceptance, FFR, and 72/90 Hz. This is headless Chromium + SwiftShader.
+
+## Style-spike scene bug (fixed)
+
+The first T3c headless pass was green but wrong on a headset:
+
+- `ExternalViewer` built `Scene::build_style_spike_with_car(...)`, which creates
+  the style-spike procedural trees and a style car at a style transform 24 m
+  along the spawn forward.
+- The flat camera came from `style_car_transform`, while the XR eye began at the
+  local-floor origin, so on hardware the user saw procedural style trees and no
+  car.
+
+The fix keeps the same no-copy renderer and swaps the scene/camera source:
+
+- Build the production Drive scene with `Scene::build_garage(...)`, passing the
+  real car pack so the real Mazda RX-7 is attached at the production spawn
+  (`garage::car_transform`, same as `DriveViewer`).
+- No `build_style_spike*` call remains: no procedural vegetation is generated.
+- Define a rigid `scene world -> XR local-floor` transform from the production
+  car pose: car forward maps to world `-Z`, and the car origin lands at
+  `(0, 0, -6)`. The renderer applies it to each eye's view matrix, so the XR
+  origin is 6 m behind the car whatever the track's absolute spawn coordinate.
+- The flat self-test camera is expressed in that same local-floor space, so the
+  flat preview and the headset agree.
 
 ## Renderer seam
 
@@ -56,10 +86,12 @@ The production `Surface`/present path and normal MSAA rendering are unchanged.
 The wasm-facing wrapper is feature-gated:
 
 - `sim-render` feature `xr-external` adds optional `wgpu-hal`.
-- `#[cfg(feature = "xr-external")] ExternalViewer` parses the packs, builds
-  `Scene::build_style_spike_with_car`, creates `Renderer::new_external`, disables
-  grass, wraps the external `WebGlFramebuffer` via the T3a
-  `texture_from_raw_framebuffer` constructor, and renders `ExternalView`s.
+- `#[cfg(feature = "xr-external")] ExternalViewer` parses the packs, builds the
+  production Drive scene with `Scene::build_garage`, creates
+  `Renderer::new_external`, disables grass, wraps the external
+  `WebGlFramebuffer` via the T3a `texture_from_raw_framebuffer` constructor, and
+  renders `ExternalView`s after mapping local-floor views into production scene
+  space.
 - The normal root `sim-render` build does not enable the feature, so the
   production wasm build is unchanged.
 - The probe enables the feature and supplies the patched `wgpu-hal` through its
@@ -79,9 +111,11 @@ The probe build is the authoritative compile for the feature.
 `web/wgpu-gl-xr-probe/drive.html` + `drive.ts`/`drive.js`:
 
 - Loads the real Mazda RX-7 and loop-spline packs.
-- Full production scene and materials.
-- `ExternalViewer` with grass off.
-- Offscreen flat/FBO self-test for headless verification.
+- Production Drive scene (`Scene::build_garage`) and materials; no style-spike
+  procedural trees or style car.
+- `ExternalViewer` with grass off; the car is placed 6 m ahead of the XR origin.
+- Offscreen flat/FBO self-test for headless verification, using the same
+  local-floor framing as the headset.
 - `immersive-vr` path uses `XRWebGLLayer.framebuffer`, per-eye
   `getViewport(view)`, `projectionMatrix`, and `transform.inverse.matrix`.
 - No WebGPU, no `XRGPUBinding`, no browser flags.
@@ -110,8 +144,8 @@ pkg version path, so the page is available on the dev preview.
 | `cargo check -p sim-render --features xr-external --target wasm32-unknown-unknown` with probe HAL config | **Pass** |
 | `cargo test -p sim-render` | **Pass** — 135 tests |
 | `cargo clippy -p sim-render --all-targets -- -D warnings` | **Pass** |
-| `ESBUILD=... bash web/wgpu-gl-xr-probe/build.sh` | **Pass** — `drive.js` 22.3 KB |
-| Headless `PAGE=drive.html ... selftest=1` | **Pass** |
+| `ESBUILD=... bash web/wgpu-gl-xr-probe/build.sh` | **Pass** — `drive.js` 22.9 KB |
+| Headless `PAGE=drive.html ... selftest=1` | **Pass** (`passed: true`, car present, no style trees) |
 | `cargo fmt --check`, `git diff --check` | **Pass** |
 | S25 / Quest `immersive-vr`, hardware stereo, FFR, 72/90 Hz | **Not run** |
 
@@ -119,18 +153,19 @@ Headless evidence (abridged):
 
 ```json
 {
-  "mode": "t3c-production-scene",
-  "renderInfo": "external-framebuffer=1024x512 format=Rgba8Unorm depth=Depth32Float msaa=1 grass=off draws=80 triangles=536354",
-  "scene": {"vertices": 561187, "triangles": 228246, "textures": 17, "sourceDraws": 24},
+  "mode": "t3c-production-drive-scene",
+  "renderInfo": "external-framebuffer=1024x512 format=Rgba8Unorm depth=Depth32Float msaa=1 grass=off draws=98 triangles=497794",
+  "scene": {"vertices": 571238, "triangles": 227290, "textures": 18, "drawCalls": 42, "trackTriangles": 208188, "carTriangles": 19102},
+  "flatCamera": {"eye": [0, 1.4, 0], "target": [0, 1, -6], "fovY": 1},
   "width": 1024,
   "height": 512,
-  "cpuMs": 47.4,
+  "cpuMs": 39.2,
   "blits": 0,
   "directBinds": 2,
-  "leftOccupancy": 0.9983,
-  "rightOccupancy": 0.9983,
-  "diffFraction": 0.0744,
-  "meanAbsDiff": 3.178,
+  "leftOccupancy": 0.9989,
+  "rightOccupancy": 0.9989,
+  "diffFraction": 0.0675,
+  "meanAbsDiff": 3.071,
   "complete": true,
   "glError": 0,
   "depthFormat": "Depth32Float",
@@ -138,8 +173,12 @@ Headless evidence (abridged):
   "grassOff": true,
   "grassShader": false,
   "grassTexture": false,
-  "draws": 80,
-  "triangles": 536354,
+  "productionScene": true,
+  "productionCar": true,
+  "noStyleVegetation": true,
+  "noStyleTrees": true,
+  "draws": 98,
+  "triangles": 497794,
   "nonEmptyBothEyes": true,
   "viewsDiffer": true,
   "passed": true
@@ -158,8 +197,9 @@ The only console warning was Chromium's `GPU stall due to ReadPixels`.
 2. Confirm the panel shows the production scene counts, `grass=off`,
    `external mode`, `Rgba8Unorm`, and `Depth32Float`.
 3. Click **Enter VR**.
-4. Confirm both eyes show the full car/track with materials/textures/shadows,
-   no black eye, no obvious double image, and no validation errors.
+4. Confirm both eyes show the real car ahead on the production track with
+   materials/textures/shadows, no style-spike procedural tree scene, no black
+   eye, no obvious double image, and no validation errors.
 5. Record: stereo/IPD, layer framebuffer size, `fixedFoveation`, whether depth is
    accepted, frame interval, CPU ms, and draws/triangles.
 6. Repeat with FFR on/off at the headset refresh rate.
@@ -173,12 +213,13 @@ Do not treat S25 3DoF as 6DoF validation.
   format, FFR, and 72/90 Hz are not validated here.
 - **Wasm size:** forcing the whole `sim-render` crate into the probe grows the
   wasm and load cost; T3b's small probe shares the same binary now.
-- **No culling/LOD yet:** 536k triangles/frame with both eyes, shadow, outline,
-  and the full scene; the headless CPU number is SwiftShader, not hardware.
+- **No culling/LOD yet:** ~498k triangles/frame with both eyes, shadow,
+  outline, and the full scene; the headless CPU number is SwiftShader, not
+  hardware.
 - **No MSAA:** external FBO is sample_count 1; quality comes from the runtime or
   post-process AA.
-- **Grass only is off:** trees/vegetation remain; grass cost is not in this
-  measurement.
+- **Grass only is off:** production track foliage remains (no style-spike
+  procedural vegetation); grass cost is not in this measurement.
 - **Debug depth label fixed** to `Depth32Float`; earlier T3b text said
   `depth24plus`.
 - **Feature-gated HAL check:** the root `sim-render` build does not include the
@@ -212,7 +253,7 @@ still needs an upstream/rebase plan.
 {
   "spike": "vr-t3c",
   "status": "COMPLETE",
-  "objective": "Render the full production sim-render scene per eye into XRWebGLLayer.framebuffer through the T3a external-FBO seam, with grass disabled.",
+  "objective": "Render the production Drive scene (real car at the track spawn plus loop-spline track) per eye into XRWebGLLayer.framebuffer through the T3a external-FBO seam, with the car ahead of the XR origin and grass disabled.",
   "interfaces_tested": [
     "sim-render Renderer::new_external/render_external, ExternalView, PassStats",
     "feature-gated ExternalViewer and T3a texture_from_raw_framebuffer",
@@ -248,15 +289,18 @@ still needs an upstream/rebase plan.
     {"cmd": "S25/Quest immersive-vr, FFR, 72/90", "passed": false}
   ],
   "findings": [
-    "The production sim-render scene renders through the external XR FBO with 0 blits and both eyes distinct.",
+    "The production Drive scene renders through the external XR FBO with 0 blits and both eyes distinct.",
+    "T3c now uses Scene::build_garage with the real car at the production spawn; no build_style_spike* call remains.",
+    "A rigid scene->local-floor transform puts the car 6 m ahead of the XR origin and the flat self-test uses the same framing.",
+    "The self-test asserts the production car is present and that no style-spike vegetation/style-* meshes exist.",
     "Grass can be disabled independently; external mode uses Rgba8Unorm, Depth32Float, sample_count=1.",
     "The feature-gated ExternalViewer keeps the normal sim-render/root build unchanged.",
-    "The full scene is 561187 verts/228246 tris/17 textures/80 draws/536354 tris per frame headlessly."
+    "The full scene is 571238 verts/227290 tris/18 textures/98 draws/497794 tris per frame headlessly."
   ],
   "risks": [
     "No headset XR run; depth/stereo/FFR/frame time unvalidated.",
     "Wasm size and mobile load cost increased.",
-    "No culling/LOD; 536k tris/frame with both eyes, shadows, and outline.",
+    "No culling/LOD; ~498k tris/frame with both eyes, shadows, and outline.",
     "No MSAA; FFR/quality trade-off remains."
   ],
   "recommendation": "test",
