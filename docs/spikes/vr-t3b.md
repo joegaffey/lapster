@@ -1,7 +1,7 @@
 # T3b: real car + track on the T3a single-renderer no-flags WebGL2 XR path
 
 - **Date:** 2026-11-29
-- **Status:** COMPLETE headlessly (real geometry proven through the external FBO; hardware XR pending)
+- **Status:** COMPLETE on S25 3DoF (103 Hz avg); Quest/PC 6DoF and 72/90 Hz pending
 - **Branch:** `spike/vr-t3b`, from `spike/vr-wgpu-webgl2-xr` at `dcf7517`
 - **Commits:** `f61dee0` (probe); this report is committed separately on the same branch
 - **Probe:** `web/wgpu-gl-xr-probe/`
@@ -42,9 +42,21 @@ the scene.
 - The cube/grid `?selftest=1` probe still passes unchanged.
 - The target wrapper is created once and reused on the next frame.
 
-Not validated: a real `immersive-vr` session, hardware stereo, the XR layer's
-colour format, hardware depth acceptance, fixed foveation, or 72/90 Hz frame
-time. This rig has no XR runtime.
+S25 3DoF hardware: validated stereo, depth, format, and ~103 Hz. Not
+validated: Quest/PC 6DoF, layer colour format on other runtimes, fixed foveation,
+and 72/90 Hz frame time.
+
+### S25 hardware result (2026-11-29)
+
+- 417 frames.
+- Frame interval: avg **9.68 ms** -> **103.26 Hz**; min 2.07 ms, max 35.45 ms.
+- wasm render CPU: avg **0.543 ms**; min 0.130 ms; max 2.365 ms.
+- MSAA off; `rgba8unorm`; `depth24plus` accepted by the S25 runtime.
+- 90 Hz budget is 11.11 ms, so the average has ~1.4 ms headroom; the 72 Hz
+  budget is 13.89 ms, so ~4.2 ms headroom.
+- The 35.45 ms max is a transient hitch; the 2.07 ms min is timestamp jitter,
+  not a sustained rate.
+- **3DoF only.** The S25 has no 6DoF; Quest/PC is the remaining hardware test.
 
 ## Base, patch, and integration seam
 
@@ -150,7 +162,8 @@ Generated and gitignored: `assets/`, `main.js`, `target/`, `vendor/`,
 | Headless cube regression, `?selftest=1` | **Pass** (`passed: true`) |
 | Fixtures fallback (hide `assets/`, `?scene=1`) | **Pass** |
 | `cargo test -p sim-render` / clippy | **Not needed** — `crates/sim-render` untouched |
-| Actual `immersive-vr`, hardware stereo, FFR, 72/90 Hz | **Not run** — no XR runtime/headset |
+| S25 `immersive-vr`, real scene | **Pass** — 417 frames, 9.68 ms avg (103.26 Hz), CPU 0.543 ms; MSAA off; `rgba8unorm`; `depth24plus` |
+| Quest/PC 6DoF, FFR, 72/90 Hz | **Not run** |
 
 Headless real-scene evidence (abridged):
 
@@ -308,13 +321,13 @@ packs from the `dist/fixtures` copy that `build-pages.sh` already deploys.
 
 ## Recommendation
 
-**test.**
+**test Quest/PC; S25 3DoF passed.**
 
-The T3a no-copy seam and the T3b real geometry both work headlessly. The next
-step is hardware XR validation, not more headless work. Do **not** merge this
-spike branch directly; promotion goes through the strict workflow. If hardware
-rejects depth or frame time, keep the separate WebGL2 XR presenter as the
-no-flags default and record the result in ADR-0023.
+The T3a no-copy seam and the T3b real geometry both work headlessly and on the
+S25 (3DoF, ~103 Hz). The next step is Quest/PC 6DoF and 72/90 Hz validation.
+Do **not** merge this spike branch directly; promotion goes through the strict
+workflow. If hardware rejects depth or frame time, keep the separate WebGL2 XR
+presenter as the no-flags default and record the result in ADR-0023.
 
 ## Spike manifest
 
@@ -435,7 +448,7 @@ no-flags default and record the result in ADR-0023.
     "The probe follows sim-asset/sim-types pack schemas via path deps; schema changes can break it.",
     "The T3a wgpu-hal constructor pin still needs a rebase/upstream plan."
   ],
-  "recommendation": "test",
+  "recommendation": "test Quest/PC; S25 3DoF passed",
   "open_questions": [
     "Does Quest Browser / S25 / desktop Chrome + OpenXR enter immersive-vr and render the real car + track in both eyes with no validation errors?",
     "Does the XR layer accept the wgpu-owned Depth24Plus attachment when rendering real geometry?",
