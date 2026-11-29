@@ -99,6 +99,7 @@ interface DriveCockpitApi {
   endCockpitCalibration: () => string;
   cockpitCamera: () => string;
   setCockpitCamera: (shot: unknown) => string;
+  recenter: () => string;
 }
 
 declare global {
@@ -2242,11 +2243,73 @@ async function boot() {
   let xrGl: WebGL2RenderingContext | null = null;
   let xrActive = false;
   let xrFrameCount = 0;
+  let xrRecenterPending = false;
+  let xrOffsetUnsupported = false;
 
   function setEnterVrAvailability(supported: boolean) {
     enterVrButton.hidden = !supported;
     enterVrButton.disabled = !supported;
     enterVrButton.textContent = supported ? "Enter VR" : "VR unavailable";
+  }
+
+  // Shift the XR reference space so the cockpit eye sits at the current headset
+  // pose. The next frame's viewer pose is then near identity, which maps the
+  // cockpit camera to the viewer without changing the scene-world transform.
+  function applyPendingXrRecenter(frame: any): void {
+    if (!xrRecenterPending || !xrActive || !xrSession || !xrRefSpace) {
+      return;
+    }
+    if (typeof xrRefSpace.getOffsetReferenceSpace !== "function") {
+      xrRecenterPending = false;
+      if (!xrOffsetUnsupported) {
+        xrOffsetUnsupported = true;
+        console.warn(
+          "[vr] recenter unavailable: getOffsetReferenceSpace is unsupported",
+        );
+      }
+      return;
+    }
+    let pose: any = null;
+    try {
+      pose = frame.getViewerPose(xrRefSpace);
+    } catch (error) {
+      console.warn("[vr] recenter pose unavailable", error);
+    }
+    // XRViewerPose has no viewer transform; the per-view transforms carry the
+    // headset pose. Use the first view (left eye) as the recenter anchor.
+    const view =
+      Array.isArray(pose?.views) && pose.views.length > 0 ? pose.views[0] : null;
+    const inverse = view?.transform?.inverse;
+    if (!inverse || !inverse.matrix) {
+      // Tracking may not be ready yet; retry on the next XR frame.
+      return;
+    }
+    try {
+      xrRefSpace = xrRefSpace.getOffsetReferenceSpace(inverse);
+      xrRecenterPending = false;
+      xrOffsetUnsupported = false;
+      console.log("[vr] recentered");
+    } catch (error) {
+      xrRecenterPending = false;
+      console.warn("[vr] recenter failed", error);
+    }
+  }
+
+  function requestXrRecenter(): boolean {
+    if (!xrActive || !xrSession || !xrRefSpace) {
+      return false;
+    }
+    if (typeof xrRefSpace.getOffsetReferenceSpace !== "function") {
+      if (!xrOffsetUnsupported) {
+        xrOffsetUnsupported = true;
+        console.warn(
+          "[vr] recenter unavailable: getOffsetReferenceSpace is unsupported",
+        );
+      }
+      return false;
+    }
+    xrRecenterPending = true;
+    return true;
   }
 
   void (async () => {
@@ -2395,6 +2458,8 @@ async function boot() {
     xrSession = null;
     xrLayer = null;
     xrRefSpace = null;
+    xrRecenterPending = false;
+    xrOffsetUnsupported = false;
     enterVrButton.disabled = false;
     status.textContent = "ready";
     status.className = "status ready";
@@ -2409,6 +2474,7 @@ async function boot() {
     }
     let ok = true;
     try {
+      applyPendingXrRecenter(frame);
       ok = stepDrive(time);
       if (ok) {
         renderXrFrame(frame);
@@ -2466,6 +2532,8 @@ async function boot() {
       xrRefSpace = refSpace;
       xrActive = true;
       xrFrameCount = 0;
+      xrRecenterPending = true;
+      xrOffsetUnsupported = false;
       lastFrame = performance.now() / 1000;
       session.requestAnimationFrame(xrFrame);
       session.addEventListener("end", onXrEnd, { once: true });
@@ -2478,6 +2546,8 @@ async function boot() {
       xrSession = null;
       xrLayer = null;
       xrRefSpace = null;
+      xrRecenterPending = false;
+      xrOffsetUnsupported = false;
       if (session) {
         try {
           await session.end();
@@ -2540,6 +2610,13 @@ async function boot() {
         console.log(`[cockpit] ${cockpitCarId} ${line}`);
         return line;
       },
+      recenter() {
+        if (!requestXrRecenter()) {
+          return xrActive ? "recenter unavailable" : "not in VR";
+        }
+        console.log("[vr] recenter requested");
+        return "recenter requested";
+      },
     };
   }
 
@@ -2597,7 +2674,15 @@ async function boot() {
       if (key === "z") queuedReverse = true;
     }
     if (key === "r") {
-      reset();
+      if (xrActive) {
+        if (event.shiftKey) {
+          reset();
+        } else {
+          requestXrRecenter();
+        }
+      } else {
+        reset();
+      }
     }
     if (key === "c") {
       toggleCameraMode();
