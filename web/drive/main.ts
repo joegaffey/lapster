@@ -2279,13 +2279,16 @@ async function boot() {
     // headset pose. Use the first view (left eye) as the recenter anchor.
     const view =
       Array.isArray(pose?.views) && pose.views.length > 0 ? pose.views[0] : null;
-    const inverse = view?.transform?.inverse;
-    if (!inverse || !inverse.matrix) {
+    // getOffsetReferenceSpace takes the pose of the new origin relative to the
+    // current reference-space origin, so the viewer's current pose is the
+    // offset. Passing its inverse would move the origin the opposite way.
+    const transform = view?.transform;
+    if (!transform || !transform.matrix) {
       // Tracking may not be ready yet; retry on the next XR frame.
       return;
     }
     try {
-      xrRefSpace = xrRefSpace.getOffsetReferenceSpace(inverse);
+      xrRefSpace = xrRefSpace.getOffsetReferenceSpace(transform);
       xrRecenterPending = false;
       xrOffsetUnsupported = false;
       console.log("[vr] recentered");
