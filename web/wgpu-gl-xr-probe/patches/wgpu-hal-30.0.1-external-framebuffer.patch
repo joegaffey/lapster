@@ -33,3 +33,34 @@
 +        }
 +    }
 +
+--- a/src/gles/command.rs
++++ b/src/gles/command.rs
+@@ -600,12 +600,22 @@
+                         crate::FormatAspects::STENCIL => glow::STENCIL_ATTACHMENT,
+                         _ => glow::DEPTH_STENCIL_ATTACHMENT,
+                     };
+-                    self.cmd_buffer.commands.push(C::BindAttachment {
+-                        attachment,
+-                        view: dsat.target.view.clone(),
+-                        depth_slice: None,
+-                        sample_count: 1,
+-                    });
++                    // Spike patch (lapster T3d): an external framebuffer (for
++                    // example the opaque `XRWebGLLayer.framebuffer`) already
++                    // supplies its own depth/stencil attachment. Calling
++                    // framebufferTexture2D/framebufferRenderbuffer on that
++                    // opaque framebuffer is an INVALID_OPERATION in Chrome, so
++                    // skip binding wgpu's view. The layer-provided depth buffer
++                    // is used, and the wgpu depth/stencil clears below still
++                    // apply to it.
++                    if !rendering_to_external_framebuffer {
++                        self.cmd_buffer.commands.push(C::BindAttachment {
++                            attachment,
++                            view: dsat.target.view.clone(),
++                            depth_slice: None,
++                            sample_count: 1,
++                        });
++                    }
+                     if aspects.contains(crate::FormatAspects::DEPTH)
+                         && dsat.depth_ops.contains(crate::AttachmentOps::STORE_DISCARD)
+                     {
