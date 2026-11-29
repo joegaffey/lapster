@@ -185,6 +185,16 @@
       #viewer-controls > *:hover {
         background: #1c2430;
       }
+      /* Enter VR is moved into the hamburger menu by setupMenu(). Keep it
+         invisible until WebXR support resolves, even though the menu rule sets
+         display:flex on its children. */
+      #enter-vr[hidden] {
+        display: none !important;
+      }
+      #enter-vr:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
       #hud.hud-collapsed {
         display: none;
       }
@@ -682,6 +692,7 @@
       <button id="setup-open" data-testid="setup-open" aria-haspopup="dialog">Tuning</button>
       <button id="audio-toggle" data-testid="audio-toggle" aria-pressed="false">Audio: Off</button>
       <button id="assists-open" data-testid="assists-open" aria-haspopup="dialog">Settings</button>
+      <button id="enter-vr" data-testid="enter-vr" hidden disabled>Enter VR</button>
     </nav>
     <div id="race-panel" data-testid="race-panel" hidden>
       <div class="race-stat" id="race-position-stat" data-testid="race-position-stat">

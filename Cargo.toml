@@ -24,3 +24,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# T3d: the T3a wgpu-hal external-framebuffer constructor. The vendored tree is
+# produced by web/wgpu-gl-xr-probe/prepare-wgpu-hal.sh and is gitignored.
+[patch.crates-io]
+wgpu-hal = { path = "web/wgpu-gl-xr-probe/vendor/wgpu-hal" }
