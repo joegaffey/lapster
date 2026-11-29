@@ -496,7 +496,12 @@ impl Renderer {
         } else {
             wgpu::Limits::default()
         };
-        if adapter_limits.max_texture_dimension_2d >= 4096 {
+        if external {
+            // XR eye layers can be wider than the WebGL2 downlevel default and
+            // the old fixed 4096 floor (e.g. 4208 px). Request the adapter's
+            // reported maximum so the real layer size is accepted.
+            limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d;
+        } else if adapter_limits.max_texture_dimension_2d >= 4096 {
             limits.max_texture_dimension_2d = limits.max_texture_dimension_2d.max(4096);
         }
         let (device, queue) = adapter
