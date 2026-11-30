@@ -2471,11 +2471,10 @@ impl DriveViewer {
             renderer::Renderer::new(canvas, width, height, scene, &tuning.gpu).await?
         };
         if external {
-            // XR presentation: grass, grass-texture substitution, the
-            // outline/toon pass and the static debug line geometry are off.
-            // The surface path's defaults are untouched.
-            renderer.set_grass_shader_enabled(false);
-            renderer.set_grass_texture_enabled(false);
+            // XR presentation: the outline/toon pass and the static debug line
+            // geometry are off. Grass follows the viewer's grass settings so
+            // the user's choices apply in XR too. The surface path's defaults
+            // are untouched.
             renderer.set_outline_enabled(false);
             renderer.set_lines_visible(false);
         }
@@ -3213,6 +3212,14 @@ impl DriveViewer {
         self.renderer.set_grass_shader_enabled(enabled);
     }
 
+    /// T3d spike-only: pause or resume flat surface presentation.
+    ///
+    /// Simulation and state updates continue; only the flat draw and grass
+    /// processing are skipped while paused.
+    pub fn set_render_paused(&mut self, paused: bool) {
+        self.renderer.set_present_enabled(!paused);
+    }
+
     pub fn set_shadows_enabled(&mut self, enabled: bool) {
         self.renderer.set_shadows_enabled(enabled);
     }
@@ -3882,9 +3889,9 @@ impl DriveViewer {
     /// `viewports` is `[x, y, width, height]` per eye, `projections` is a
     /// column-major `projectionMatrix` per eye, and `view_matrices` is a
     /// column-major scene-world -> eye matrix per eye (built by the page from
-    /// [`DriveViewer::xr_reference`]). Grass and outline/toon stay off for XR.
-    /// The returned string is the compact
-    /// [`renderer::Renderer::external_state`].
+    /// [`DriveViewer::xr_reference`]). Grass follows the viewer's grass-shader
+    /// setting; the outline/toon pass stays off for XR. The returned string is
+    /// the compact [`renderer::Renderer::external_state`].
     pub fn render_xr(
         &mut self,
         framebuffer: web_sys::WebGlFramebuffer,
@@ -3911,9 +3918,9 @@ impl DriveViewer {
             return Err(JsValue::from_str("eye matrices are too short"));
         }
 
-        // XR presentation: grass and outline/toon are off. This only mutates
-        // the external renderer; a surface viewer never reaches this path.
-        self.renderer.set_grass_shader_enabled(false);
+        // XR presentation: the outline/toon pass is off. Grass follows the
+        // renderer's grass-shader setting. This only mutates the external
+        // renderer; a surface viewer never reaches this path.
         self.renderer.set_outline_enabled(false);
 
         let mut views = Vec::with_capacity(view_count);
@@ -3957,8 +3964,10 @@ impl DriveViewer {
             .xr_target
             .as_ref()
             .ok_or_else(|| JsValue::from_str("external target is missing"))?;
+        // `render_external` gates grass on `grass_shader_enabled`, so passing
+        // true lets the viewer's grass setting decide whether grass draws.
         self.renderer
-            .render_external(target.view(), width, height, &views, false)?;
+            .render_external(target.view(), width, height, &views, true)?;
         Ok(self.renderer.external_state())
     }
 

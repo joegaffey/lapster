@@ -302,6 +302,10 @@ pub struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     external_mode: bool,
+    /// T3d spike-only: when false, `render()` skips grass processing and
+    /// surface acquisition/presentation. Defaults to true; used to pause the
+    /// flat presentation while an XR session owns the frame.
+    present_enabled: bool,
     #[allow(dead_code)] // Only used by the not-yet-wired external seam.
     external_depth: Option<ExternalDepth>,
     #[allow(dead_code)] // Only used by the not-yet-wired external seam.
@@ -1022,6 +1026,7 @@ impl Renderer {
             queue,
             config,
             external_mode: external,
+            present_enabled: true,
             external_depth: None,
             external_cameras,
             last_external_stats: PassStats::default(),
@@ -1195,6 +1200,15 @@ impl Renderer {
 
     pub fn set_grass_shader_enabled(&mut self, enabled: bool) {
         self.grass_shader_enabled = enabled;
+    }
+
+    /// T3d spike-only: enable or disable flat surface presentation.
+    ///
+    /// When disabled, `render()` returns before grass processing and surface
+    /// acquisition/presentation, so a paused flat viewer does no flat draws
+    /// while simulation and state updates continue. Defaults to enabled.
+    pub fn set_present_enabled(&mut self, enabled: bool) {
+        self.present_enabled = enabled;
     }
 
     /// Enable or disable the inverted-hull outline/toon pass.
@@ -1521,6 +1535,11 @@ impl Renderer {
             // External/XR frames are encoded by `render_external` into a
             // caller-owned framebuffer; the canvas surface is never configured
             // in this mode, so do not acquire or present it.
+            return Ok(());
+        }
+        if !self.present_enabled {
+            // T3d spike-only: flat presentation is paused (e.g. an XR session
+            // owns the frame). Skip grass processing and surface acquisition.
             return Ok(());
         }
         if self.grass_shader_enabled {
