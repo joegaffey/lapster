@@ -271,11 +271,17 @@ test("track editor dev menu switches the edge blend mode", async ({ page }) => {
   const mode = () =>
     page.evaluate(() => (window as any).__trackEditor.track_blend_mode());
   await drawer.locator("summary", { hasText: "Track rendering" }).click();
-  await expect.poll(mode).toBe("dither");
+  await expect.poll(mode).toBe("hard");
 
   const blend = page.locator("#dev-track-blend");
   await blend.selectOption("soft");
   await expect.poll(mode).toBe("soft");
+
+  await blend.selectOption("hard");
+  await expect.poll(mode).toBe("hard");
+
+  await blend.selectOption("dither");
+  await expect.poll(mode).toBe("dither");
 
   await blend.selectOption("hard");
   await expect.poll(mode).toBe("hard");
@@ -285,7 +291,4 @@ test("track editor dev menu switches the edge blend mode", async ({ page }) => {
     await viewer.set_editor_project(viewer.editor_project());
   });
   await expect.poll(mode).toBe("hard");
-
-  await blend.selectOption("dither");
-  await expect.poll(mode).toBe("dither");
 });

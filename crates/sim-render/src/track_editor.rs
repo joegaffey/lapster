@@ -44,6 +44,21 @@ const RACING_LINE_LIFT: f32 = 0.02;
 const RACING_LINE_ASPHALT_COLOR: [f32; 3] = [0.045, 0.045, 0.05];
 const RACING_LINE_DARK_COLOR: [f32; 3] = [0.016, 0.016, 0.021];
 const RACING_LINE_PROFILE: [f32; 7] = [-1.0, -0.8, -0.5, 0.0, 0.5, 0.8, 1.0];
+const EDGE_LINE_WHITE_MATERIAL: u16 = 13;
+const EDGE_LINE_YELLOW_MATERIAL: u16 = 14;
+const EDGE_LINE_LIFT: f32 = 0.025;
+const EDGE_LINE_WHITE_WIDTH: f32 = 0.20;
+const EDGE_LINE_YELLOW_WIDTH: f32 = 0.14;
+const EDGE_LINE_INSET: f32 = 0.20;
+const EDGE_LINE_GAP: f32 = 0.10;
+const EDGE_LINE_WHITE_CENTER: f32 =
+    ASPHALT_HALF_WIDTH - EDGE_LINE_INSET - EDGE_LINE_WHITE_WIDTH * 0.5;
+const EDGE_LINE_YELLOW_CENTER: f32 = EDGE_LINE_WHITE_CENTER
+    - EDGE_LINE_WHITE_WIDTH * 0.5
+    - EDGE_LINE_GAP
+    - EDGE_LINE_YELLOW_WIDTH * 0.5;
+const EDGE_LINE_WHITE_COLOR: [f32; 3] = [0.92, 0.92, 0.92];
+const EDGE_LINE_YELLOW_COLOR: [f32; 3] = [0.95, 0.78, 0.12];
 const TARMAC_TEXTURE_INDEX: u32 = 1;
 const TARMAC_TEXTURE_SIZE: usize = 256;
 const TARMAC_TILE_METERS: f32 = 7.0;
@@ -2634,6 +2649,44 @@ fn build_editor_track(
         racing_line,
         false,
     );
+    for (name, offset, half_width, color, material) in [
+        (
+            "edge_line_white_left",
+            -EDGE_LINE_WHITE_CENTER,
+            EDGE_LINE_WHITE_WIDTH * 0.5,
+            EDGE_LINE_WHITE_COLOR,
+            EDGE_LINE_WHITE_MATERIAL,
+        ),
+        (
+            "edge_line_white_right",
+            EDGE_LINE_WHITE_CENTER,
+            EDGE_LINE_WHITE_WIDTH * 0.5,
+            EDGE_LINE_WHITE_COLOR,
+            EDGE_LINE_WHITE_MATERIAL,
+        ),
+        (
+            "edge_line_yellow_left",
+            -EDGE_LINE_YELLOW_CENTER,
+            EDGE_LINE_YELLOW_WIDTH * 0.5,
+            EDGE_LINE_YELLOW_COLOR,
+            EDGE_LINE_YELLOW_MATERIAL,
+        ),
+        (
+            "edge_line_yellow_right",
+            EDGE_LINE_YELLOW_CENTER,
+            EDGE_LINE_YELLOW_WIDTH * 0.5,
+            EDGE_LINE_YELLOW_COLOR,
+            EDGE_LINE_YELLOW_MATERIAL,
+        ),
+    ] {
+        push_mesh(
+            &mut visual,
+            name,
+            material,
+            edge_marking_ribbon(&points, offset, half_width, color),
+            false,
+        );
+    }
     push_mesh(&mut visual, "terrain", 2, terrain, false);
     push_mesh(&mut visual, "mountains", 8, mountains, false);
 
@@ -2987,6 +3040,8 @@ fn materials() -> Vec<MaterialRef> {
             base_color_texture: Some(TARMAC_TEXTURE_INDEX),
             outline: false,
         },
+        material("edge_line_white", [0.92, 0.92, 0.92, 1.0], false),
+        material("edge_line_yellow", [0.95, 0.78, 0.12, 1.0], false),
     ]
 }
 
@@ -3341,6 +3396,67 @@ fn racing_line_ribbon(points: &[Vec3], offsets: &[f32]) -> MeshBuffers {
                     next_base,
                 ]);
             }
+            distance += point.distance(next);
+        }
+    }
+    buffers
+}
+
+fn edge_marking_ribbon(
+    points: &[Vec3],
+    offset: f32,
+    half_width: f32,
+    color: [f32; 3],
+) -> MeshBuffers {
+    let mut buffers = empty_buffers();
+    let count = points.len();
+    if count == 0 {
+        return buffers;
+    }
+
+    let total_length = (0..count)
+        .map(|index| points[index].distance(points[(index + 1) % count]))
+        .sum::<f32>();
+    let tiles_along = (total_length / TARMAC_TILE_METERS).round().max(1.0);
+    let mut distance = 0.0;
+    for station in 0..=count {
+        let sample = station % count;
+        let point = points[sample];
+        let next = points[(sample + 1) % count];
+        let binormal = binormal_at(points, sample);
+        let left = point - binormal * ASPHALT_HALF_WIDTH;
+        let right = point + binormal * ASPHALT_HALF_WIDTH;
+        let left_y = terrain_height(left.x, left.z) + SURFACE_HEIGHT_OFFSET;
+        let right_y = terrain_height(right.x, right.z) + SURFACE_HEIGHT_OFFSET;
+        let u = if total_length > 1e-4 {
+            (distance / total_length) * tiles_along
+        } else {
+            station as f32
+        };
+        for profile in [-1.0f32, 1.0] {
+            let lateral = offset + profile * half_width;
+            let position = point + binormal * lateral;
+            // Follow the rendered asphalt plane, which interpolates its two
+            // edge heights across the lane.
+            let t = ((lateral + ASPHALT_HALF_WIDTH) / (2.0 * ASPHALT_HALF_WIDTH)).clamp(0.0, 1.0);
+            let y = left_y + (right_y - left_y) * t + EDGE_LINE_LIFT;
+            buffers.positions.push([position.x, y, position.z]);
+            buffers.normals.push(terrain_normal(position.x, position.z));
+            let v = ((lateral + OUTER_EDGE_RADIUS) / (2.0 * OUTER_EDGE_RADIUS)) * TARMAC_UV_ACROSS;
+            buffers.uvs.push([u, v]);
+            buffers.colors.push(color);
+        }
+        if station < count {
+            let base = (station * 2) as u32;
+            let next_base = ((station + 1) * 2) as u32;
+            buffers.indices.extend_from_slice(&[
+                base,
+                base + 1,
+                next_base,
+                base + 1,
+                next_base + 1,
+                next_base,
+            ]);
             distance += point.distance(next);
         }
     }
@@ -6023,6 +6139,102 @@ mod tests {
     }
 
     #[test]
+    fn editor_track_includes_edge_marking_lines() {
+        let track = default_editor_track();
+        let points = default_centerline();
+        let lines = [
+            (
+                "edge_line_white_left",
+                "edge_line_white",
+                -1.0,
+                EDGE_LINE_WHITE_CENTER,
+                EDGE_LINE_WHITE_WIDTH,
+            ),
+            (
+                "edge_line_white_right",
+                "edge_line_white",
+                1.0,
+                EDGE_LINE_WHITE_CENTER,
+                EDGE_LINE_WHITE_WIDTH,
+            ),
+            (
+                "edge_line_yellow_left",
+                "edge_line_yellow",
+                -1.0,
+                EDGE_LINE_YELLOW_CENTER,
+                EDGE_LINE_YELLOW_WIDTH,
+            ),
+            (
+                "edge_line_yellow_right",
+                "edge_line_yellow",
+                1.0,
+                EDGE_LINE_YELLOW_CENTER,
+                EDGE_LINE_YELLOW_WIDTH,
+            ),
+        ];
+        assert_eq!(
+            track
+                .visual
+                .meshes
+                .iter()
+                .filter(|mesh| mesh.name.starts_with("edge_line_"))
+                .count(),
+            lines.len()
+        );
+        for (name, material_name, side, offset, width) in lines {
+            let index = track
+                .visual
+                .meshes
+                .iter()
+                .position(|mesh| mesh.name == name)
+                .unwrap_or_else(|| panic!("missing {name} mesh"));
+            let mesh = &track.visual.meshes[index];
+            assert_eq!(
+                track.visual.materials[mesh.material as usize].name,
+                material_name
+            );
+            let buffers = &track.visual.mesh_buffers[index];
+            assert_eq!(buffers.positions.len(), (points.len() + 1) * 2);
+            assert_eq!(buffers.colors.len(), buffers.positions.len());
+            assert_eq!(buffers.normals.len(), buffers.positions.len());
+            for station in 0..points.len() {
+                let center = points[station];
+                let binormal = binormal_at(&points, station);
+                let left = center - binormal * ASPHALT_HALF_WIDTH;
+                let right = center + binormal * ASPHALT_HALF_WIDTH;
+                let left_y = terrain_height(left.x, left.z) + SURFACE_HEIGHT_OFFSET;
+                let right_y = terrain_height(right.x, right.z) + SURFACE_HEIGHT_OFFSET;
+                for column in 0..2 {
+                    let position = Vec3::from_array(buffers.positions[station * 2 + column]);
+                    let lateral = (position - center).dot(binormal);
+                    assert!(
+                        lateral.abs() < ASPHALT_HALF_WIDTH,
+                        "{name} vertex outside asphalt: {lateral}"
+                    );
+                    let expected_lateral = side * offset;
+                    assert!(
+                        (lateral - expected_lateral).abs() <= width * 0.5 + 1e-5,
+                        "{name} vertex lateral {lateral} outside its ribbon"
+                    );
+                    let t = ((lateral + ASPHALT_HALF_WIDTH) / (2.0 * ASPHALT_HALF_WIDTH))
+                        .clamp(0.0, 1.0);
+                    let asphalt_y = left_y + (right_y - left_y) * t;
+                    assert!(
+                        position.y > asphalt_y,
+                        "{name} vertex is not above the asphalt"
+                    );
+                    assert!((position.y - asphalt_y - EDGE_LINE_LIFT).abs() < 1e-4);
+                }
+            }
+        }
+        assert!(track
+            .metadata
+            .surfaces
+            .iter()
+            .all(|surface| !surface.name.starts_with("edge_line")));
+    }
+
+    #[test]
     fn tarmac_texture_is_deterministic_and_opaque() {
         let first = tarmac_texture();
         let second = tarmac_texture();
@@ -6868,8 +7080,8 @@ mod tests {
                 .find(|mesh| mesh.name == name)
                 .unwrap_or_else(|| panic!("missing {name} mesh"))
         };
-        assert_eq!(mesh("asphalt_dither").track_blend, Some(1.0));
-        assert_eq!(mesh("branch_asphalt").track_blend, Some(1.0));
+        assert_eq!(mesh("asphalt_dither").track_blend, Some(3.0));
+        assert_eq!(mesh("branch_asphalt").track_blend, Some(3.0));
         assert_eq!(mesh("terrain").track_blend, None);
         assert_eq!(mesh("kerb_red").track_blend, None);
 
