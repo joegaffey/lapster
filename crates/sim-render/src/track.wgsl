@@ -90,6 +90,7 @@ struct MeshIn {
     @location(2) color: vec3<f32>,
     @location(3) uv: vec2<f32>,
     @location(4) wind: vec2<f32>,
+    @location(5) fade: f32,
 }
 
 struct MeshOut {
@@ -138,7 +139,7 @@ fn vs_mesh(input: MeshIn) -> MeshOut {
     output.color = out_color;
     output.uv = input.uv;
     output.world_position = world.xyz;
-    output.alpha = model.alpha.x;
+    output.alpha = model.alpha.x * input.fade;
     return output;
 }
 

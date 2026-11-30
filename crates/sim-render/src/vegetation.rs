@@ -132,6 +132,7 @@ impl MeshBuilder {
                 color: [tint[0] * shade, tint[1] * shade, tint[2] * shade],
                 uv,
                 wind: [wind_weight * (0.45 + top * 0.55), phase],
+                fade: 1.0,
             });
         }
         self.indices
@@ -169,6 +170,7 @@ impl MeshBuilder {
                     ],
                     uv: [0.0, 0.0],
                     wind: [0.0, phase],
+                    fade: 1.0,
                 });
             }
         }

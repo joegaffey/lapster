@@ -803,6 +803,7 @@ fn concrete_floor_mesh(y: f32) -> MeshData {
                 (position[2] + CONCRETE_FLOOR_HALF_Z) / CONCRETE_FLOOR_TILE,
             ],
             wind: [0.0, 0.0],
+            fade: 1.0,
         })
         .collect();
     MeshData {
@@ -1254,6 +1255,7 @@ fn add_car_decal(
             color: [1.0, 1.0, 1.0],
             uv: *uv,
             wind: [0.0, 0.0],
+            fade: 1.0,
         });
     }
     let _ = (width, length);
