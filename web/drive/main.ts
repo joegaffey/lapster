@@ -1179,6 +1179,41 @@ function uploadRaceOverlayTexture(): void {
   }
 }
 
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  const rounded = ctx as CanvasRenderingContext2D & {
+    roundRect?: (
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      radii: number,
+    ) => void;
+  };
+  ctx.beginPath();
+  if (typeof rounded.roundRect === "function") {
+    rounded.roundRect(x, y, width, height, r);
+    return;
+  }
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
 function drawRaceOverlayCountdown(step: RaceOverlayCountdownStep): void {
   const ctx = raceOverlayCtx;
   if (!ctx) {
@@ -1188,14 +1223,20 @@ function drawRaceOverlayCountdown(step: RaceOverlayCountdownStep): void {
   const height = raceOverlay.height;
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = "rgba(8, 10, 13, 0.78)";
-  ctx.fillRect(76, 16, width - 152, height - 32);
+  traceRoundedRect(ctx, 76, 16, width - 152, height - 32, 18);
+  ctx.fill();
   ctx.strokeStyle = "#3a4350";
   ctx.lineWidth = 2;
-  ctx.strokeRect(77, 17, width - 154, height - 34);
+  traceRoundedRect(ctx, 77, 17, width - 154, height - 34, 17);
+  ctx.stroke();
 
   const green = step === "GO";
+  // Red lamps accumulate as the sequence advances: 3 -> 1, 2 -> 2, 1 -> 3.
+  // GO lights all three lamps green.
+  const litCount = green ? 3 : 4 - Number(step);
   const litColor = green ? "#22c55e" : "#ef4444";
   const housingColor = green ? "#052e16" : "#450a0a";
+  const offColor = green ? "#0b2a18" : "#2a1212";
   const radius = 22;
   const gap = 84;
   const centerX = width / 2;
@@ -1208,15 +1249,9 @@ function drawRaceOverlayCountdown(step: RaceOverlayCountdownStep): void {
     ctx.fill();
     ctx.beginPath();
     ctx.arc(x, lampY, radius - 5, 0, Math.PI * 2);
-    ctx.fillStyle = litColor;
+    ctx.fillStyle = index < litCount ? litColor : offColor;
     ctx.fill();
   }
-
-  ctx.fillStyle = "#f8fafc";
-  ctx.font = "700 84px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(step, centerX, 176);
 }
 
 function drawRaceOverlayResults(rows: RaceResultRow[]): void {
@@ -1228,10 +1263,12 @@ function drawRaceOverlayResults(rows: RaceResultRow[]): void {
   const height = raceOverlay.height;
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = "rgba(8, 10, 13, 0.94)";
-  ctx.fillRect(20, 12, width - 40, height - 24);
+  traceRoundedRect(ctx, 20, 12, width - 40, height - 24, 18);
+  ctx.fill();
   ctx.strokeStyle = "#3a4350";
   ctx.lineWidth = 2;
-  ctx.strokeRect(21, 13, width - 42, height - 26);
+  traceRoundedRect(ctx, 21, 13, width - 42, height - 26, 17);
+  ctx.stroke();
 
   ctx.fillStyle = "#f8fafc";
   ctx.font = "700 30px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
