@@ -328,7 +328,7 @@ impl TrackViewer {
             tree_low_meshes,
             tree_card_meshes,
             tree_detail: TreeDetail::High,
-            track_blend: 1.0,
+            track_blend: 3.0,
             racing_line_mesh,
             racing_line_visible: true,
         })

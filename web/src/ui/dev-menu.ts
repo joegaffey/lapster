@@ -1214,7 +1214,7 @@ export function setupTrackDevMenu(viewer: TrackDevMenuViewer): DevMenu {
   const note = document.createElement("p");
   note.className = "dev-note";
   note.textContent =
-    "Dither is the shipped look. Soft blends the edge with a smooth gradient. Hard cut keeps a crisp reference edge.";
+    "Hard cut is the default accepted look. Dither and Soft remain dev options.";
   visuals.append(note);
 
   const footer = document.createElement("div");
