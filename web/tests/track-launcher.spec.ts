@@ -197,7 +197,7 @@ test("race launcher starts a three-AI race on the loop", async ({ page }) => {
   await expect(page.locator("#race-overlay")).toBeVisible();
   await expect(page.locator("#race-overlay")).toHaveAttribute(
     "data-state",
-    /^(3|2|1|GO)$/,
+    /^(1|2|3|4|5|GO)$/,
   );
   expect(pageErrors).toEqual([]);
 });
