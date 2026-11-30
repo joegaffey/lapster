@@ -100,6 +100,7 @@ struct MeshOut {
     @location(2) uv: vec2<f32>,
     @location(3) world_position: vec3<f32>,
     @location(4) alpha: f32,
+    @location(5) fade: f32,
 }
 
 @vertex
@@ -139,7 +140,10 @@ fn vs_mesh(input: MeshIn) -> MeshOut {
     output.color = out_color;
     output.uv = input.uv;
     output.world_position = world.xyz;
-    output.alpha = model.alpha.x * input.fade;
+    // `fade` is dither coverage, not transparency: kept pixels stay opaque and
+    // the fragment shader discards the rest. Other meshes keep fade 1.0.
+    output.alpha = model.alpha.x;
+    output.fade = input.fade;
     return output;
 }
 
@@ -361,6 +365,15 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
     let cutoff = select(0.01, 0.45, foliage);
     if alpha < cutoff {
         discard;
+    }
+    // Screen-door dither for the imported dirt/grass transition band: `fade`
+    // is the per-vertex coverage threshold, so the opaque centre stays solid
+    // and the outer columns break up instead of blending smoothly. Every
+    // other mesh defaults to fade 1.0 and never discards here.
+    if input.fade < 0.999 {
+        if bayer4(input.clip_position.xy) > input.fade {
+            discard;
+        }
     }
     var base = input.color * texel.rgb;
     if model.alpha.z > 1.5 {
