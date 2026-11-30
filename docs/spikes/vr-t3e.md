@@ -1,12 +1,14 @@
 # Spike: vr-t3e — one Drive viewer owning flat + external XR presentation
 
 - **Date:** 2026-11-30
-- **Status:** COMPLETE headlessly; dev-preview / headset hardware pending
+- **Status:** COMPLETE headlessly; desktop WMR hardware smoke pass (2026-11-30);
+  Quest/mobile and performance pending
 - **Branch:** `spike/vr-t3e`, from `spike/vr-t3d` at `8cce148`
 - **Renderer seam:** `crates/sim-render/src/presentation.rs`, `crates/sim-render/src/lib.rs`
 - **Page:** `web/drive/main.ts`
-- **Recommendation:** **test** on the dev preview with real XR hardware; do not
-  promote yet.
+- **Recommendation:** **conditional promote** the T3e subset. The desktop WMR
+  smoke pass is green; keep Quest/mobile, frame time, FFR, depth acceptance, and
+  memory as pre-main gates.
 
 ## Objective
 
@@ -133,11 +135,27 @@ runs.
   flat still uses WebGPU where available, XR still uses the WebGL2 external
   framebuffer path.
 
+## Hardware smoke result (2026-11-30)
+
+Product-owner test on the dev preview:
+
+- Chrome 158, Windows 11, Samsung Odyssey (Windows Mixed Reality) via the Oasis
+  driver.
+- 6DoF head tracking confirmed.
+- Stereo confirmed correct; no black eye or double image reported.
+- No console or validation errors noted.
+
+Not measured or recorded: frame time, target 72/90 Hz, FFR, depth/format
+acceptance, memory/boot cost, and Quest/Android behavior. The dev preview at
+the time was serving `spike/vr-t3e1` (which includes T3e); this smoke test does
+not distinguish T3e from T3e1. T3e1 also carries unrelated race/track/editor
+changes, so this is a smoke pass, not a clean T3e performance sign-off.
+
 ## Risks
 
-- **No hardware validation.** The fake-XR browser path exercises the switch and
-  state restore, but not real headset stereo, layer acceptance, IPD, FFR,
-  frame time, or 72/90 Hz.
+- **Hardware validation is partial.** Desktop WMR smoke passed (6DoF, stereo,
+  no errors), but Quest/mobile, layer depth acceptance, FFR, frame time,
+  memory, and 72/90 Hz are still unmeasured.
 - **Eager dual build.** `create_dual` builds a second full `Scene` and the
   external renderer even before VR is entered (and even where `navigator.xr`
   exists but immersive VR is unsupported). Boot time and GPU memory roughly
@@ -178,19 +196,20 @@ runs.
 
 ## Recommendation
 
-**test.**
+**conditional promote.**
 
-The single-owner seam is implemented and scoped-verified headlessly: one viewer,
-both backends, fan-out state, presentation switching, and cockpit/racing-line
-restore all work in the fake-XR browser test. The remaining gate is real
-hardware on the dev preview (stereo, cockpit framing, dial offsets, depth/FFR,
-frame time, and memory). Promotion should go through the strict workflow; this
-branch must not be merged directly.
+The single-owner seam is implemented and verified headlessly plus a desktop WMR
+smoke pass (Chrome 158 + Samsung Odyssey/Oasis, Windows 11: 6DoF, stereo, no
+errors). Promotion should go through the strict workflow; this branch must not
+be merged directly. Keep Quest/mobile, frame time, FFR, depth acceptance, and
+memory as pre-main gates, or accept them explicitly in `docs/tech-debt.md`.
 
 ## Open questions
 
 1. Does the dual viewer boot and enter XR correctly on Quest / S25 with the real
-   `XRWebGLLayer` and 4208×1600-class layers?
+   `XRWebGLLayer` and 4208×1600-class layers? Desktop WMR (Chrome 158 + Samsung
+   Odyssey/Oasis, Windows 11) passed with 6DoF and stereo; Quest/mobile remains
+   open.
 2. What is the real boot-time and GPU-memory cost of the eager second scene and
    duplicated textures on Quest-class hardware?
 3. Should the external renderer be built lazily on first XR entry to avoid the
@@ -210,14 +229,19 @@ Spike sign-off
   `DriveViewer::create_dual`, `set_presentation`, `presentation`,
   `has_external_renderer`, `render_xr`; `web/drive/main.ts` dual-viewer XR
   lifecycle.
-- Decision: **test** on the dev preview. T3d is hardware-verified; T3e is
-  headlessly verified only and must not be promoted directly.
+- Decision: **conditional promote** the T3e subset after the desktop WMR smoke
+  pass. T3d remains the prior hardware-verified branch; T3e is headlessly
+  verified plus a desktop WMR smoke pass (Chrome 158 + Samsung Odyssey/Oasis,
+  Windows 11: 6DoF, stereo, no errors). Quest/mobile, frame time, FFR, depth
+  acceptance, and memory remain pre-main gates.
 - Verification: architect re-ran `cargo fmt --check`,
   `cargo test -p sim-render` (137 passed),
   `cargo clippy -p sim-render --all-targets -- -D warnings`, the wasm
   `xr-external` check, `npm --prefix web test` (136 passed), the viewer build,
   and the local fake-XR browser test (dual viewer, external presentation,
-  cockpit/racing restore, 4208×1600 layer, console dial offset).
+  cockpit/racing restore, 4208×1600 layer, console dial offset). Product owner
+  smoke-tested the dev preview on Chrome 158 + Samsung Odyssey (Oasis) on
+  Windows 11: 6DoF, stereo, no errors.
 - Architect: architect (approved for test-share)
 
 ## Spike manifest
@@ -253,7 +277,8 @@ Spike sign-off
     {"cmd": "npm --prefix web test", "passed": true},
     {"cmd": "npm --prefix web run build:viewer", "passed": true},
     {"cmd": "local fake-XR browser test (enter XR, external presentation, 4208x1600 layer, exit restore)", "passed": true},
-    {"cmd": "dev-preview / real headset hardware validation", "passed": false}
+    {"cmd": "dev-preview hardware smoke: Chrome 158 + Samsung Odyssey (Oasis) on Windows 11; 6DoF, stereo, no errors", "passed": true},
+    {"cmd": "Quest/mobile, frame time, FFR, depth acceptance, memory", "passed": false}
   ],
   "findings": [
     "One viewer can own both backends; no second viewer or page-level state mirroring is needed.",
@@ -264,7 +289,7 @@ Spike sign-off
     "render_xr encodes into the same viewer's external backend; external target uses the external device."
   ],
   "risks": [
-    "No real headset stereo/depth/FFR/frame-time validation; fake-XR only.",
+    "Hardware validation is partial: desktop WMR smoke passed (6DoF, stereo, no errors); Quest/mobile, depth/FFR, frame time, and memory remain unmeasured.",
     "Dual mode eagerly builds a second Scene and external renderer, roughly doubling boot cost and GPU memory before VR.",
     "Scene is not Clone; two deterministic build_garage results must stay index-identical.",
     "render_xr does not set the active presentation; the page must call set_presentation(\"external\").",
@@ -273,9 +298,9 @@ Spike sign-off
     "set_presentation is stringly typed; unknown values select flat.",
     "Dual-build failure silently falls back to flat-only and disables VR."
   ],
-  "recommendation": "test",
+  "recommendation": "conditional promote",
   "open_questions": [
-    "Does the dual viewer enter XR correctly on Quest/S25 with real layers?",
+    "Desktop WMR passed (Chrome 158 + Samsung Odyssey/Oasis, 6DoF, stereo); does the dual viewer enter XR correctly on Quest/S25 with real layers?",
     "What is the real boot-time/GPU-memory cost of the eager second scene on Quest-class hardware?",
     "Should the external renderer be built lazily on first XR entry?",
     "Can Scene be made cloneable or shared to remove the two-build index-parity assumption?",
