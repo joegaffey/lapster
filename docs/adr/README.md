@@ -41,7 +41,7 @@ Use `template.md`. Name files `NNNN-kebab-title.md` with a sequential number.
 | [0007](0007-promote-track-ed-as-sole-editor.md) | Promote track-ed as the sole track editor | Accepted |
 | [0008](0008-defer-layouts-as-route-layer.md) | Defer layouts and treat them as a future route layer over track-ed sections | Accepted; implementation deferred |
 | [0009](0009-agent-runtime-policy-and-editor-domain.md) | Agent runtime policy, editor domain and spike subagent | Accepted |
-| [0010](0010-legacy-project-migration-window.md) | Migrate legacy projects with a one-release read-only window | Accepted |
+| [0010](0010-legacy-project-migration-window.md) | Migrate legacy projects with a one-release read-only window | Superseded by ADR-0025 |
 | [0011](0011-race-layout-race-chunk.md) | Race layout chunk: layout as race route | Accepted |
 | [0012](0012-contract-roots-and-agent-permissions.md) | Make contract ownership directory-based | Accepted |
 | [0013](0013-ai-racing-and-online-contact.md) | AI racing and online contact direction | Accepted |
@@ -56,3 +56,4 @@ Use `template.md`. Name files `NNNN-kebab-title.md` with a sequential number.
 | [0022](0022-car-categories.md) | Car categories and same-category grids | Accepted |
 | [0023](0023-vr-webxr-rendering-path.md) | VR WebXR rendering path | Proposed |
 | [0024](0024-vr-pwa-and-drive-integration.md) | VR PWA and Drive integration | Proposed |
+| [0025](0025-remove-legacy-track-editor.md) | Remove the legacy procedural track editor | Accepted |

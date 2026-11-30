@@ -10,7 +10,6 @@ mod particles;
 mod presentation;
 mod renderer;
 mod scene;
-mod track_editor;
 mod tuning;
 mod vegetation;
 
@@ -121,17 +120,12 @@ fn set_tree_visibility(
 #[wasm_bindgen]
 pub struct TrackViewer {
     renderer: renderer::Renderer,
-    canvas: web_sys::HtmlCanvasElement,
     debug_info: String,
     initial_camera: Camera,
     camera: Camera,
     vegetation: Option<scene::VegetationGroups>,
     style_car: Option<StyleCar>,
     style_drive: Option<StyleDrive>,
-    editor_project: Option<track_editor::TrackProject>,
-    editor_active_layout: Option<String>,
-    editor_kerb_spans: Vec<track_editor::KerbSpan>,
-    editor_prop_lines: Vec<track_editor::PropLine>,
     tree_high_meshes: Vec<usize>,
     tree_low_meshes: Vec<usize>,
     tree_card_meshes: Vec<usize>,
@@ -163,28 +157,6 @@ impl TrackViewer {
         car_pack_bytes: js_sys::Uint8Array,
     ) -> Result<TrackViewer, JsValue> {
         Self::create_internal(canvas, pack_bytes, true, Some(car_pack_bytes.to_vec())).await
-    }
-
-    pub async fn create_editor(canvas: web_sys::HtmlCanvasElement) -> Result<TrackViewer, JsValue> {
-        let project = crate::track_editor::TrackProject::default_project();
-        let active_layout = project.default_layout_id().to_string();
-        let track =
-            crate::track_editor::track_from_project_with_default(&project, Some(&active_layout))
-                .map_err(js_error)?;
-        let scene = Scene::build(
-            &track.visual,
-            &track.metadata,
-            &track.collision,
-            &track.manifest,
-        )
-        .map_err(|error| JsValue::from_str(&error))?;
-        let mut viewer =
-            Self::create_from_scene(canvas, scene, &track.metadata, &track.collision, None).await?;
-        viewer.editor_project = Some(project);
-        viewer.editor_active_layout = Some(active_layout);
-        viewer.editor_kerb_spans = track.kerb_spans;
-        viewer.editor_prop_lines = track.prop_lines;
-        Ok(viewer)
     }
 
     async fn create_internal(
@@ -235,7 +207,6 @@ impl TrackViewer {
         collision: &sim_types::TrackCollision,
         car_physics: Option<sim_types::CarPhysics>,
     ) -> Result<TrackViewer, JsValue> {
-        let canvas_handle = canvas.clone();
         let debug_info = scene.debug_info.clone();
         let (tree_high_meshes, tree_low_meshes, tree_card_meshes) = tree_mesh_indices(&scene);
         let vegetation = scene.vegetation.clone();
@@ -313,22 +284,17 @@ impl TrackViewer {
         };
         Ok(TrackViewer {
             renderer,
-            canvas: canvas_handle,
             debug_info,
             initial_camera: camera,
             camera,
             vegetation,
             style_car,
             style_drive,
-            editor_project: None,
-            editor_active_layout: None,
-            editor_kerb_spans: Vec::new(),
-            editor_prop_lines: Vec::new(),
             tree_high_meshes,
             tree_low_meshes,
             tree_card_meshes,
             tree_detail: TreeDetail::High,
-            track_blend: 3.0,
+            track_blend: crate::scene::DEFAULT_TRACK_BLEND,
             racing_line_mesh,
             racing_line_visible: true,
         })
@@ -350,117 +316,11 @@ impl TrackViewer {
         camera_json(&self.camera)
     }
 
-    pub fn editor_project(&self) -> String {
-        self.editor_project
-            .as_ref()
-            .and_then(|project| project.to_json().ok())
-            .unwrap_or_else(|| "{}".to_string())
-    }
-
-    pub fn editor_active_layout(&self) -> String {
-        self.editor_active_layout.clone().unwrap_or_default()
-    }
-
-    pub fn editor_points(&self) -> String {
-        let Some(project) = &self.editor_project else {
-            return "[]".to_string();
-        };
-        let points = project
-            .points
-            .iter()
-            .map(|point| {
-                let sections = project
-                    .sections
-                    .iter()
-                    .filter(|section| section.points.iter().any(|id| id == &point.id))
-                    .map(|section| section.id.clone())
-                    .collect::<Vec<_>>();
-                let start_finish = project
-                    .layouts
-                    .iter()
-                    .any(|layout| layout.start_finish == point.id);
-                serde_json::json!({
-                    "id": point.id,
-                    "position": point.position,
-                    "kind": point.kind,
-                    "junction": point.junction.map(|junction| junction_kind_name(junction.kind)),
-                    "end": point.end.map(point_end_name),
-                    "degree": sections.len(),
-                    "sections": sections,
-                    "startFinish": start_finish,
-                })
-            })
-            .collect::<Vec<_>>();
-        serde_json::to_string(&points).unwrap_or_else(|_| "[]".to_string())
-    }
-
-    pub fn editor_sections(&self) -> String {
-        let Some(project) = &self.editor_project else {
-            return "[]".to_string();
-        };
-        serde_json::to_string(&project.sections).unwrap_or_else(|_| "[]".to_string())
-    }
-
-    pub fn editor_route(&self) -> String {
-        let Some(project) = &self.editor_project else {
-            return "[]".to_string();
-        };
-        let route = self
-            .editor_active_layout
-            .as_ref()
-            .and_then(|id| project.layout_by_id(id))
-            .map(|layout| layout.route.clone())
-            .unwrap_or_default();
-        serde_json::to_string(&route).unwrap_or_else(|_| "[]".to_string())
-    }
-
-    pub fn editor_section_centerlines(&self) -> String {
-        let Some(project) = &self.editor_project else {
-            return "{}".to_string();
-        };
-        let mut centerlines = serde_json::Map::new();
-        for section in &project.sections {
-            if let Ok(points) = project.section_centerline(&section.id) {
-                if let Ok(value) = serde_json::to_value(points) {
-                    centerlines.insert(section.id.clone(), value);
-                }
-            }
-        }
-        serde_json::to_string(&serde_json::Value::Object(centerlines))
-            .unwrap_or_else(|_| "{}".to_string())
-    }
-
-    pub fn editor_route_centerline(&self) -> String {
-        let Some(project) = &self.editor_project else {
-            return "[]".to_string();
-        };
-        let Some(layout) = self
-            .editor_active_layout
-            .as_ref()
-            .and_then(|id| project.layout_by_id(id))
-        else {
-            return "[]".to_string();
-        };
-        let points = crate::track_editor::layout_centerline(project, layout).unwrap_or_default();
-        serde_json::to_string(&points).unwrap_or_else(|_| "[]".to_string())
-    }
-
-    pub fn editor_kerb_spans(&self) -> String {
-        serde_json::to_string(&self.editor_kerb_spans).unwrap_or_else(|_| "[]".to_string())
-    }
-
-    pub fn editor_prop_lines(&self) -> String {
-        serde_json::to_string(&self.editor_prop_lines).unwrap_or_else(|_| "[]".to_string())
-    }
-
-    pub fn editor_guide_rails(&self) -> String {
-        serde_json::to_string(&crate::track_editor::guide_rails(&self.editor_prop_lines))
-            .unwrap_or_else(|_| "[]".to_string())
-    }
-
     pub fn set_track_blend_mode(&mut self, mode: &str) -> Result<(), JsValue> {
         self.track_blend = match mode {
-            "off" => 0.0,
+            // 0.0 is reserved for non-blend meshes, so off uses 0.5 to keep
+            // the always-hard tarmac/dirt cut while skipping the grass blend.
+            "off" => 0.5,
             "dither" => 1.0,
             "soft" => 2.0,
             "hard" => 3.0,
@@ -477,193 +337,6 @@ impl TrackViewer {
             mode if mode > 0.5 => "dither".to_string(),
             _ => "off".to_string(),
         }
-    }
-
-    pub fn editor_track_pack(&self) -> Result<Vec<u8>, JsValue> {
-        let project = self
-            .editor_project
-            .as_ref()
-            .ok_or_else(|| JsValue::from_str("editor project unavailable"))?;
-        crate::track_editor::pack_from_project_with_default(
-            project,
-            self.editor_active_layout.as_deref(),
-        )
-        .map_err(js_error)
-    }
-
-    pub async fn set_editor_project(&mut self, json: &str) -> Result<(), JsValue> {
-        let project = crate::track_editor::TrackProject::from_json(json).map_err(js_error)?;
-        let active_layout = self
-            .editor_active_layout
-            .clone()
-            .filter(|id| project.layout_index(id).is_some())
-            .or_else(|| project.layouts.first().map(|layout| layout.id.clone()));
-        self.apply_editor_project(project, active_layout).await
-    }
-
-    pub async fn set_editor_active_layout(&mut self, id: &str) -> Result<(), JsValue> {
-        let project = self
-            .editor_project
-            .clone()
-            .ok_or_else(|| JsValue::from_str("editor project unavailable"))?;
-        if project.layout_index(id).is_none() {
-            return Err(JsValue::from_str(&format!("unknown layout id '{id}'")));
-        }
-        self.apply_editor_project(project, Some(id.to_string()))
-            .await
-    }
-
-    pub async fn insert_editor_point(
-        &mut self,
-        section_id: &str,
-        after_index: u32,
-        x: f32,
-        z: f32,
-    ) -> Result<String, JsValue> {
-        let mut project = self
-            .editor_project
-            .clone()
-            .ok_or_else(|| JsValue::from_str("editor project unavailable"))?;
-        let point_id = project
-            .insert_point(section_id, after_index as usize, x, z)
-            .map_err(js_error)?;
-        self.apply_editor_project(project, self.editor_active_layout.clone())
-            .await?;
-        Ok(point_id)
-    }
-
-    pub async fn move_editor_point(
-        &mut self,
-        point_id: &str,
-        x: f32,
-        z: f32,
-    ) -> Result<(), JsValue> {
-        let mut project = self
-            .editor_project
-            .clone()
-            .ok_or_else(|| JsValue::from_str("editor project unavailable"))?;
-        project.move_point(point_id, x, z).map_err(js_error)?;
-        self.apply_editor_project(project, self.editor_active_layout.clone())
-            .await
-    }
-
-    pub async fn delete_editor_point(&mut self, point_id: &str) -> Result<(), JsValue> {
-        let mut project = self
-            .editor_project
-            .clone()
-            .ok_or_else(|| JsValue::from_str("editor project unavailable"))?;
-        project.delete_point(point_id).map_err(js_error)?;
-        self.apply_editor_project(project, self.editor_active_layout.clone())
-            .await
-    }
-
-    pub async fn set_editor_start_finish(&mut self, point_id: &str) -> Result<(), JsValue> {
-        let mut project = self
-            .editor_project
-            .clone()
-            .ok_or_else(|| JsValue::from_str("editor project unavailable"))?;
-        let layout_id = self
-            .editor_active_layout
-            .clone()
-            .ok_or_else(|| JsValue::from_str("editor active layout unavailable"))?;
-        project
-            .set_start_finish(&layout_id, point_id)
-            .map_err(js_error)?;
-        self.apply_editor_project(project, self.editor_active_layout.clone())
-            .await
-    }
-
-    pub async fn make_editor_junction(&mut self, point_id: &str) -> Result<String, JsValue> {
-        let mut project = self
-            .editor_project
-            .clone()
-            .ok_or_else(|| JsValue::from_str("editor project unavailable"))?;
-        let branch_id = project.make_junction(point_id).map_err(js_error)?;
-        self.apply_editor_project(project, self.editor_active_layout.clone())
-            .await?;
-        Ok(branch_id)
-    }
-
-    async fn apply_editor_project(
-        &mut self,
-        project: crate::track_editor::TrackProject,
-        active_layout: Option<String>,
-    ) -> Result<(), JsValue> {
-        let project = project.normalize().map_err(js_error)?;
-        let active_layout = active_layout
-            .filter(|id| project.layout_index(id).is_some())
-            .or_else(|| project.layouts.first().map(|layout| layout.id.clone()));
-        let track = crate::track_editor::track_from_project_with_default(
-            &project,
-            active_layout.as_deref(),
-        )
-        .map_err(js_error)?;
-        let scene = Scene::build(
-            &track.visual,
-            &track.metadata,
-            &track.collision,
-            &track.manifest,
-        )
-        .map_err(|error| JsValue::from_str(&error))?;
-        let debug_info = scene.debug_info.clone();
-        let (tree_high_meshes, tree_low_meshes, tree_card_meshes) = tree_mesh_indices(&scene);
-        let racing_line_mesh = mesh_index_by_name(&scene, "racing_line");
-        let camera = self.camera;
-        let (collision_center, region_half) = track_region(&track.collision, &track.metadata);
-        let region_center = track
-            .metadata
-            .spawns
-            .first()
-            .map(|spawn| spawn.position)
-            .unwrap_or(collision_center);
-        let collider = TrackCollider::from_collision(&track.collision, &track.metadata);
-        let ground_y = collider
-            .raycast(
-                Vec3::new(region_center[0], region_center[1] + 100.0, region_center[2]),
-                Vec3::NEG_Y,
-                300.0,
-            )
-            .map(|hit| hit.point.y)
-            .unwrap_or(region_center[1]);
-        let width = self.canvas.width().max(1);
-        let height = self.canvas.height().max(1);
-        let mut renderer = renderer::Renderer::new(
-            self.canvas.clone(),
-            width,
-            height,
-            scene,
-            &GpuTuning::default(),
-        )
-        .await?;
-        renderer.set_lines_visible(false);
-        renderer.set_baked_region(collision_center, region_half, ground_y);
-        renderer.set_shadow_focus(camera.target, TRACK_SHADOW_EXTENT);
-        renderer.set_grass_center_xz(camera.eye[0], camera.eye[2]);
-        renderer.set_track_blend_mode(self.track_blend);
-        renderer.set_camera(camera);
-        set_tree_visibility(
-            &mut renderer,
-            &tree_high_meshes,
-            &tree_low_meshes,
-            &tree_card_meshes,
-            self.tree_detail,
-        );
-        if !self.racing_line_visible {
-            if let Some(index) = racing_line_mesh {
-                renderer.set_mesh_visible(index, false);
-            }
-        }
-        self.renderer = renderer;
-        self.debug_info = debug_info;
-        self.racing_line_mesh = racing_line_mesh;
-        self.editor_project = Some(project);
-        self.editor_active_layout = active_layout;
-        self.editor_kerb_spans = track.kerb_spans;
-        self.editor_prop_lines = track.prop_lines;
-        self.tree_high_meshes = tree_high_meshes;
-        self.tree_low_meshes = tree_low_meshes;
-        self.tree_card_meshes = tree_card_meshes;
-        Ok(())
     }
 
     pub fn tree_detail(&self) -> String {
@@ -1905,23 +1578,6 @@ fn auto_gear(speed_mps: f32) -> i32 {
         5
     } else {
         6
-    }
-}
-
-fn junction_kind_name(kind: track_editor::JunctionKind) -> &'static str {
-    match kind {
-        track_editor::JunctionKind::Normal => "normal",
-        track_editor::JunctionKind::Fork => "fork",
-        track_editor::JunctionKind::PitEntry => "pit_entry",
-        track_editor::JunctionKind::PitExit => "pit_exit",
-    }
-}
-
-fn point_end_name(end: track_editor::PointEnd) -> &'static str {
-    match end {
-        track_editor::PointEnd::Cap => "cap",
-        track_editor::PointEnd::Open => "open",
-        track_editor::PointEnd::Barrier => "barrier",
     }
 }
 

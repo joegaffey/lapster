@@ -1,6 +1,6 @@
 # 0010. Migrate legacy projects with a one-release read-only window
 
-- Status: accepted
+- Status: superseded by ADR-0025
 - Date: 2026-11-20
 - Deciders: architect, @joegaffey (product owner)
 - Related: ADR-0007, `docs/features/editor-consolidation-plan.md`,

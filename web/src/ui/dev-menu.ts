@@ -60,13 +60,6 @@ interface DevMenuOptions {
   applyAudio?(tuning: any): void;
 }
 
-export interface TrackDevMenuViewer {
-  track_blend_mode(): string;
-  set_track_blend_mode(mode: string): void;
-  racing_line_visible?(): boolean;
-  set_racing_line_visible?(visible: boolean): void;
-}
-
 export interface DevMenu {
   open(): void;
   close(): void;
@@ -1161,69 +1154,6 @@ export function setupDevMenu(viewer: DevMenuViewer, options: DevMenuOptions): De
   footer.append(restartActions, actions, status);
   drawer.append(footer);
 
-  return shell;
-}
-
-export function setupTrackDevMenu(viewer: TrackDevMenuViewer): DevMenu {
-  const shell = createDevMenuShell("Track rendering", () => {
-    refreshBlend();
-    refreshRacingLine();
-    shell.status.className = "dev-status";
-    shell.status.textContent = "Changes apply live";
-  });
-  const { drawer, content, status } = shell;
-
-  const refreshBlend = () => {
-    blend.value = viewer.track_blend_mode();
-  };
-
-  const racingLine = document.createElement("input");
-  racingLine.id = "dev-racing-line";
-  racingLine.type = "checkbox";
-  racingLine.addEventListener("change", () => {
-    viewer.set_racing_line_visible?.(racingLine.checked);
-    status.className = "dev-status";
-    status.textContent = racingLine.checked ? "Racing line shown" : "Racing line hidden";
-  });
-
-  const refreshRacingLine = () => {
-    racingLine.checked = viewer.racing_line_visible?.() ?? true;
-  };
-
-  const blend = document.createElement("select");
-  blend.id = "dev-track-blend";
-  for (const [value, label] of [
-    ["dither", "Dither"],
-    ["soft", "Soft"],
-    ["hard", "Hard cut"],
-  ]) {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = label;
-    blend.append(option);
-  }
-  blend.addEventListener("change", () => {
-    viewer.set_track_blend_mode(blend.value);
-    status.className = "dev-status";
-    status.textContent = "Edge blend updated";
-  });
-
-  const visuals = addSection(content, "Track rendering").querySelector(".dev-grid")!;
-  visuals.append(fieldRow("Edge blend", blend));
-  visuals.append(toggleRow("Racing line", racingLine));
-  const note = document.createElement("p");
-  note.className = "dev-note";
-  note.textContent =
-    "Hard cut is the default accepted look. Dither and Soft remain dev options.";
-  visuals.append(note);
-
-  const footer = document.createElement("div");
-  footer.className = "dev-footer";
-  footer.append(status);
-  drawer.append(footer);
-
-  refreshBlend();
-  refreshRacingLine();
   return shell;
 }
 

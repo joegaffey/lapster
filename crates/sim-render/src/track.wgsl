@@ -42,7 +42,7 @@ struct Model {
 @group(1) @binding(0) var<uniform> model: Model;
 const GRASS_TEXTURE_GAIN: f32 = 0.75;
 const GRASS_TEXTURE_LIFT: f32 = 1.0;
-// Keep in sync with TARMAC_GAIN and TARMAC_UV_ACROSS in track_editor.rs.
+// Tarmac sampling gain and across-road UV repeat.
 const TARMAC_GAIN: f32 = 2.2;
 const TARMAC_UV_ACROSS: f32 = 4.0;
 @group(2) @binding(0) var base_texture: texture_2d<f32>;
@@ -205,6 +205,8 @@ fn toon_ramp(ndl: f32) -> f32 {
     return 0.40;
 }
 
+// Blend a band between two colours. Used only for the dirt/shoulder-to-grass
+// boundary; the tarmac-to-dirt cut is always hard (see fs_mesh).
 fn track_band_color(
     edge: f32,
     inner: vec3<f32>,
@@ -364,33 +366,31 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
         return vec4<f32>(linear_to_srgb(base), 1.0);
     }
     let blend_mode = model.alpha.w;
-    if blend_mode > 0.5 {
+    // 0.0 marks a non-blend mesh; every blend mode (including off at 0.5)
+    // enters here so the tarmac/dirt cut is applied in all of them.
+    if blend_mode > 0.0 {
         let asphalt = vec3<f32>(0.045, 0.045, 0.05) * (TARMAC_GAIN * texel.rgb);
         let shoulder = input.color * (0.75 + 0.25 * texel.rgb);
         let grass = vec3<f32>(0.048, 0.111, 0.006);
         let edge = abs((input.uv.y / TARMAC_UV_ACROSS) * 2.0 - 1.0);
         let pixel = input.clip_position.xy;
-        let soft = blend_mode > 1.5;
-        let asphalt_half_width = select(0.02, 0.06, soft);
-        let grass_half_width = select(0.025, 0.07, soft);
-        base = track_band_color(
-            edge,
-            asphalt,
-            shoulder,
-            0.5,
-            asphalt_half_width,
-            blend_mode,
-            pixel,
-        );
-        base = track_band_color(
-            edge,
-            base,
-            grass,
-            0.93,
-            grass_half_width,
-            blend_mode,
-            pixel,
-        );
+        // Tarmac-to-dirt/shoulder is a hard cut for every blend mode; never
+        // smooth or dither it. edge 0.5 is the asphalt half-width.
+        base = select(asphalt, shoulder, edge > 0.5);
+        // Dirt/shoulder-to-grass is the only blended boundary. Off leaves the
+        // shoulder unblended; soft/dither/hard use the existing bands.
+        if blend_mode > 0.5 {
+            let grass_half_width = select(0.025, 0.07, blend_mode > 1.5);
+            base = track_band_color(
+                edge,
+                base,
+                grass,
+                0.93,
+                grass_half_width,
+                blend_mode,
+                pixel,
+            );
+        }
     }
     if model.alpha.y > 0.5 {
         base = texel.rgb * GRASS_TEXTURE_GAIN;
