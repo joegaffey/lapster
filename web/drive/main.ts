@@ -100,23 +100,13 @@ interface DialTexture {
   rgba: Uint8Array;
 }
 
-interface CockpitOffset {
-  x: number;
-  y: number;
-}
-
-// T3d: VR-only default cockpit nudges for cars whose flat shot sits too high
-// or too far right once the headset drives the eye pose. Values are metres and
-// only apply when the car has no stored calibration.
-const VR_COCKPIT_DEFAULT_OFFSETS: Record<string, CockpitOffset> = {
-  "mazda-rx7": { x: -0.2, y: -0.15 },
-};
-
 interface DriveCockpitApi {
   beginCockpitCalibration: () => string;
   endCockpitCalibration: () => string;
   cockpitCamera: () => string;
   setCockpitCamera: (shot: unknown) => string;
+  dialOffsets: () => string;
+  setDialOffset: (source: string, x: number, y: number, z: number) => string;
   recenter: () => string;
 }
 
@@ -727,21 +717,6 @@ function applyCockpitShot(target: DriveViewer, shot: CockpitShot): boolean {
     console.warn("cockpit camera update failed", error);
     return false;
   }
-}
-
-function offsetCockpitShot(
-  shot: CockpitShot,
-  offset: CockpitOffset,
-): CockpitShot {
-  return {
-    eye: [shot.eye[0] + offset.x, shot.eye[1] + offset.y, shot.eye[2]],
-    target: [
-      shot.target[0] + offset.x,
-      shot.target[1] + offset.y,
-      shot.target[2],
-    ],
-    fovY: shot.fovY,
-  };
 }
 
 // Build a SAB-style snapshot from the flat viewer so the external/XR viewer can
@@ -2278,7 +2253,6 @@ async function boot() {
   let xrFrameCount = 0;
   let xrRecenterPending = false;
   let xrOffsetUnsupported = false;
-  let xrDefaultCockpitShot: CockpitShot | null = null;
   let xrGrassTexture = true;
   let xrGrassShader = false;
   const dialTextures: {
@@ -2312,6 +2286,19 @@ async function boot() {
         dialTextures.gear.height,
         dialTextures.gear.rgba,
       );
+    }
+  }
+
+  function copyDialOffsets(from: DriveViewer, to: DriveViewer): void {
+    const offsets = JSON.parse(from.cockpit_dial_offsets()) as Record<
+      string,
+      [number, number, number]
+    >;
+    for (const source of ["speed", "rpm", "gear"]) {
+      const value = offsets[source];
+      if (Array.isArray(value)) {
+        to.set_cockpit_dial_offset(source, value[0], value[1], value[2]);
+      }
     }
   }
 
@@ -2476,9 +2463,6 @@ async function boot() {
         driveCreateArgs.slotPaintable,
       );
       external.set_camera_mode("cockpit");
-      xrDefaultCockpitShot = parseCockpitShot(
-        JSON.parse(external.cockpit_camera()),
-      );
       xrCanvas = canvas;
       xrGl = gl;
       xrViewer = external;
@@ -2491,15 +2475,8 @@ async function boot() {
     const stored = loadCockpitShot(cockpitCarId);
     if (stored) {
       applyCockpitShot(external, stored);
-    } else {
-      const offset = VR_COCKPIT_DEFAULT_OFFSETS[cockpitCarId];
-      if (offset && xrDefaultCockpitShot) {
-        applyCockpitShot(
-          external,
-          offsetCockpitShot(xrDefaultCockpitShot, offset),
-        );
-      }
     }
+    copyDialOffsets(viewer, external);
     if (physicsWorker) {
       const latest = playerState?.latest();
       if (latest) {
@@ -2722,6 +2699,18 @@ async function boot() {
         const line = JSON.stringify(parsed);
         console.log(`[cockpit] ${cockpitCarId} ${line}`);
         return line;
+      },
+      dialOffsets() {
+        return viewer.cockpit_dial_offsets();
+      },
+      setDialOffset(source: string, x: number, y: number, z: number) {
+        viewer.set_cockpit_dial_offset(source, x, y, z);
+        if (xrViewer) {
+          xrViewer.set_cockpit_dial_offset(source, x, y, z);
+        }
+        const offsets = viewer.cockpit_dial_offsets();
+        console.log(`[cockpit] dial ${source} ${x} ${y} ${z} ${offsets}`);
+        return offsets;
       },
       recenter() {
         if (!requestXrRecenter()) {
