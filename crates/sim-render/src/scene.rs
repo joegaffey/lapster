@@ -793,10 +793,9 @@ pub(crate) fn build_outline(buffers: &MeshBuffers) -> Option<OutlineMesh> {
 }
 
 const IMPORTED_EDGE_LINE_LIFT: f32 = 0.025;
-const IMPORTED_EDGE_LINE_INSET: f32 = 0.20;
-const IMPORTED_EDGE_LINE_WHITE_WIDTH: f32 = 0.20;
-const IMPORTED_EDGE_LINE_YELLOW_WIDTH: f32 = 0.14;
-const IMPORTED_EDGE_LINE_GAP: f32 = 0.10;
+// Same tight inset/width as the procedural track-editor lines.
+const IMPORTED_EDGE_LINE_INSET: f32 = 0.05;
+const IMPORTED_EDGE_LINE_WIDTH: f32 = 0.14;
 const IMPORTED_EDGE_LINE_WHITE_COLOR: [f32; 3] = [0.92, 0.92, 0.92];
 const IMPORTED_EDGE_LINE_YELLOW_COLOR: [f32; 3] = [0.95, 0.78, 0.12];
 
@@ -808,11 +807,19 @@ struct EdgeLineMesh {
 
 #[derive(Debug, Clone, Copy)]
 struct AsphaltEdge {
-    a: Vec3,
-    b: Vec3,
     centroid: Vec3,
     normal: Vec3,
     count: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BoundaryEdge {
+    a_index: u32,
+    b_index: u32,
+    a: Vec3,
+    b: Vec3,
+    inward: Vec3,
+    normal: Vec3,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -840,9 +847,18 @@ fn welded_position_key(position: [f32; 3]) -> [i64; 3] {
     ]
 }
 
-/// Build thin white/yellow ribbons along the outer edge of the imported
-/// asphalt surface. Boundary edges are welded across every asphalt mesh so
+/// Build one thin line per imported asphalt boundary side: white on the left,
+/// yellow on the right. Boundary edges are welded across every asphalt mesh so
 /// seams between adjacent asphalt meshes do not produce interior lines.
+///
+/// Boundary edges are traced into loops. Each loop is oriented so the asphalt
+/// lies to the left of travel; its signed area in XZ then distinguishes the
+/// two sides. The convention is negative (clockwise, outer/left boundary) ->
+/// white, positive (counter-clockwise, inner/right boundary) -> yellow, which
+/// yields white-left/yellow-right for a standard counter-clockwise circuit.
+/// Open loops use the same signed-area fallback with an implicit closing edge,
+/// so every boundary edge still yields exactly one colour instead of a
+/// white+yellow pair.
 #[allow(clippy::chunks_exact_to_as_chunks)]
 fn imported_asphalt_edge_meshes(visual: &TrackVisual) -> Option<(MeshData, MeshData)> {
     let mut welded: Vec<Vec3> = Vec::new();
@@ -888,8 +904,6 @@ fn imported_asphalt_edge_meshes(visual: &TrackVisual) -> Option<(MeshData, MeshD
                     .entry(key)
                     .and_modify(|edge| edge.count += 1)
                     .or_insert(AsphaltEdge {
-                        a: welded[from as usize],
-                        b: welded[to as usize],
                         centroid,
                         normal,
                         count: 1,
@@ -898,25 +912,28 @@ fn imported_asphalt_edge_meshes(visual: &TrackVisual) -> Option<(MeshData, MeshD
         }
     }
 
-    let mut white = EdgeLineMesh {
-        name: "edge_line_white",
-        vertices: Vec::new(),
-        indices: Vec::new(),
-    };
-    let mut yellow = EdgeLineMesh {
-        name: "edge_line_yellow",
-        vertices: Vec::new(),
-        indices: Vec::new(),
-    };
-    let mut boundaries = 0usize;
-    for edge in edges.values().filter(|edge| edge.count == 1) {
-        let along = edge.b - edge.a;
+    // Deterministic boundary ordering: HashMap iteration order must not leak
+    // into loop tracing or open-loop fallback decisions.
+    let mut boundary_keys: Vec<(u32, u32)> = edges
+        .iter()
+        .filter(|(_, edge)| edge.count == 1)
+        .map(|(key, _)| *key)
+        .collect();
+    boundary_keys.sort_unstable();
+
+    let mut boundary: Vec<BoundaryEdge> = Vec::new();
+    let mut adjacency: HashMap<u32, Vec<usize>> = HashMap::new();
+    for key in boundary_keys {
+        let edge = &edges[&key];
+        let a = welded[key.0 as usize];
+        let b = welded[key.1 as usize];
+        let along = b - a;
         let length = along.length();
         if length < 1e-4 {
             continue;
         }
         let along = along / length;
-        let midpoint = (edge.a + edge.b) * 0.5;
+        let midpoint = (a + b) * 0.5;
         let toward_center = edge.centroid - midpoint;
         let inward = toward_center - along * toward_center.dot(along);
         if inward.length_squared() < 1e-8 {
@@ -929,38 +946,121 @@ fn imported_asphalt_edge_meshes(visual: &TrackVisual) -> Option<(MeshData, MeshD
         } else {
             edge.normal
         };
-        let yellow_outer =
-            IMPORTED_EDGE_LINE_INSET + IMPORTED_EDGE_LINE_WHITE_WIDTH + IMPORTED_EDGE_LINE_GAP;
-        boundaries += 1;
-        append_edge_band(
-            &mut white,
-            edge.a,
-            edge.b,
+        let id = boundary.len();
+        boundary.push(BoundaryEdge {
+            a_index: key.0,
+            b_index: key.1,
+            a,
+            b,
             inward,
             normal,
-            EdgeBand {
-                inner: IMPORTED_EDGE_LINE_INSET,
-                outer: IMPORTED_EDGE_LINE_INSET + IMPORTED_EDGE_LINE_WHITE_WIDTH,
-                color: IMPORTED_EDGE_LINE_WHITE_COLOR,
-            },
-        );
-        append_edge_band(
-            &mut yellow,
-            edge.a,
-            edge.b,
-            inward,
-            normal,
-            EdgeBand {
-                inner: yellow_outer,
-                outer: yellow_outer + IMPORTED_EDGE_LINE_YELLOW_WIDTH,
-                color: IMPORTED_EDGE_LINE_YELLOW_COLOR,
-            },
-        );
+        });
+        adjacency.entry(key.0).or_default().push(id);
+        adjacency.entry(key.1).or_default().push(id);
     }
 
-    if boundaries == 0 {
+    if boundary.is_empty() {
         return None;
     }
+
+    let mut white = EdgeLineMesh {
+        name: "edge_line_white",
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    let mut yellow = EdgeLineMesh {
+        name: "edge_line_yellow",
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+
+    let mut visited = vec![false; boundary.len()];
+    for start in 0..boundary.len() {
+        if visited[start] {
+            continue;
+        }
+
+        let mut loop_edges: Vec<(usize, Vec3, Vec3)> = Vec::new();
+        let mut current_edge = start;
+        let mut current_vertex = boundary[start].a_index;
+        let start_vertex = current_vertex;
+        let mut closed = false;
+        loop {
+            if visited[current_edge] || loop_edges.len() > boundary.len() {
+                break;
+            }
+            visited[current_edge] = true;
+            let edge = &boundary[current_edge];
+            let (to, from_pos, to_pos) = if edge.a_index == current_vertex {
+                (edge.b_index, edge.a, edge.b)
+            } else {
+                (edge.a_index, edge.b, edge.a)
+            };
+            loop_edges.push((current_edge, from_pos, to_pos));
+            if to == start_vertex {
+                closed = true;
+                break;
+            }
+            let next = adjacency
+                .get(&to)
+                .and_then(|incident| incident.iter().copied().filter(|id| !visited[*id]).min());
+            let Some(next) = next else {
+                break;
+            };
+            current_edge = next;
+            current_vertex = to;
+        }
+
+        // Orient the loop so the asphalt is on the left of travel. This makes
+        // the signed area independent of the arbitrary trace start/direction.
+        let mut score = 0.0;
+        for (id, from, to) in &loop_edges {
+            let direction = (*to - *from).normalize_or_zero();
+            let left = Vec3::new(direction.z, 0.0, -direction.x);
+            score += boundary[*id].inward.dot(left);
+        }
+        if score < 0.0 {
+            loop_edges.reverse();
+            for edge in &mut loop_edges {
+                std::mem::swap(&mut edge.1, &mut edge.2);
+            }
+        }
+
+        let mut points: Vec<Vec3> = loop_edges.iter().map(|(_, from, _)| *from).collect();
+        if !closed {
+            if let Some((_, _, last)) = loop_edges.last() {
+                points.push(*last);
+            }
+        }
+        let mut area = 0.0;
+        for index in 0..points.len() {
+            let a = points[index];
+            let b = points[(index + 1) % points.len()];
+            area += a.x * b.z - b.x * a.z;
+        }
+
+        let (target, color) = if area >= 0.0 {
+            (&mut yellow, IMPORTED_EDGE_LINE_YELLOW_COLOR)
+        } else {
+            (&mut white, IMPORTED_EDGE_LINE_WHITE_COLOR)
+        };
+        for (id, _, _) in &loop_edges {
+            let edge = &boundary[*id];
+            append_edge_band(
+                target,
+                edge.a,
+                edge.b,
+                edge.inward,
+                edge.normal,
+                EdgeBand {
+                    inner: IMPORTED_EDGE_LINE_INSET,
+                    outer: IMPORTED_EDGE_LINE_INSET + IMPORTED_EDGE_LINE_WIDTH,
+                    color,
+                },
+            );
+        }
+    }
+
     Some((into_edge_mesh_data(white), into_edge_mesh_data(yellow)))
 }
 
@@ -1249,13 +1349,15 @@ mod tests {
     fn imported_asphalt_boundary_builds_edge_lines() {
         use sim_types::{Aabb, MaterialRef};
 
+        // Square ring: a 10x10 asphalt slab with a 4x4 hole. The ring has two
+        // boundary loops (outer + inner), so it exercises both line colours.
         let visual = TrackVisual {
             meshes: vec![MeshRef {
                 name: String::from("surface_asphalt"),
                 vertex_offset: 0,
-                vertex_count: 4,
+                vertex_count: 8,
                 index_offset: 0,
-                index_count: 6,
+                index_count: 24,
                 material: 0,
                 bounds: Aabb {
                     min: [0.0, 0.0, 0.0],
@@ -1278,11 +1380,20 @@ mod tests {
                     [10.0, 0.0, 0.0],
                     [10.0, 0.0, 10.0],
                     [0.0, 0.0, 10.0],
+                    [3.0, 0.0, 3.0],
+                    [7.0, 0.0, 3.0],
+                    [7.0, 0.0, 7.0],
+                    [3.0, 0.0, 7.0],
                 ],
-                normals: vec![[0.0, 1.0, 0.0]; 4],
-                uvs: vec![[0.0, 0.0]; 4],
+                normals: vec![[0.0, 1.0, 0.0]; 8],
+                uvs: vec![[0.0, 0.0]; 8],
                 colors: Vec::new(),
-                indices: vec![0, 1, 2, 0, 2, 3],
+                indices: vec![
+                    0, 1, 5, 0, 5, 4, // bottom ring band
+                    1, 2, 6, 1, 6, 5, // right ring band
+                    2, 3, 7, 2, 7, 6, // top ring band
+                    3, 0, 4, 3, 4, 7, // left ring band
+                ],
             }],
             instances: Vec::new(),
         };
@@ -1296,7 +1407,12 @@ mod tests {
         assert!(white.outline.is_none());
         assert!(!white.casts_static_shadow);
         assert!(!white.casts_dynamic_shadow);
+        assert!(white.texture.is_none());
         assert!(white.vertices.iter().all(|vertex| vertex.position[1] > 0.0));
+        assert!(yellow
+            .vertices
+            .iter()
+            .all(|vertex| vertex.position[1] > 0.0));
         assert!(white
             .vertices
             .iter()
@@ -1305,5 +1421,102 @@ mod tests {
             .vertices
             .iter()
             .all(|vertex| vertex.color == IMPORTED_EDGE_LINE_YELLOW_COLOR));
+
+        let outer_distance = |position: [f32; 3]| {
+            position[0]
+                .min(10.0 - position[0])
+                .min(position[2])
+                .min(10.0 - position[2])
+        };
+        let inner_distance = |position: [f32; 3]| {
+            (position[0] - 3.0)
+                .abs()
+                .min((position[0] - 7.0).abs())
+                .min((position[2] - 3.0).abs())
+                .min((position[2] - 7.0).abs())
+        };
+
+        // Bands are rectangles per edge, so a corner vertex also touches the
+        // adjacent boundary line. Pick the largest near-boundary line distance
+        // per vertex to recover the perpendicular inset of its own band.
+        let band_distance = |lines: [f32; 4]| {
+            lines
+                .into_iter()
+                .filter(|distance| (0.0..=0.25).contains(distance))
+                .fold(0.0_f32, f32::max)
+        };
+        let outer_band = |position: [f32; 3]| {
+            band_distance([
+                position[0],
+                10.0 - position[0],
+                position[2],
+                10.0 - position[2],
+            ])
+        };
+        let inner_band = |position: [f32; 3]| {
+            band_distance([
+                (position[0] - 3.0).abs(),
+                (position[0] - 7.0).abs(),
+                (position[2] - 3.0).abs(),
+                (position[2] - 7.0).abs(),
+            ])
+        };
+
+        // White is only on the outer loop, yellow only on the inner loop.
+        let white_distances: Vec<f32> = white
+            .vertices
+            .iter()
+            .map(|vertex| outer_band(vertex.position))
+            .collect();
+        assert!(
+            white_distances.iter().all(|distance| *distance <= 0.21),
+            "white line is too far from the outer edge: {white_distances:?}"
+        );
+        assert!(
+            white_distances
+                .iter()
+                .any(|distance| (0.04..=0.06).contains(distance)),
+            "white line has no inset edge: {white_distances:?}"
+        );
+        assert!(
+            white_distances
+                .iter()
+                .any(|distance| (0.18..=0.20).contains(distance)),
+            "white line has no outer edge: {white_distances:?}"
+        );
+        for position in white.vertices.iter().map(|vertex| vertex.position) {
+            assert!(
+                inner_distance(position) > 0.5,
+                "white vertex leaked onto the inner edge: {position:?}"
+            );
+        }
+
+        let yellow_distances: Vec<f32> = yellow
+            .vertices
+            .iter()
+            .map(|vertex| inner_band(vertex.position))
+            .collect();
+        assert!(
+            yellow_distances.iter().all(|distance| *distance <= 0.21),
+            "yellow line is too far from the inner edge: {yellow_distances:?}"
+        );
+        assert!(
+            yellow_distances
+                .iter()
+                .any(|distance| (0.04..=0.06).contains(distance)),
+            "yellow line has no inset edge: {yellow_distances:?}"
+        );
+        assert!(
+            yellow_distances
+                .iter()
+                .any(|distance| (0.18..=0.20).contains(distance)),
+            "yellow line has no outer edge: {yellow_distances:?}"
+        );
+        for position in yellow.vertices.iter().map(|vertex| vertex.position) {
+            assert!(
+                outer_distance(position) > 0.5,
+                "yellow vertex leaked onto the outer edge: {position:?}"
+            );
+        }
     }
 }
