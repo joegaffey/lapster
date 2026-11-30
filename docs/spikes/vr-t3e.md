@@ -210,9 +210,15 @@ Spike sign-off
   `DriveViewer::create_dual`, `set_presentation`, `presentation`,
   `has_external_renderer`, `render_xr`; `web/drive/main.ts` dual-viewer XR
   lifecycle.
-- Decision: _(architect)_
-- Verification: _(architect re-run)_
-- Architect: _(pending)_
+- Decision: **test** on the dev preview. T3d is hardware-verified; T3e is
+  headlessly verified only and must not be promoted directly.
+- Verification: architect re-ran `cargo fmt --check`,
+  `cargo test -p sim-render` (137 passed),
+  `cargo clippy -p sim-render --all-targets -- -D warnings`, the wasm
+  `xr-external` check, `npm --prefix web test` (136 passed), the viewer build,
+  and the local fake-XR browser test (dual viewer, external presentation,
+  cockpit/racing restore, 4208×1600 layer, console dial offset).
+- Architect: architect (approved for test-share)
 
 ## Spike manifest
 
