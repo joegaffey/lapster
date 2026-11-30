@@ -7,6 +7,7 @@ mod external;
 mod garage;
 mod grass;
 mod particles;
+mod presentation;
 mod renderer;
 mod scene;
 mod track_editor;
@@ -18,6 +19,7 @@ use wasm_bindgen::prelude::*;
 use crate::camera::Camera;
 use crate::chase::ChaseAnimation;
 use crate::particles::{ParticleInstance, ParticleSystem};
+use crate::presentation::{MeshSink, PresentationTarget, RendererSet};
 use crate::renderer::{CarShadowMode, EnvironmentShadowMode};
 pub use crate::renderer::{ExternalView, PassStats};
 use crate::scene::{CarRig, CockpitNeedleSource, GarageBay, LineVertex, Scene, SceneTexture};
@@ -99,7 +101,7 @@ fn tree_mesh_indices(scene: &Scene) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
 }
 
 fn set_tree_visibility(
-    renderer: &mut renderer::Renderer,
+    renderer: &mut impl MeshSink,
     high: &[usize],
     low: &[usize],
     cards: &[usize],
@@ -1639,7 +1641,7 @@ fn contact_effect_sample(
     Some((point, budget))
 }
 
-fn set_rig_cockpit_visible(renderer: &mut renderer::Renderer, rig: &CarRig, visible: bool) {
+fn set_rig_cockpit_visible(renderer: &mut impl MeshSink, rig: &CarRig, visible: bool) {
     if let Some(index) = rig.dashboard_mesh_index {
         renderer.set_mesh_visible(index, visible);
     }
@@ -1663,7 +1665,7 @@ fn set_rig_cockpit_visible(renderer: &mut renderer::Renderer, rig: &CarRig, visi
     }
 }
 
-fn set_rig_exterior_visible(renderer: &mut renderer::Renderer, rig: &CarRig, visible: bool) {
+fn set_rig_exterior_visible(renderer: &mut impl MeshSink, rig: &CarRig, visible: bool) {
     renderer.set_mesh_visible(rig.body_mesh_index, visible);
     for index in &rig.extra_body_meshes {
         renderer.set_mesh_visible(*index, visible);
@@ -1709,7 +1711,7 @@ fn set_rig_exterior_visible(renderer: &mut renderer::Renderer, rig: &CarRig, vis
 }
 
 fn update_remote_rig(
-    renderer: &mut renderer::Renderer,
+    renderer: &mut impl MeshSink,
     rig: &CarRig,
     state: &VehicleState,
     brake: f32,
@@ -1793,7 +1795,7 @@ fn update_remote_rig(
 
 #[allow(clippy::too_many_arguments)]
 fn update_style_car_rig(
-    renderer: &mut renderer::Renderer,
+    renderer: &mut impl MeshSink,
     rig: &CarRig,
     position: Vec3,
     rotation: Quat,
@@ -2175,7 +2177,7 @@ fn dedupe_slot_keys(keys: &[(String, [u8; 32])]) -> (Vec<usize>, Vec<usize>) {
 
 #[wasm_bindgen]
 pub struct DriveViewer {
-    renderer: renderer::Renderer,
+    renderers: RendererSet,
     vehicle: Vehicle,
     previous_state: sim_core::VehicleState,
     rigs: Vec<CarRig>,
@@ -2239,6 +2241,7 @@ impl DriveViewer {
     ) -> Result<DriveViewer, JsValue> {
         Self::create_internal(
             canvas,
+            None,
             track_pack_bytes,
             slot_car_packs,
             car_bay,
@@ -2247,17 +2250,55 @@ impl DriveViewer {
             car_paint,
             slot_paintable,
             false,
+            false,
         )
         .await
     }
 
-    /// Shared constructor for the flat surface viewer and the external/XR
-    /// viewer. `external` builds the same production scene but selects
-    /// [`renderer::Renderer::new_external`], which renders into a caller-owned
-    /// `XRWebGLLayer.framebuffer` instead of the canvas surface.
+    /// T3e spike: build one Drive viewer that owns both render backends.
+    ///
+    /// `xr_canvas` is a hidden WebGL2 canvas (created with `xrCompatible:
+    /// true`) that the external renderer uses for adapter discovery and for the
+    /// `XRWebGLLayer` framebuffer. The flat path keeps rendering to `canvas`
+    /// with WebGPU where available; the XR path is only encoded when the page
+    /// calls [`DriveViewer::render_xr`] after selecting the external
+    /// presentation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_dual(
+        canvas: web_sys::HtmlCanvasElement,
+        xr_canvas: web_sys::HtmlCanvasElement,
+        track_pack_bytes: js_sys::Uint8Array,
+        slot_car_packs: js_sys::Array,
+        car_bay: Option<usize>,
+        tuning_json: Option<String>,
+        remote_slots: Option<usize>,
+        car_paint: Option<usize>,
+        slot_paintable: js_sys::Array,
+    ) -> Result<DriveViewer, JsValue> {
+        Self::create_internal(
+            canvas,
+            Some(xr_canvas),
+            track_pack_bytes,
+            slot_car_packs,
+            car_bay,
+            tuning_json,
+            remote_slots,
+            car_paint,
+            slot_paintable,
+            false,
+            true,
+        )
+        .await
+    }
+
+    /// Shared constructor for the flat surface viewer, the external/XR viewer
+    /// and the T3e dual viewer. `external` builds only
+    /// [`renderer::Renderer::new_external`]; `dual` builds both renderers and
+    /// stores them in a [`RendererSet`].
     #[allow(clippy::too_many_arguments)]
     async fn create_internal(
         canvas: web_sys::HtmlCanvasElement,
+        xr_canvas: Option<web_sys::HtmlCanvasElement>,
         track_pack_bytes: js_sys::Uint8Array,
         slot_car_packs: js_sys::Array,
         car_bay: Option<usize>,
@@ -2266,6 +2307,7 @@ impl DriveViewer {
         car_paint: Option<usize>,
         slot_paintable: js_sys::Array,
         external: bool,
+        dual: bool,
     ) -> Result<DriveViewer, JsValue> {
         let mut tuning = tuning_json
             .and_then(|json| serde_json::from_str::<TuningConfig>(&json).ok())
@@ -2391,6 +2433,30 @@ impl DriveViewer {
             Some(&slot_car_indices),
         )
         .map_err(|error| JsValue::from_str(&error))?;
+        // T3e spike: the external backend needs its own GPU scene because
+        // `Renderer::new*` consumes `Scene`. Build a second identical scene
+        // only for the dual viewer; mesh indices match the flat scene so the
+        // shared `CarRig`s drive both backends.
+        let mut external_scene = if dual {
+            Some(
+                Scene::build_garage(
+                    &track_visual,
+                    &track_metadata,
+                    &track_collision,
+                    &track_manifest,
+                    &cars,
+                    slot_count,
+                    color_offset,
+                    false,
+                    true,
+                    &paint_hints,
+                    Some(&slot_car_indices),
+                )
+                .map_err(|error| JsValue::from_str(&error))?,
+            )
+        } else {
+            None
+        };
         let mut rigs = std::mem::take(&mut scene.car_rigs);
         if rigs.len() < slot_count {
             return Err(JsValue::from_str("scene did not build enough car rigs"));
@@ -2465,22 +2531,43 @@ impl DriveViewer {
             .first()
             .is_some_and(|bay| bay.original_body_texture.is_some());
         let racing_line_mesh = mesh_index_by_name(&scene, "racing_line");
-        let mut renderer = if external {
-            renderer::Renderer::new_external(canvas, width, height, scene, &tuning.gpu).await?
+        let mut renderers = if dual {
+            let xr_canvas =
+                xr_canvas.ok_or_else(|| JsValue::from_str("create_dual requires an XR canvas"))?;
+            let xr_width = xr_canvas.width().max(1);
+            let xr_height = xr_canvas.height().max(1);
+            let flat = renderer::Renderer::new(canvas, width, height, scene, &tuning.gpu).await?;
+            let external = renderer::Renderer::new_external(
+                xr_canvas,
+                xr_width,
+                xr_height,
+                external_scene
+                    .take()
+                    .ok_or_else(|| JsValue::from_str("dual viewer is missing its XR scene"))?,
+                &tuning.gpu,
+            )
+            .await?;
+            RendererSet::dual(flat, external)
+        } else if external {
+            RendererSet::external(
+                renderer::Renderer::new_external(canvas, width, height, scene, &tuning.gpu).await?,
+            )
         } else {
-            renderer::Renderer::new(canvas, width, height, scene, &tuning.gpu).await?
+            RendererSet::flat(
+                renderer::Renderer::new(canvas, width, height, scene, &tuning.gpu).await?,
+            )
         };
-        if external {
+        if external || dual {
             // XR presentation: the outline/toon pass and the static debug line
             // geometry are off. Grass follows the viewer's grass settings so
             // the user's choices apply in XR too. The surface path's defaults
             // are untouched.
-            renderer.set_outline_enabled(false);
-            renderer.set_lines_visible(false);
+            renderers.set_external_outline_enabled(false);
+            renderers.set_external_lines_visible(false);
         }
-        renderer.set_baked_region(track_shadow_center, baked_half_extent, ground_y);
+        renderers.set_baked_region(track_shadow_center, baked_half_extent, ground_y);
         set_tree_visibility(
-            &mut renderer,
+            &mut renderers,
             &tree_high_meshes,
             &tree_low_meshes,
             &tree_card_meshes,
@@ -2490,7 +2577,7 @@ impl DriveViewer {
         let previous_state = vehicle.state;
         let race_tracker = race.as_ref().map(RaceTracker::new);
         let mut drive = DriveViewer {
-            renderer,
+            renderers,
             vehicle,
             previous_state,
             rigs,
@@ -2538,9 +2625,9 @@ impl DriveViewer {
             #[cfg(feature = "xr-external")]
             xr_target: None,
         };
-        drive.renderer.set_shadow_tuning(&drive.tuning.shadows);
+        drive.renderers.set_shadow_tuning(&drive.tuning.shadows);
         drive
-            .renderer
+            .renderers
             .set_particle_render_tuning(&drive.tuning.particles.render);
         for slot in 1..=remote_slots {
             let _ = drive.set_remote_visible(slot, false);
@@ -2550,7 +2637,7 @@ impl DriveViewer {
     }
 
     pub fn resize(&mut self, width: f32, height: f32) {
-        self.renderer.resize(width, height);
+        self.renderers.resize(width, height);
     }
 
     pub fn tree_detail(&self) -> String {
@@ -2568,7 +2655,7 @@ impl DriveViewer {
         let tree_low_meshes = std::mem::take(&mut self.tree_low_meshes);
         let tree_card_meshes = std::mem::take(&mut self.tree_card_meshes);
         set_tree_visibility(
-            &mut self.renderer,
+            &mut self.renderers,
             &tree_high_meshes,
             &tree_low_meshes,
             &tree_card_meshes,
@@ -2587,7 +2674,7 @@ impl DriveViewer {
     pub fn set_racing_line_visible(&mut self, visible: bool) {
         self.racing_line_visible = visible;
         if let Some(index) = self.racing_line_mesh {
-            self.renderer.set_mesh_visible(index, visible);
+            self.renderers.set_mesh_visible(index, visible);
         }
     }
 
@@ -2596,11 +2683,11 @@ impl DriveViewer {
     /// meshes or normal rendering.
     pub fn set_collision_debug(&mut self, enabled: bool) {
         self.collision_debug = enabled;
-        self.renderer.set_debug_lines_visible(enabled);
+        self.renderers.set_debug_lines_visible(enabled);
         if enabled {
             self.update_collision_debug();
         } else {
-            self.renderer.set_debug_lines(&[]);
+            self.renderers.set_debug_lines(&[]);
         }
     }
 
@@ -2622,7 +2709,7 @@ impl DriveViewer {
                 append_collision_debug_box(&mut lines, &state, self.collision_box);
             }
         }
-        self.renderer.set_debug_lines(&lines);
+        self.renderers.set_debug_lines(&lines);
     }
 
     fn update_race_tracker(&mut self) {
@@ -2656,7 +2743,7 @@ impl DriveViewer {
         self.set_reverse_lights(false);
         self.update_visuals();
         self.update_camera(None);
-        let _ = self.renderer.render();
+        let _ = self.renderers.render();
     }
 
     pub fn update(
@@ -2726,7 +2813,7 @@ impl DriveViewer {
 
         self.update_visuals();
         self.update_camera(Some(dt));
-        self.renderer.render()
+        self.renderers.render()
     }
 
     pub fn simulate(
@@ -2769,7 +2856,7 @@ impl DriveViewer {
         self.previous_state = self.vehicle.state;
         self.update_visuals();
         self.update_camera(None);
-        let _ = self.renderer.render();
+        let _ = self.renderers.render();
         self.vehicle.state.tick as u32
     }
 
@@ -2804,7 +2891,7 @@ impl DriveViewer {
         } else {
             self.update_camera(None);
         }
-        self.renderer.render()
+        self.renderers.render()
     }
 
     pub fn set_remote_visible(&mut self, slot: usize, visible: bool) -> Result<(), JsValue> {
@@ -2814,7 +2901,7 @@ impl DriveViewer {
         let Some(rig) = self.rigs.get(slot) else {
             return Err(JsValue::from_str("remote slot is out of range"));
         };
-        set_rig_exterior_visible(&mut self.renderer, rig, visible);
+        set_rig_exterior_visible(&mut self.renderers, rig, visible);
         self.remote_visible[slot] = visible;
         if !visible {
             self.remote_states[slot] = None;
@@ -2836,10 +2923,10 @@ impl DriveViewer {
         self.remote_visible[slot] = true;
         self.remote_states[slot] = Some(remote);
         if was_hidden {
-            set_rig_exterior_visible(&mut self.renderer, &self.rigs[slot], true);
+            set_rig_exterior_visible(&mut self.renderers, &self.rigs[slot], true);
         }
         update_remote_rig(
-            &mut self.renderer,
+            &mut self.renderers,
             &self.rigs[slot],
             &remote,
             brake,
@@ -2884,7 +2971,7 @@ impl DriveViewer {
         self.set_reverse_lights(false);
         self.update_visuals();
         self.update_camera(None);
-        self.renderer.render()
+        self.renderers.render()
     }
 
     /// Places the local car on the race grid and arms a grid start.
@@ -2919,7 +3006,7 @@ impl DriveViewer {
         self.set_reverse_lights(false);
         self.update_visuals();
         self.update_camera(None);
-        let _ = self.renderer.render();
+        let _ = self.renderers.render();
     }
 
     pub fn set_local_slot(&mut self, slot: usize) -> Result<(), JsValue> {
@@ -2937,13 +3024,13 @@ impl DriveViewer {
         self.remote_states[slot] = None;
         self.remote_particles[old].clear();
         self.remote_particles[slot].clear();
-        set_rig_exterior_visible(&mut self.renderer, &self.rigs[old], false);
-        set_rig_exterior_visible(&mut self.renderer, &self.rigs[slot], true);
-        set_rig_cockpit_visible(&mut self.renderer, &self.rigs[slot], true);
+        set_rig_exterior_visible(&mut self.renderers, &self.rigs[old], false);
+        set_rig_exterior_visible(&mut self.renderers, &self.rigs[slot], true);
+        set_rig_cockpit_visible(&mut self.renderers, &self.rigs[slot], true);
         self.previous_state = self.vehicle.state;
         self.update_visuals();
         self.update_camera(None);
-        self.renderer.render()
+        self.renderers.render()
     }
 
     pub fn debug_info(&self) -> String {
@@ -3012,19 +3099,19 @@ impl DriveViewer {
             "carColor": garage::BAY_COLOR_NAMES
                 [(self.color_offset + self.local_slot) % garage::BAY_COLOR_NAMES.len()],
             "texturePaint": self.texture_paint,
-            "shadowMapSize": self.renderer.shadow_map_size(),
-            "carShadowMapSize": self.renderer.car_shadow_map_size(),
-            "shadowFocus": self.renderer.shadow_focus(),
-            "shadowsEnabled": self.renderer.shadows_enabled(),
-            "environmentShadowMode": environment_shadow_mode_name(self.renderer.environment_shadow_mode()),
-            "carShadowMode": car_shadow_mode_name(self.renderer.effective_car_shadow_mode()),
+            "shadowMapSize": self.renderers.shadow_map_size(),
+            "carShadowMapSize": self.renderers.car_shadow_map_size(),
+            "shadowFocus": self.renderers.shadow_focus(),
+            "shadowsEnabled": self.renderers.shadows_enabled(),
+            "environmentShadowMode": environment_shadow_mode_name(self.renderers.environment_shadow_mode()),
+            "carShadowMode": car_shadow_mode_name(self.renderers.effective_car_shadow_mode()),
             "brakeLightsOn": self.brake_lights_on,
             "reverseLightsOn": self.reverse_lights_on,
-            "timeOfDay": self.renderer.time_of_day(),
-            "sunElevation": self.renderer.sun_elevation(),
-            "bakedShadowResolution": self.renderer.baked_resolution(),
-            "bakedRegionHalfExtent": self.renderer.baked_region_half_extent(),
-            "shadowBakeMs": self.renderer.last_bake_ms(),
+            "timeOfDay": self.renderers.time_of_day(),
+            "sunElevation": self.renderers.sun_elevation(),
+            "bakedShadowResolution": self.renderers.baked_resolution(),
+            "bakedRegionHalfExtent": self.renderers.baked_region_half_extent(),
+            "shadowBakeMs": self.renderers.last_bake_ms(),
             "tick": state.tick,
             "speedKph": speed * 3.6,
             "speedMps": speed,
@@ -3041,10 +3128,10 @@ impl DriveViewer {
             "stabilityStrength": self.vehicle.stability_strength(),
             "steeringSensitivity": self.vehicle.steering_sensitivity(),
             "escActivity": self.vehicle.esc_activity(),
-            "debugLinesVisible": self.renderer.lines_visible(),
-            "msaaSamples": self.renderer.msaa_samples(),
-            "rendererBackend": self.renderer.backend(),
-            "rendererFormat": self.renderer.surface_format(),
+            "debugLinesVisible": self.renderers.lines_visible(),
+            "msaaSamples": self.renderers.msaa_samples(),
+            "rendererBackend": self.renderers.backend(),
+            "rendererFormat": self.renderers.surface_format(),
             "cameraMode": self.camera_mode.as_str(),
             "contacts": state.wheels.iter().filter(|wheel| wheel.contact).count(),
             "particles": self.particles.count(),
@@ -3060,44 +3147,44 @@ impl DriveViewer {
     }
 
     pub fn set_environment_shadow_mode(&mut self, mode: &str) {
-        self.renderer
+        self.renderers
             .set_environment_shadow_mode(environment_shadow_mode(mode));
     }
 
     pub fn environment_shadow_mode(&self) -> String {
-        environment_shadow_mode_name(self.renderer.environment_shadow_mode()).to_string()
+        environment_shadow_mode_name(self.renderers.environment_shadow_mode()).to_string()
     }
 
     pub fn set_car_shadow_mode(&mut self, mode: &str) {
-        self.renderer
+        self.renderers
             .set_car_shadow_mode(car_shadow_mode(mode), true);
     }
 
     pub fn car_shadow_mode(&self) -> String {
-        car_shadow_mode_name(self.renderer.car_shadow_mode()).to_string()
+        car_shadow_mode_name(self.renderers.car_shadow_mode()).to_string()
     }
 
     pub fn effective_car_shadow_mode(&self) -> String {
-        car_shadow_mode_name(self.renderer.effective_car_shadow_mode()).to_string()
+        car_shadow_mode_name(self.renderers.effective_car_shadow_mode()).to_string()
     }
 
     pub fn set_time_of_day(&mut self, hours: f32) -> f64 {
-        let bake_ms = self.renderer.set_time_of_day(hours);
+        let bake_ms = self.renderers.set_time_of_day(hours);
         self.update_visuals();
         self.update_camera(None);
         bake_ms
     }
 
     pub fn time_of_day(&self) -> f32 {
-        self.renderer.time_of_day()
+        self.renderers.time_of_day()
     }
 
     pub fn baked_resolution(&self) -> u32 {
-        self.renderer.baked_resolution()
+        self.renderers.baked_resolution()
     }
 
     pub fn last_bake_ms(&self) -> f64 {
-        self.renderer.last_bake_ms()
+        self.renderers.last_bake_ms()
     }
 
     pub fn set_camera_mode(&mut self, mode: &str) {
@@ -3123,22 +3210,22 @@ impl DriveViewer {
     fn update_dashboard_visibility(&mut self) {
         let visible = self.camera_mode == CameraMode::Cockpit;
         if let Some(index) = self.rigs[self.local_slot].dashboard_mesh_index {
-            self.renderer.set_mesh_visible(index, visible);
+            self.renderers.set_mesh_visible(index, visible);
         }
         if let Some(index) = self.rigs[self.local_slot].speedometer_face_mesh_index {
-            self.renderer.set_mesh_visible(index, visible);
+            self.renderers.set_mesh_visible(index, visible);
         }
         if let Some(index) = self.rigs[self.local_slot].rpm_face_mesh_index {
-            self.renderer.set_mesh_visible(index, visible);
+            self.renderers.set_mesh_visible(index, visible);
         }
         for needle in &self.rigs[self.local_slot].cockpit_needles {
-            self.renderer.set_mesh_visible(needle.mesh_index, visible);
+            self.renderers.set_mesh_visible(needle.mesh_index, visible);
         }
         for cover in &self.rigs[self.local_slot].cockpit_covers {
-            self.renderer.set_mesh_visible(cover.mesh_index, visible);
+            self.renderers.set_mesh_visible(cover.mesh_index, visible);
         }
         for segment in &self.rigs[self.local_slot].gear_segments {
-            self.renderer.set_mesh_visible(
+            self.renderers.set_mesh_visible(
                 segment.mesh_index,
                 visible && self.vehicle.state.gear == segment.gear,
             );
@@ -3152,7 +3239,7 @@ impl DriveViewer {
             } else {
                 1.0
             };
-            self.renderer.set_mesh_alpha(index, alpha);
+            self.renderers.set_mesh_alpha(index, alpha);
         }
     }
 
@@ -3201,15 +3288,15 @@ impl DriveViewer {
     }
 
     pub fn set_debug_lines_visible(&mut self, visible: bool) {
-        self.renderer.set_lines_visible(visible);
+        self.renderers.set_lines_visible(visible);
     }
 
     pub fn set_grass_texture_enabled(&mut self, enabled: bool) {
-        self.renderer.set_grass_texture_enabled(enabled);
+        self.renderers.set_grass_texture_enabled(enabled);
     }
 
     pub fn set_grass_shader_enabled(&mut self, enabled: bool) {
-        self.renderer.set_grass_shader_enabled(enabled);
+        self.renderers.set_grass_shader_enabled(enabled);
     }
 
     /// T3d spike-only: pause or resume flat surface presentation.
@@ -3217,25 +3304,54 @@ impl DriveViewer {
     /// Simulation and state updates continue; only the flat draw and grass
     /// processing are skipped while paused.
     pub fn set_render_paused(&mut self, paused: bool) {
-        self.renderer.set_present_enabled(!paused);
+        self.renderers.set_present_enabled(!paused);
+    }
+
+    /// T3e spike-only: select which owned backend presents.
+    ///
+    /// `"external"`/`"xr"` selects the GLES/XR renderer; anything else selects
+    /// the flat surface. Switching only changes which backend [`Self::render`]
+    /// draws; both keep the same cockpit/dial/scene state because mutations are
+    /// fanned out by the shared [`RendererSet`].
+    pub fn set_presentation(&mut self, target: &str) {
+        let target = if target.eq_ignore_ascii_case("external") || target.eq_ignore_ascii_case("xr")
+        {
+            PresentationTarget::External
+        } else {
+            PresentationTarget::Flat
+        };
+        self.renderers.set_active(target);
+    }
+
+    /// T3e spike-only: the active presentation target ("flat" or "external").
+    pub fn presentation(&self) -> String {
+        match self.renderers.active() {
+            PresentationTarget::Flat => "flat".to_string(),
+            PresentationTarget::External => "external".to_string(),
+        }
+    }
+
+    /// T3e spike-only: whether this viewer owns an external/XR backend.
+    pub fn has_external_renderer(&self) -> bool {
+        self.renderers.has_external()
     }
 
     pub fn set_shadows_enabled(&mut self, enabled: bool) {
-        self.renderer.set_shadows_enabled(enabled);
+        self.renderers.set_shadows_enabled(enabled);
     }
 
     pub fn shadows_enabled(&self) -> bool {
-        self.renderer.shadows_enabled()
+        self.renderers.shadows_enabled()
     }
 
     pub fn set_msaa_samples(&mut self, requested: u32) -> Result<u32, JsValue> {
-        let actual = self.renderer.set_msaa_samples(requested);
-        self.renderer.render()?;
+        let actual = self.renderers.set_msaa_samples(requested);
+        self.renderers.render()?;
         Ok(actual)
     }
 
     pub fn msaa_samples(&self) -> u32 {
-        self.renderer.msaa_samples()
+        self.renderers.msaa_samples()
     }
 
     pub fn car_setup(&self) -> String {
@@ -3251,14 +3367,14 @@ impl DriveViewer {
         self.vehicle.apply_setup(&tuning);
         self.update_visuals();
         self.update_camera(None);
-        self.renderer.render()
+        self.renderers.render()
     }
 
     pub fn reset_car_setup(&mut self) -> Result<(), JsValue> {
         self.vehicle.reset_setup();
         self.update_visuals();
         self.update_camera(None);
-        self.renderer.render()
+        self.renderers.render()
     }
 
     pub fn set_speedometer_texture(
@@ -3292,8 +3408,8 @@ impl DriveViewer {
                 height,
                 rgba8: rgba.to_vec(),
             };
-            self.renderer.set_mesh_texture(index, &texture);
-            self.renderer.render()?;
+            self.renderers.set_mesh_texture(index, &texture);
+            self.renderers.render()?;
         }
         Ok(())
     }
@@ -3318,25 +3434,25 @@ impl DriveViewer {
             .map(|segment| segment.mesh_index)
             .collect();
         for index in indexes {
-            self.renderer.set_mesh_texture(index, &texture);
+            self.renderers.set_mesh_texture(index, &texture);
         }
-        self.renderer.render()
+        self.renderers.render()
     }
 
     pub fn set_body_visible(&mut self, visible: bool) {
-        self.renderer
+        self.renderers
             .set_mesh_visible(self.rigs[self.local_slot].body_mesh_index, visible);
         for index in &self.rigs[self.local_slot].extra_body_meshes {
-            self.renderer.set_mesh_visible(*index, visible);
+            self.renderers.set_mesh_visible(*index, visible);
         }
         if let Some(index) = self.rigs[self.local_slot].glass_mesh_index {
-            self.renderer.set_mesh_visible(index, visible);
+            self.renderers.set_mesh_visible(index, visible);
         }
         if let Some(index) = self.rigs[self.local_slot].brake_light_mesh_index {
-            self.renderer.set_mesh_visible(index, visible);
+            self.renderers.set_mesh_visible(index, visible);
         }
         if let Some(index) = self.rigs[self.local_slot].reverse_light_mesh_index {
-            self.renderer.set_mesh_visible(index, visible);
+            self.renderers.set_mesh_visible(index, visible);
         }
     }
 
@@ -3347,7 +3463,7 @@ impl DriveViewer {
         }
         self.brake_lights_on = on;
         if let Some(index) = self.rigs[self.local_slot].brake_light_mesh_index {
-            self.renderer
+            self.renderers
                 .set_mesh_emissive(index, if on { [5.0, 0.12, 0.02] } else { [0.0; 3] });
         }
     }
@@ -3358,7 +3474,7 @@ impl DriveViewer {
         }
         self.reverse_lights_on = on;
         if let Some(index) = self.rigs[self.local_slot].reverse_light_mesh_index {
-            self.renderer
+            self.renderers
                 .set_mesh_emissive(index, if on { [3.5, 3.5, 3.5] } else { [0.0; 3] });
         }
     }
@@ -3434,7 +3550,7 @@ impl DriveViewer {
         self.refresh_particle_tuning();
         self.clear_particles();
         self.update_visuals();
-        self.renderer.render()
+        self.renderers.render()
     }
 
     /// Spawn a cheap, bounded car-to-car contact effect at a world point.
@@ -3468,14 +3584,14 @@ impl DriveViewer {
         let mut tuning: TuningConfig = serde_json::from_value(values).map_err(js_error)?;
         tuning.sanitize();
         self.tuning = tuning;
-        self.renderer.set_shadow_tuning(&self.tuning.shadows);
-        self.renderer
+        self.renderers.set_shadow_tuning(&self.tuning.shadows);
+        self.renderers
             .set_particle_render_tuning(&self.tuning.particles.render);
         self.apply_cockpit_glass_alpha();
         self.refresh_particle_tuning();
         self.update_visuals();
         self.update_camera(None);
-        self.renderer.render()
+        self.renderers.render()
     }
 
     pub fn apply_physics_tuning(&mut self, json: &str) -> Result<(), JsValue> {
@@ -3495,19 +3611,19 @@ impl DriveViewer {
         self.set_reverse_lights(false);
         self.update_visuals();
         self.update_camera(None);
-        self.renderer.render()
+        self.renderers.render()
     }
 
     pub fn reset_tuning(&mut self) -> Result<(), JsValue> {
         self.tuning = TuningConfig::default();
-        self.renderer.set_shadow_tuning(&self.tuning.shadows);
-        self.renderer
+        self.renderers.set_shadow_tuning(&self.tuning.shadows);
+        self.renderers
             .set_particle_render_tuning(&self.tuning.particles.render);
         self.apply_cockpit_glass_alpha();
         self.refresh_particle_tuning();
         self.update_visuals();
         self.update_camera(None);
-        self.renderer.render()
+        self.renderers.render()
     }
 
     fn refresh_particle_tuning(&mut self) {
@@ -3524,13 +3640,13 @@ impl DriveViewer {
             particles.clear();
         }
         self.particle_instances.clear();
-        self.renderer.set_particles(&[]);
+        self.renderers.set_particles(&[]);
     }
 
     fn write_initial_pose(&mut self) -> Result<(), JsValue> {
         self.update_visuals();
         self.update_camera(None);
-        self.renderer.render()
+        self.renderers.render()
     }
 
     fn update_visuals(&mut self) {
@@ -3538,13 +3654,13 @@ impl DriveViewer {
         let (position, rotation) = self.visual_pose();
         let car_world = Mat4::from_rotation_translation(rotation, position);
         let full_track_dynamic = self.tuning.shadows.full_track
-            && self.renderer.environment_shadow_mode() == EnvironmentShadowMode::High;
+            && self.renderers.environment_shadow_mode() == EnvironmentShadowMode::High;
         let (focus, extent) = if full_track_dynamic {
             (self.track_shadow_center, self.track_shadow_half)
         } else {
-            let focus = if self.renderer.car_shadow_separate() {
+            let focus = if self.renderers.car_shadow_separate() {
                 Vec3::from_array(
-                    self.renderer
+                    self.renderers
                         .car_shadow_focus((position + Vec3::Y * 0.5).to_array()),
                 )
             } else {
@@ -3552,17 +3668,17 @@ impl DriveViewer {
             };
             (focus, self.tuning.shadows.drive_extent)
         };
-        self.renderer.set_shadow_focus(focus.to_array(), extent);
-        self.renderer.set_mesh_model(
+        self.renderers.set_shadow_focus(focus.to_array(), extent);
+        self.renderers.set_mesh_model(
             self.rigs[self.local_slot].body_mesh_index,
             car_world * self.rigs[self.local_slot].body_local,
         );
         for index in &self.rigs[self.local_slot].extra_body_meshes {
-            self.renderer
+            self.renderers
                 .set_mesh_model(*index, car_world * self.rigs[self.local_slot].body_local);
         }
         if let Some(index) = self.rigs[self.local_slot].dashboard_mesh_index {
-            self.renderer.set_mesh_model(
+            self.renderers.set_mesh_model(
                 index,
                 car_world * self.rigs[self.local_slot].dashboard_local,
             );
@@ -3576,19 +3692,19 @@ impl DriveViewer {
                 CockpitNeedleSource::Rpm => rpm_offset,
                 CockpitNeedleSource::Gear => gear_offset,
             };
-            self.renderer.set_mesh_model(
+            self.renderers.set_mesh_model(
                 cover.mesh_index,
                 car_world * self.rigs[self.local_slot].dashboard_local * offset,
             );
         }
         if let Some(index) = self.rigs[self.local_slot].speedometer_face_mesh_index {
-            self.renderer.set_mesh_model(
+            self.renderers.set_mesh_model(
                 index,
                 car_world * self.rigs[self.local_slot].dashboard_local * speed_offset,
             );
         }
         if let Some(index) = self.rigs[self.local_slot].rpm_face_mesh_index {
-            self.renderer.set_mesh_model(
+            self.renderers.set_mesh_model(
                 index,
                 car_world * self.rigs[self.local_slot].dashboard_local * rpm_offset,
             );
@@ -3614,29 +3730,29 @@ impl DriveViewer {
                 * offset
                 * Mat4::from_translation(needle.center)
                 * Mat4::from_rotation_z(angle);
-            self.renderer.set_mesh_model(needle.mesh_index, model);
+            self.renderers.set_mesh_model(needle.mesh_index, model);
         }
         for segment in &self.rigs[self.local_slot].gear_segments {
             let model = car_world
                 * self.rigs[self.local_slot].dashboard_local
                 * gear_offset
                 * Mat4::from_translation(segment.center);
-            self.renderer.set_mesh_model(segment.mesh_index, model);
-            self.renderer.set_mesh_visible(
+            self.renderers.set_mesh_model(segment.mesh_index, model);
+            self.renderers.set_mesh_visible(
                 segment.mesh_index,
                 self.camera_mode == CameraMode::Cockpit && state.gear == segment.gear,
             );
         }
         if let Some(index) = self.rigs[self.local_slot].glass_mesh_index {
-            self.renderer
+            self.renderers
                 .set_mesh_model(index, car_world * self.rigs[self.local_slot].body_local);
         }
         if let Some(index) = self.rigs[self.local_slot].brake_light_mesh_index {
-            self.renderer
+            self.renderers
                 .set_mesh_model(index, car_world * self.rigs[self.local_slot].body_local);
         }
         if let Some(index) = self.rigs[self.local_slot].reverse_light_mesh_index {
-            self.renderer
+            self.renderers
                 .set_mesh_model(index, car_world * self.rigs[self.local_slot].body_local);
         }
         for (index, wheel) in self.rigs[self.local_slot].wheels.iter().enumerate() {
@@ -3647,7 +3763,7 @@ impl DriveViewer {
             } else {
                 spin
             };
-            self.renderer
+            self.renderers
                 .set_mesh_model(wheel.mesh_index, car_world * wheel.local_model * rotation);
         }
         if let Some(index) = self.rigs[self.local_slot].steering_mesh_index {
@@ -3655,7 +3771,7 @@ impl DriveViewer {
             let model = car_world
                 * self.rigs[self.local_slot].steering_local
                 * Mat4::from_rotation_x(-steer * 3.0);
-            self.renderer.set_mesh_model(index, model);
+            self.renderers.set_mesh_model(index, model);
         }
         if let Some(index) = self.rigs[self.local_slot].decal_mesh_index {
             let mut contact_count = 0.0f32;
@@ -3678,10 +3794,10 @@ impl DriveViewer {
             } else {
                 Vec3::Y
             };
-            let light = Vec3::from_array(self.renderer.sun_direction());
+            let light = Vec3::from_array(self.renderers.sun_direction());
             let forward = rotation * Vec3::NEG_Z;
             let yaw = shadow_decal_yaw(forward);
-            self.renderer.set_shadow_decal(
+            self.renderers.set_shadow_decal(
                 index,
                 base.to_array(),
                 normal.to_array(),
@@ -3705,7 +3821,7 @@ impl DriveViewer {
                 particles.clear();
             }
             self.particle_instances.clear();
-            self.renderer.set_particles(&[]);
+            self.renderers.set_particles(&[]);
         } else {
             self.particles.update(
                 particle_dt,
@@ -3744,7 +3860,7 @@ impl DriveViewer {
                 self.particle_instances
                     .extend_from_slice(self.remote_particles[slot].instances());
             }
-            self.renderer.set_particles(&self.particle_instances);
+            self.renderers.set_particles(&self.particle_instances);
         }
         self.update_collision_debug();
     }
@@ -3755,41 +3871,41 @@ impl DriveViewer {
             let shot = &self.tuning.camera.bonnet;
             let eye = position + rotation * Vec3::from_array(shot.eye);
             let target = position + rotation * Vec3::from_array(shot.target);
-            self.renderer.set_camera(Camera {
+            self.renderers.set_camera(Camera {
                 eye: eye.to_array(),
                 target: target.to_array(),
                 fov_y: shot.fov_y,
             });
-            self.renderer.set_grass_center_xz(eye.x, eye.z);
+            self.renderers.set_grass_center_xz(eye.x, eye.z);
             return;
         }
         if self.camera_mode == CameraMode::Cockpit {
             let shot = &self.tuning.camera.cockpit;
             let eye = position + rotation * Vec3::from_array(shot.eye);
             let target = position + rotation * Vec3::from_array(shot.target);
-            self.renderer.set_camera(Camera {
+            self.renderers.set_camera(Camera {
                 eye: eye.to_array(),
                 target: target.to_array(),
                 fov_y: shot.fov_y,
             });
-            self.renderer.set_grass_center_xz(eye.x, eye.z);
+            self.renderers.set_grass_center_xz(eye.x, eye.z);
             return;
         }
         if self.camera_mode == CameraMode::Isometric {
             let tuning = &self.tuning.camera.isometric;
             let focus = position + Vec3::Y * tuning.focus_height;
-            let aspect = self.renderer.aspect();
+            let aspect = self.renderers.aspect();
             let fit = (1.0 / aspect.max(tuning.fit_aspect_floor))
                 .powf(tuning.fit_power)
                 .clamp(tuning.fit_min, tuning.fit_max);
             let offset = Vec3::from_array(tuning.offset) * fit;
             let eye = focus + offset;
-            self.renderer.set_camera(Camera {
+            self.renderers.set_camera(Camera {
                 eye: eye.to_array(),
                 target: focus.to_array(),
                 fov_y: tuning.fov_y,
             });
-            self.renderer.set_grass_center_xz(eye.x, eye.z);
+            self.renderers.set_grass_center_xz(eye.x, eye.z);
             return;
         }
 
@@ -3801,7 +3917,7 @@ impl DriveViewer {
                 self.chase.pose(position, rotation, &tuning)
             }
         };
-        let aspect = self.renderer.aspect();
+        let aspect = self.renderers.aspect();
         let range = (tuning.aspect_far - tuning.aspect_near).max(0.0001);
         let landscape = ((aspect - tuning.aspect_near) / range).clamp(0.0, 1.0);
         let back = tuning.back_near + (tuning.back_far - tuning.back_near) * landscape;
@@ -3810,12 +3926,12 @@ impl DriveViewer {
         let eye =
             pose.anchor + pose.eye_rotation * Vec3::new(0.0, height, back) + pose.shake_offset;
         let target = position + rotation * Vec3::new(0.0, tuning.target_height, look_ahead);
-        self.renderer.set_camera(Camera {
+        self.renderers.set_camera(Camera {
             eye: [eye.x, eye.y.max(tuning.min_eye_y), eye.z],
             target: [target.x, target.y, target.z],
             fov_y: tuning.fov_y,
         });
-        self.renderer.set_grass_center_xz(eye.x, eye.z);
+        self.renderers.set_grass_center_xz(eye.x, eye.z);
     }
 
     fn camera_pose(&self) -> (Vec3, Quat) {
@@ -3872,6 +3988,7 @@ impl DriveViewer {
     ) -> Result<DriveViewer, JsValue> {
         Self::create_internal(
             canvas,
+            None,
             track_pack_bytes,
             slot_car_packs,
             car_bay,
@@ -3880,6 +3997,7 @@ impl DriveViewer {
             car_paint,
             slot_paintable,
             true,
+            false,
         )
         .await
     }
@@ -3901,9 +4019,9 @@ impl DriveViewer {
         projections: &[f32],
         view_matrices: &[f32],
     ) -> Result<String, JsValue> {
-        if !self.renderer.external_mode() {
+        if !self.renderers.external_mode() {
             return Err(JsValue::from_str(
-                "render_xr requires DriveViewer::create_external",
+                "render_xr requires an external renderer (create_external or create_dual)",
             ));
         }
         if width == 0 || height == 0 {
@@ -3919,9 +4037,10 @@ impl DriveViewer {
         }
 
         // XR presentation: the outline/toon pass is off. Grass follows the
-        // renderer's grass-shader setting. This only mutates the external
-        // renderer; a surface viewer never reaches this path.
-        self.renderer.set_outline_enabled(false);
+        // renderer's grass-shader setting. Only the external renderer is
+        // mutated, so the flat path keeps its outline when this viewer owns
+        // both backends.
+        self.renderers.set_external_outline_enabled(false);
 
         let mut views = Vec::with_capacity(view_count);
         for index in 0..view_count {
@@ -3955,7 +4074,7 @@ impl DriveViewer {
 
         crate::external::ExternalTarget::ensure(
             &mut self.xr_target,
-            self.renderer.device(),
+            self.renderers.device(),
             &framebuffer,
             width,
             height,
@@ -3966,19 +4085,19 @@ impl DriveViewer {
             .ok_or_else(|| JsValue::from_str("external target is missing"))?;
         // `render_external` gates grass on `grass_shader_enabled`, so passing
         // true lets the viewer's grass setting decide whether grass draws.
-        self.renderer
+        self.renderers
             .render_external(target.view(), width, height, &views, true)?;
-        Ok(self.renderer.external_state())
+        Ok(self.renderers.external_state())
     }
 
     /// Whether this viewer was built for external/XR presentation.
     pub fn external_mode(&self) -> bool {
-        self.renderer.external_mode()
+        self.renderers.external_mode()
     }
 
     /// Last external render state without rendering a new frame.
     pub fn xr_state(&self) -> String {
-        self.renderer.external_state()
+        self.renderers.external_state()
     }
 }
 

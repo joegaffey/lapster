@@ -85,19 +85,13 @@ import {
   saveRelayUrl,
 } from "../src/net/room.ts";
 import type { PlayerInfo, StateMessage } from "../src/net/protocol.ts";
-import { SNAPSHOT_STATE, SNAPSHOT_STATE_FLOATS } from "../src/types/asset-layout.ts";
+import { SNAPSHOT_STATE } from "../src/types/asset-layout.ts";
 import { versionedWasmUrl } from "../src/wasm-init.ts";
 
 interface CockpitShot {
   eye: [number, number, number];
   target: [number, number, number];
   fovY: number;
-}
-
-interface DialTexture {
-  width: number;
-  height: number;
-  rgba: Uint8Array;
 }
 
 interface DriveCockpitApi {
@@ -719,68 +713,6 @@ function applyCockpitShot(target: DriveViewer, shot: CockpitShot): boolean {
   }
 }
 
-// Build a SAB-style snapshot from the flat viewer so the external/XR viewer can
-// be fed the exact same local pose in the main-thread physics fallback, where
-// the page has telemetry rather than a raw worker frame.
-function localFrameFromViewer(
-  target: DriveViewer,
-  telemetry?: any,
-  brake = 0,
-): Float32Array | null {
-  try {
-    const stats = telemetry ?? JSON.parse(target.telemetry());
-    const reference = JSON.parse(target.xr_reference());
-    const position = reference?.car?.position ?? stats.position ?? [0, 0, 0];
-    const rotation = reference?.car?.rotation ?? [0, 0, 0, 1];
-    const velocity = stats.velocity ?? [0, 0, 0];
-    const frame = new Float32Array(SNAPSHOT_STATE_FLOATS);
-    for (let axis = 0; axis < 3; axis += 1) {
-      frame[SNAPSHOT_STATE.position + axis] = Number(position[axis]) || 0;
-      frame[SNAPSHOT_STATE.velocity + axis] = Number(velocity[axis]) || 0;
-      frame[SNAPSHOT_STATE.contactCenter + axis] =
-        Number(position[axis]) || 0;
-    }
-    for (let axis = 0; axis < 4; axis += 1) {
-      frame[SNAPSHOT_STATE.rotation + axis] = Number(rotation[axis]) || 0;
-    }
-    frame[SNAPSHOT_STATE.contactNormal + 1] = 1;
-    const wheels = Array.isArray(stats.wheels) ? stats.wheels : [];
-    let surfaceIds = 0;
-    for (let index = 0; index < 4; index += 1) {
-      const wheel = wheels[index] ?? {};
-      frame[SNAPSHOT_STATE.wheelAngularSpeeds + index] =
-        Number(wheel.angularVelocity) || 0;
-      frame[SNAPSHOT_STATE.suspensionTravel + index] =
-        Number(wheel.compression) || 0;
-      frame[SNAPSHOT_STATE.slipRatio + index] = Number(wheel.slipRatio) || 0;
-      frame[SNAPSHOT_STATE.slipAngle + index] = Number(wheel.slipAngle) || 0;
-      frame[SNAPSHOT_STATE.tireLoad + index] = Number(wheel.load) || 0;
-      frame[SNAPSHOT_STATE.contactFlags + index] = wheel.contact ? 1 : 0;
-      frame[SNAPSHOT_STATE.surfaceFriction + index] =
-        Number(wheel.surfaceFriction) || 0;
-      frame[SNAPSHOT_STATE.wheelSteerAngle + index] =
-        Number(wheel.steerAngle) || 0;
-      frame[SNAPSHOT_STATE.wheelSpinAngle + index] =
-        Number(wheel.spinAngle) || 0;
-      const surfaceId = Number(wheel.surfaceId);
-      if (Number.isFinite(surfaceId)) {
-        surfaceIds |= (Math.max(0, Math.trunc(surfaceId)) & 0x3f) << (index * 6);
-      }
-    }
-    frame[SNAPSHOT_STATE.engineRpm] = Number(stats.rpm) || 0;
-    frame[SNAPSHOT_STATE.rackTorque] = Number(stats.steeringRackTorque) || 0;
-    frame[SNAPSHOT_STATE.brake] = Math.min(1, Math.max(0, Number(brake) || 0));
-    frame[SNAPSHOT_STATE.gear] = Math.round(Number(stats.gear) || 0);
-    frame[SNAPSHOT_STATE.absActive] = stats.absActive ? 1 : 0;
-    frame[SNAPSHOT_STATE.escActivity] = Number(stats.escActivity) || 0;
-    frame[SNAPSHOT_STATE.tick] = Number(stats.tick) || 0;
-    frame[SNAPSHOT_STATE.surfaceIds] = surfaceIds;
-    return frame;
-  } catch {
-    return null;
-  }
-}
-
 function sub3(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 }
@@ -912,7 +844,6 @@ function renderRemotePlayers(
   now: number,
   localState: Float32Array,
   deltaSeconds: number,
-  mirror: DriveViewer | null = null,
 ): void {
   const viewer = window.__driveViewer;
   if (!viewer) {
@@ -927,13 +858,6 @@ function renderRemotePlayers(
         viewer.set_remote_state(remote.rig, frame);
       } catch (error) {
         console.warn("remote car update failed", error);
-      }
-      if (mirror) {
-        try {
-          mirror.set_remote_state(remote.rig, frame);
-        } catch (error) {
-          console.warn("VR remote car update failed", error);
-        }
       }
       const dx = frame[SNAPSHOT_STATE.position] - localX;
       const dz = frame[SNAPSHOT_STATE.position + 2] - localZ;
@@ -960,7 +884,6 @@ function resetAiBuffers(): void {
 function renderAiFrames(
   now: number,
   localState: Float32Array | null,
-  mirror: DriveViewer | null = null,
 ): void {
   const viewer = window.__driveViewer;
   if (!viewer) {
@@ -1029,13 +952,6 @@ function renderAiFrames(
       viewer.set_remote_state(slot, drawn);
     } catch (error) {
       console.warn("AI car update failed", error);
-    }
-    if (mirror) {
-      try {
-        mirror.set_remote_state(slot, drawn);
-      } catch (error) {
-        console.warn("VR AI car update failed", error);
-      }
     }
     if (localX !== null && localZ !== null) {
       const dx = source[SNAPSHOT_STATE.position] - localX;
@@ -1953,6 +1869,29 @@ async function boot() {
   ]);
 
   resizeCanvas();
+  // T3e: build the hidden WebGL2 XR context up front. The dual viewer uses it
+  // for the external renderer, and the XRWebGLLayer wraps the same context.
+  let xrCanvas: HTMLCanvasElement | null = null;
+  let xrGl: WebGL2RenderingContext | null = null;
+  try {
+    const candidate = document.createElement("canvas");
+    candidate.width = 1024;
+    candidate.height = 768;
+    candidate.style.display = "none";
+    const gl = candidate.getContext("webgl2", {
+      xrCompatible: true,
+      alpha: false,
+      antialias: false,
+      depth: true,
+      stencil: false,
+    }) as WebGL2RenderingContext | null;
+    if (gl) {
+      xrCanvas = candidate;
+      xrGl = gl;
+    }
+  } catch (error) {
+    console.warn("[vr] WebGL2 XR canvas unavailable", error);
+  }
   status.textContent = "creating physics";
   const hasRace = trackPack.manifest.entrypoints.race != null;
   const aiCount = resolveAiCount(hasRace);
@@ -2012,16 +1951,45 @@ async function boot() {
     soloMode,
   );
   spectatorMode = spectatorSlot !== null;
-  const viewer = await DriveViewer.create(
-    canvas,
-    trackPack.bytes,
-    slotCarPacks,
-    carBay,
-    storedDevTuning ?? undefined,
-    mpMode ? REMOTE_SLOTS : aiCount,
-    carPaint,
-    slotPaintable,
-  );
+  let viewer: DriveViewer;
+  if (xrCanvas && (navigator as any).xr) {
+    try {
+      viewer = await DriveViewer.create_dual(
+        canvas,
+        xrCanvas,
+        trackPack.bytes,
+        slotCarPacks,
+        carBay,
+        storedDevTuning ?? undefined,
+        mpMode ? REMOTE_SLOTS : aiCount,
+        carPaint,
+        slotPaintable,
+      );
+    } catch (error) {
+      console.warn("[vr] dual viewer unavailable; using flat viewer", error);
+      viewer = await DriveViewer.create(
+        canvas,
+        trackPack.bytes,
+        slotCarPacks,
+        carBay,
+        storedDevTuning ?? undefined,
+        mpMode ? REMOTE_SLOTS : aiCount,
+        carPaint,
+        slotPaintable,
+      );
+    }
+  } else {
+    viewer = await DriveViewer.create(
+      canvas,
+      trackPack.bytes,
+      slotCarPacks,
+      carBay,
+      storedDevTuning ?? undefined,
+      mpMode ? REMOTE_SLOTS : aiCount,
+      carPaint,
+      slotPaintable,
+    );
+  }
   const treeDetail = new URLSearchParams(window.location.search).get("trees");
   if (treeDetail === "high" || treeDetail === "low" || treeDetail === "cards") {
     viewer.set_tree_detail(treeDetail);
@@ -2030,17 +1998,6 @@ async function boot() {
     viewer.set_collision_debug(true);
   }
   saveSelectedBay(carBay, categoryCars.length);
-  // Reuse these exact arguments when the Enter VR action builds the external
-  // viewer, so XR runs the same car/track/AI/race state as the flat page.
-  const driveCreateArgs = {
-    trackBytes: trackPack.bytes,
-    slotCarPacks,
-    carBay,
-    tuningJson: storedDevTuning ?? undefined,
-    remoteSlots: mpMode ? REMOTE_SLOTS : aiCount,
-    carPaint,
-    slotPaintable,
-  };
 
   const info = JSON.parse(viewer.info());
   const cockpitCarId = info.car.id;
@@ -2238,67 +2195,41 @@ async function boot() {
   }
   window.__driveViewer = driver;
 
-  // ---- T3d: Enter VR from the current Drive state -------------------------
-  // The XR viewer is built on a hidden WebGL2 canvas so it never competes with
-  // the flat viewer's WebGPU/WebGL context. It mirrors the same local/AI/remote
-  // frames each XR frame and renders the production scene per eye, cockpit only.
+  // ---- T3e: Enter VR from the current Drive state -------------------------
+  // One dual viewer owns both backends. Entering VR switches that viewer to
+  // the external presentation and renders the same scene per eye; leaving VR
+  // switches it back to the flat canvas.
   const enterVrButton = document.querySelector<HTMLButtonElement>("#enter-vr")!;
   let xrSession: any = null;
   let xrLayer: any = null;
   let xrRefSpace: any = null;
-  let xrViewer: DriveViewer | null = null;
-  let xrCanvas: HTMLCanvasElement | null = null;
-  let xrGl: WebGL2RenderingContext | null = null;
   let xrActive = false;
   let xrFrameCount = 0;
   let xrRecenterPending = false;
   let xrOffsetUnsupported = false;
-  let xrGrassTexture = true;
-  let xrGrassShader = false;
-  const dialTextures: {
-    speedometer: DialTexture | null;
-    rpm: DialTexture | null;
-    gear: DialTexture | null;
-  } = {
-    speedometer: null,
-    rpm: null,
-    gear: null,
-  };
+  // Snapshot the flat user's presentation so XR can force the cockpit view with
+  // the racing line hidden, then restore it exactly when XR ends or fails.
+  let xrPresentationRestore: {
+    cameraMode: CameraMode;
+    racingLineVisible: boolean | undefined;
+  } | null = null;
 
-  function applyDialTexturesTo(target: DriveViewer): void {
-    if (dialTextures.speedometer) {
-      target.set_speedometer_texture(
-        dialTextures.speedometer.width,
-        dialTextures.speedometer.height,
-        dialTextures.speedometer.rgba,
-      );
-    }
-    if (dialTextures.rpm) {
-      target.set_rpm_texture(
-        dialTextures.rpm.width,
-        dialTextures.rpm.height,
-        dialTextures.rpm.rgba,
-      );
-    }
-    if (dialTextures.gear) {
-      target.set_gear_texture(
-        dialTextures.gear.width,
-        dialTextures.gear.height,
-        dialTextures.gear.rgba,
-      );
-    }
+  function saveXrPresentationState(): void {
+    xrPresentationRestore = {
+      cameraMode,
+      racingLineVisible: viewer.racing_line_visible?.(),
+    };
   }
 
-  function copyDialOffsets(from: DriveViewer, to: DriveViewer): void {
-    const offsets = JSON.parse(from.cockpit_dial_offsets()) as Record<
-      string,
-      [number, number, number]
-    >;
-    for (const source of ["speed", "rpm", "gear"]) {
-      const value = offsets[source];
-      if (Array.isArray(value)) {
-        to.set_cockpit_dial_offset(source, value[0], value[1], value[2]);
-      }
+  function restoreXrPresentationState(): void {
+    const restore = xrPresentationRestore;
+    if (!restore) {
+      return;
+    }
+    xrPresentationRestore = null;
+    setCameraMode(restore.cameraMode);
+    if (typeof restore.racingLineVisible === "boolean") {
+      viewer.set_racing_line_visible(restore.racingLineVisible);
     }
   }
 
@@ -2317,19 +2248,16 @@ async function boot() {
 
   function pauseFlatPresentation(): void {
     setFlatRenderPaused(true);
+    viewer.set_presentation("external");
     canvas.style.visibility = "hidden";
-    console.log("[vr] flat presentation paused");
+    console.log(`[vr] presentation ${viewer.presentation()}`);
   }
 
   function resumeFlatPresentation(): void {
+    viewer.set_presentation("flat");
     setFlatRenderPaused(false);
     canvas.style.visibility = "";
-    console.log("[vr] flat presentation resumed");
-  }
-
-  function applyGrassSettingsTo(target: DriveViewer): void {
-    target.set_grass_texture_enabled(xrGrassTexture);
-    target.set_grass_shader_enabled(xrGrassShader);
+    console.log(`[vr] presentation ${viewer.presentation()}`);
   }
 
   // Shift the XR reference space so the cockpit eye sits at the current headset
@@ -2397,103 +2325,25 @@ async function boot() {
 
   void (async () => {
     const xr = (navigator as any).xr;
-    if (!xr || typeof xr.isSessionSupported !== "function") {
+    if (
+      !viewer.has_external_renderer() ||
+      !xr ||
+      typeof xr.isSessionSupported !== "function"
+    ) {
       setEnterVrAvailability(false);
       return;
     }
     try {
-      setEnterVrAvailability(await xr.isSessionSupported("immersive-vr"));
+      const supported = await xr.isSessionSupported("immersive-vr");
+      setEnterVrAvailability(supported && viewer.has_external_renderer());
     } catch (error) {
       console.warn("VR support check failed", error);
       setEnterVrAvailability(false);
     }
   })();
 
-  function mirrorCurrentStatesTo(target: DriveViewer, now: number) {
-    for (const remote of remotePlayers.values()) {
-      const frame = remote.buffer.frame(now);
-      if (frame) {
-        try {
-          target.set_remote_state(remote.rig, frame);
-        } catch {
-          // A missing rig is handled by the next flat frame.
-        }
-      }
-    }
-    for (const [slot, buffer] of aiBuffers) {
-      const frame =
-        aiSmoothedFrames.get(slot) ??
-        buffer.frame(now) ??
-        aiRawFrames.get(slot) ??
-        null;
-      if (frame) {
-        try {
-          target.set_remote_state(slot, frame);
-        } catch {
-          // A missing rig is handled by the next flat frame.
-        }
-      }
-    }
-  }
-
-  async function createXrViewer(): Promise<DriveViewer> {
-    let external = xrViewer;
-    if (!external) {
-      const canvas = document.createElement("canvas");
-      canvas.width = 1024;
-      canvas.height = 768;
-      const gl = canvas.getContext("webgl2", {
-        xrCompatible: true,
-        alpha: false,
-        antialias: false,
-        depth: true,
-        stencil: false,
-      }) as WebGL2RenderingContext | null;
-      if (!gl) {
-        throw new Error("VR needs a WebGL2 context");
-      }
-      external = await DriveViewer.create_external(
-        canvas,
-        driveCreateArgs.trackBytes,
-        driveCreateArgs.slotCarPacks,
-        driveCreateArgs.carBay,
-        driveCreateArgs.tuningJson,
-        driveCreateArgs.remoteSlots,
-        driveCreateArgs.carPaint,
-        driveCreateArgs.slotPaintable,
-      );
-      external.set_camera_mode("cockpit");
-      xrCanvas = canvas;
-      xrGl = gl;
-      xrViewer = external;
-    }
-    applyGrassSettingsTo(external);
-    // Seed every session entry from the current flat Drive state.
-    external.set_body_visible(bodyVisible);
-    external.set_racing_line_visible(false);
-    applyDialTexturesTo(external);
-    const stored = loadCockpitShot(cockpitCarId);
-    if (stored) {
-      applyCockpitShot(external, stored);
-    }
-    copyDialOffsets(viewer, external);
-    if (physicsWorker) {
-      const latest = playerState?.latest();
-      if (latest) {
-        external.render_remote(latest);
-      }
-    } else {
-      const frame = localFrameFromViewer(viewer);
-      if (frame) {
-        external.render_remote(frame);
-      }
-    }
-    mirrorCurrentStatesTo(external, performance.now());
-    return external;
-  }
-
   function renderXrFrame(frame: any) {
-    if (!xrViewer || !xrLayer || !xrRefSpace) {
+    if (!xrLayer || !xrRefSpace) {
       return;
     }
     const pose = frame.getViewerPose(xrRefSpace);
@@ -2502,7 +2352,7 @@ async function boot() {
     }
     const views = pose.views;
     const count = Math.min(views.length, 2);
-    const reference = JSON.parse(xrViewer.xr_reference());
+    const reference = JSON.parse(viewer.xr_reference());
     const worldToLocal = cockpitWorldToLocal(reference);
     const viewports = new Float32Array(count * 4);
     const projections = new Float32Array(count * 16);
@@ -2523,7 +2373,7 @@ async function boot() {
     const width = xrLayer.framebufferWidth;
     const height = xrLayer.framebufferHeight;
     try {
-      const state = xrViewer.render_xr(
+      const state = viewer.render_xr(
         xrLayer.framebuffer,
         width,
         height,
@@ -2552,6 +2402,7 @@ async function boot() {
     status.className = "status ready";
     lastFrame = performance.now() / 1000;
     console.log("[vr] session ended");
+    restoreXrPresentationState();
     resumeFlatPresentation();
     scheduleFlatFrame();
   }
@@ -2590,13 +2441,18 @@ async function boot() {
     status.textContent = "entering VR";
     let session: any = null;
     try {
+      if (!viewer.has_external_renderer()) {
+        throw new Error("VR renderer unavailable");
+      }
       // Request the session first so the browser keeps the click's transient
-      // activation while the external viewer is built.
+      // activation while the XR GL context becomes XR-compatible.
       session = await xr.requestSession("immersive-vr", {
         requiredFeatures: ["local-floor"],
       });
-      const external = await createXrViewer();
-      if (xrGl && typeof (xrGl as any).makeXRCompatible === "function") {
+      if (!xrGl) {
+        throw new Error("VR needs a WebGL2 context");
+      }
+      if (typeof (xrGl as any).makeXRCompatible === "function") {
         await (xrGl as any).makeXRCompatible();
       }
       const Layer = (window as any).XRWebGLLayer;
@@ -2614,7 +2470,6 @@ async function boot() {
       }
       session.updateRenderState({ baseLayer: layer });
       const refSpace = await session.requestReferenceSpace("local-floor");
-      xrViewer = external;
       xrSession = session;
       xrLayer = layer;
       xrRefSpace = refSpace;
@@ -2623,6 +2478,9 @@ async function boot() {
       xrRecenterPending = true;
       xrOffsetUnsupported = false;
       lastFrame = performance.now() / 1000;
+      saveXrPresentationState();
+      setCameraMode("cockpit");
+      viewer.set_racing_line_visible(false);
       pauseFlatPresentation();
       session.requestAnimationFrame(xrFrame);
       session.addEventListener("end", onXrEnd, { once: true });
@@ -2644,9 +2502,10 @@ async function boot() {
           // Ignore a failed cleanup.
         }
       }
-      setEnterVrAvailability(true);
+      setEnterVrAvailability(viewer.has_external_renderer());
       status.textContent = "ready";
       status.className = "status ready";
+      restoreXrPresentationState();
       resumeFlatPresentation();
       scheduleFlatFrame();
       throw error;
@@ -2692,9 +2551,6 @@ async function boot() {
           );
         }
         applyCockpitShot(viewer, parsed);
-        if (xrViewer) {
-          applyCockpitShot(xrViewer, parsed);
-        }
         saveCockpitShot(cockpitCarId, parsed);
         const line = JSON.stringify(parsed);
         console.log(`[cockpit] ${cockpitCarId} ${line}`);
@@ -2705,9 +2561,6 @@ async function boot() {
       },
       setDialOffset(source: string, x: number, y: number, z: number) {
         viewer.set_cockpit_dial_offset(source, x, y, z);
-        if (xrViewer) {
-          xrViewer.set_cockpit_dial_offset(source, x, y, z);
-        }
         const offsets = viewer.cockpit_dial_offsets();
         console.log(`[cockpit] dial ${source} ${x} ${y} ${z} ${offsets}`);
         return offsets;
@@ -2819,11 +2672,6 @@ async function boot() {
       autoGears = next.autoGears;
       autoClutch = next.autoClutch;
       playerSteeringRate = next.steeringRate;
-      xrGrassTexture = next.grassTexture;
-      xrGrassShader = next.grassShader;
-      if (xrViewer) {
-        applyGrassSettingsTo(xrViewer);
-      }
     },
     onRenderScale: (scale) => {
       renderScale = scale;
@@ -2832,27 +2680,16 @@ async function boot() {
       }
     },
   });
-  if (settings) {
-    const initialGrass = settings.get();
-    xrGrassTexture = initialGrass.grassTexture;
-    xrGrassShader = initialGrass.grassShader;
-  }
   setupAiAudioControl();
   await Promise.all([
     loadDialTexture("speedometer.png", (width, height, rgba) => {
-      dialTextures.speedometer = { width, height, rgba };
       viewer.set_speedometer_texture(width, height, rgba);
-      xrViewer?.set_speedometer_texture(width, height, rgba);
     }),
     loadDialTexture("rpms.png", (width, height, rgba) => {
-      dialTextures.rpm = { width, height, rgba };
       viewer.set_rpm_texture(width, height, rgba);
-      xrViewer?.set_rpm_texture(width, height, rgba);
     }),
     loadDialTexture("7seg.png", (width, height, rgba) => {
-      dialTextures.gear = { width, height, rgba };
       viewer.set_gear_texture(width, height, rgba);
-      xrViewer?.set_gear_texture(width, height, rgba);
     }),
   ]);
   if (devMode && settings) {
@@ -3091,13 +2928,9 @@ async function boot() {
         }
         const remoteState = playerState.frame(renderNow);
         if (remoteState) {
-          const mirror = xrActive ? xrViewer : null;
-          renderRemotePlayers(renderNow, remoteState, delta, mirror);
-          renderAiFrames(renderNow, remoteState, mirror);
+          renderRemotePlayers(renderNow, remoteState, delta);
+          renderAiFrames(renderNow, remoteState);
           viewer.render_remote(remoteState);
-          if (mirror) {
-            mirror.render_remote(remoteState);
-          }
           const telemetry = JSON.parse(driver.telemetry());
           lastSpeedMps = telemetry.speedMps;
           lastRpm = telemetry.rpm;
@@ -3129,16 +2962,6 @@ async function boot() {
         );
         wheel?.updateTelemetry(telemetry);
         updateHud(telemetry);
-        if (xrActive && xrViewer) {
-          const mirrorFrame = localFrameFromViewer(viewer, telemetry, brake);
-          if (mirrorFrame) {
-            try {
-              xrViewer.render_remote(mirrorFrame);
-            } catch (error) {
-              console.warn("VR local car update failed", error);
-            }
-          }
-        }
       }
 
       frames += 1;
