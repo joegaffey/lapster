@@ -11,7 +11,10 @@ import { setupHud } from "../src/ui/hud.ts";
 import { setupMenu } from "../src/ui/menu.ts";
 import { isRaceStateView, type RaceStateView } from "../src/contracts/race-state.ts";
 import { RaceDirector, raceLayoutLength, type RaceView } from "../src/race/race-director.ts";
-import { buildRaceResultRows } from "../src/race/race-results.ts";
+import {
+  buildRaceResultRows,
+  type RaceResultRow,
+} from "../src/race/race-results.ts";
 import { resolveSpectatorSlot } from "../src/race/spectator.ts";
 import { APP_VERSION, BUILD_CHANNEL } from "../src/version.generated.ts";
 import { checkForUpdate } from "../src/update.ts";
@@ -116,7 +119,13 @@ declare global {
     __relay?: RelayClient;
     __driveContactEvents?: number;
     __aiDebug?: AiDebugHistory;
+    __driveRaceOverlay?: DriveRaceOverlayApi;
   }
+}
+
+interface DriveRaceOverlayApi {
+  showResults: () => boolean;
+  state: () => string;
 }
 
 const AUDIO_STORAGE_KEY =
@@ -128,6 +137,7 @@ checkForUpdate();
 const params = new URLSearchParams(window.location.search);
 const devMode = params.has("dev") && params.get("dev") !== "0";
 const aiDebug = params.get("aiDebug") === "1";
+const overlayTestMode = params.get("overlayTest") === "1";
 // Temporary `?aiNoWheels=1` diagnostic: freeze AI suspension travel and wheel
 // steer/spin before rendering to isolate the AI-only visual stutter.
 const aiNoWheels = params.get("aiNoWheels") === "1";
@@ -287,7 +297,7 @@ function resolveAiPace(): number {
 
 const DEFAULT_RACE_LAPS = 3;
 const MIN_RACE_LAPS = 1;
-const MAX_RACE_LAPS = 5;
+const MAX_RACE_LAPS = 10;
 
 function resolveRaceLaps(): number {
   const raw = params.get("laps");
@@ -340,6 +350,8 @@ const raceCountdown = document.querySelector<HTMLElement>("#race-countdown")!;
 const raceResults = document.querySelector<HTMLElement>("#race-results")!;
 const raceResultsRows = document.querySelector<HTMLElement>("#race-results-rows")!;
 const raceRestartButton = document.querySelector<HTMLButtonElement>("#race-results-restart")!;
+const raceOverlay = document.querySelector<HTMLCanvasElement>("#race-overlay")!;
+const raceOverlayCtx = raceOverlay.getContext("2d", { willReadFrequently: true });
 
 const CAMERA_STORAGE_KEY = BUILD_CHANNEL === "dev" ? "lapster.camera.dev.v1" : "lapster.camera.v1";
 const keys = new Set<string>();
@@ -425,6 +437,32 @@ let inputLocked = false;
 let spectatorMode = false;
 let countdownTimers: ReturnType<typeof setTimeout>[] = [];
 let resultsShown = false;
+
+type RaceOverlayCountdownStep = "3" | "2" | "1" | "GO";
+
+type RaceOverlayContent =
+  | { kind: "none" }
+  | { kind: "countdown"; step: RaceOverlayCountdownStep }
+  | { kind: "results"; rows: RaceResultRow[] };
+
+interface XrOverlayApi {
+  set_xr_overlay_texture?: (
+    width: number,
+    height: number,
+    rgba: Uint8Array,
+  ) => void;
+  set_xr_overlay_visible?: (visible: boolean) => void;
+  set_xr_overlay_anchor?: (
+    x: number,
+    y: number,
+    z: number,
+    width: number,
+    height: number,
+  ) => void;
+}
+
+let raceOverlayContent: RaceOverlayContent = { kind: "none" };
+let lastRaceOverlayKey = "none";
 let gearRatios: number[] = [3.48, 2.02, 1.39, 1.0, 0.72, 0.6];
 let maxGear = gearRatios.length;
 let autoShiftCooldown = 0;
@@ -1107,10 +1145,222 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
   }
 }
 
+function xrOverlayApi(): XrOverlayApi | null {
+  return (window.__driveViewer as unknown as XrOverlayApi | undefined) ?? null;
+}
+
+function setXrOverlayVisible(visible: boolean): void {
+  try {
+    xrOverlayApi()?.set_xr_overlay_visible?.(visible);
+  } catch (error) {
+    console.warn("race overlay visibility failed", error);
+  }
+}
+
+function uploadRaceOverlayTexture(): void {
+  const ctx = raceOverlayCtx;
+  const api = xrOverlayApi();
+  if (!ctx || typeof api?.set_xr_overlay_texture !== "function") {
+    return;
+  }
+  try {
+    const image = ctx.getImageData(0, 0, raceOverlay.width, raceOverlay.height);
+    api.set_xr_overlay_texture(
+      raceOverlay.width,
+      raceOverlay.height,
+      new Uint8Array(
+        image.data.buffer,
+        image.data.byteOffset,
+        image.data.byteLength,
+      ),
+    );
+  } catch (error) {
+    console.warn("race overlay texture upload failed", error);
+  }
+}
+
+function drawRaceOverlayCountdown(step: RaceOverlayCountdownStep): void {
+  const ctx = raceOverlayCtx;
+  if (!ctx) {
+    return;
+  }
+  const width = raceOverlay.width;
+  const height = raceOverlay.height;
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = "rgba(8, 10, 13, 0.78)";
+  ctx.fillRect(76, 16, width - 152, height - 32);
+  ctx.strokeStyle = "#3a4350";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(77, 17, width - 154, height - 34);
+
+  const green = step === "GO";
+  const litColor = green ? "#22c55e" : "#ef4444";
+  const housingColor = green ? "#052e16" : "#450a0a";
+  const radius = 22;
+  const gap = 84;
+  const centerX = width / 2;
+  const lampY = 78;
+  for (let index = 0; index < 3; index += 1) {
+    const x = centerX + (index - 1) * gap;
+    ctx.beginPath();
+    ctx.arc(x, lampY, radius, 0, Math.PI * 2);
+    ctx.fillStyle = housingColor;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, lampY, radius - 5, 0, Math.PI * 2);
+    ctx.fillStyle = litColor;
+    ctx.fill();
+  }
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "700 84px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(step, centerX, 176);
+}
+
+function drawRaceOverlayResults(rows: RaceResultRow[]): void {
+  const ctx = raceOverlayCtx;
+  if (!ctx) {
+    return;
+  }
+  const width = raceOverlay.width;
+  const height = raceOverlay.height;
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = "rgba(8, 10, 13, 0.94)";
+  ctx.fillRect(20, 12, width - 40, height - 24);
+  ctx.strokeStyle = "#3a4350";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(21, 13, width - 42, height - 26);
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "700 30px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText("RACE OVER", 44, 44);
+  ctx.strokeStyle = "#2a303a";
+  ctx.beginPath();
+  ctx.moveTo(44, 64);
+  ctx.lineTo(width - 44, 64);
+  ctx.stroke();
+
+  const visibleRows = rows.slice(0, 5);
+  visibleRows.forEach((row, index) => {
+    const y = 86 + index * 30;
+    if (row.name === "You") {
+      ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+      ctx.fillRect(36, y - 13, width - 72, 26);
+    }
+    ctx.font = "18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#8f9bab";
+    ctx.textAlign = "left";
+    ctx.fillText(`P${row.position}`, 48, y);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillText(row.name, 100, y);
+    ctx.fillStyle = "#cbd5e1";
+    ctx.textAlign = "right";
+    ctx.fillText(`${row.laps} ${row.laps === 1 ? "lap" : "laps"}`, 372, y);
+    ctx.fillText(row.timeText, 468, y);
+  });
+
+  if (rows.length > visibleRows.length) {
+    ctx.fillStyle = "#8f9bab";
+    ctx.font = "14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`+${rows.length - visibleRows.length} more`, width - 48, height - 24);
+  }
+}
+
+function raceOverlayKey(content: RaceOverlayContent): string {
+  if (content.kind === "countdown") {
+    return `countdown:${content.step}`;
+  }
+  if (content.kind === "results") {
+    return `results:${content.rows
+      .map((row) => `${row.position}:${row.name}:${row.laps}:${row.timeText}`)
+      .join("|")}`;
+  }
+  return "none";
+}
+
+function applyRaceOverlay(content: RaceOverlayContent): void {
+  raceOverlayContent = content;
+  const key = raceOverlayKey(content);
+  if (key === lastRaceOverlayKey && content.kind !== "none") {
+    return;
+  }
+  lastRaceOverlayKey = key;
+
+  if (content.kind === "none") {
+    raceOverlay.hidden = true;
+    raceOverlay.dataset.state = "none";
+    raceOverlayCtx?.clearRect(0, 0, raceOverlay.width, raceOverlay.height);
+    setXrOverlayVisible(false);
+    return;
+  }
+
+  if (content.kind === "countdown") {
+    drawRaceOverlayCountdown(content.step);
+    raceOverlay.hidden = false;
+    raceOverlay.dataset.state = content.step;
+  } else {
+    drawRaceOverlayResults(content.rows);
+    // Flat race results stay in #race-results; the canvas feeds the XR quad.
+    raceOverlay.hidden = true;
+    raceOverlay.dataset.state = "results";
+  }
+  setXrOverlayVisible(true);
+  uploadRaceOverlayTexture();
+}
+
+function configureRaceOverlayAnchor(target: DriveViewer): void {
+  const api = target as unknown as XrOverlayApi & {
+    cockpit_camera?: () => string;
+  };
+  if (typeof api.set_xr_overlay_anchor !== "function") {
+    return;
+  }
+  let eye: [number, number, number] = [0, 0.55, 0];
+  let point: [number, number, number] = [0, 0.5, -1];
+  try {
+    const shot = JSON.parse(api.cockpit_camera?.() ?? "null") as {
+      eye?: number[];
+      target?: number[];
+    } | null;
+    if (shot && Array.isArray(shot.eye) && Array.isArray(shot.target)) {
+      eye = [shot.eye[0], shot.eye[1], shot.eye[2]];
+      point = [shot.target[0], shot.target[1], shot.target[2]];
+    }
+  } catch (error) {
+    console.warn("cockpit overlay anchor fallback", error);
+  }
+  const dx = point[0] - eye[0];
+  const dy = point[1] - eye[1];
+  const dz = point[2] - eye[2];
+  const length = Math.hypot(dx, dy, dz);
+  const fx = length > 1e-6 ? dx / length : 0;
+  const fy = length > 1e-6 ? dy / length : 0;
+  const fz = length > 1e-6 ? dz / length : -1;
+  try {
+    api.set_xr_overlay_anchor(
+      eye[0] + fx * 0.85,
+      eye[1] + fy * 0.85 - 0.18,
+      eye[2] + fz * 0.85,
+      0.5,
+      0.25,
+    );
+  } catch (error) {
+    console.warn("cockpit overlay anchor unavailable", error);
+  }
+}
+
 function clearRaceResults(): void {
   resultsShown = false;
   raceResults.hidden = true;
   raceResultsRows.replaceChildren();
+  applyRaceOverlay({ kind: "none" });
 }
 
 function showRaceResults(view: RaceView): void {
@@ -1145,6 +1395,7 @@ function showRaceResults(view: RaceView): void {
   }
   raceResults.hidden = false;
   resultsShown = true;
+  applyRaceOverlay({ kind: "results", rows });
 }
 
 function clearCountdownTimers(): void {
@@ -1156,15 +1407,21 @@ function clearCountdownTimers(): void {
 
 function runRaceCountdown(generation: number): void {
   clearCountdownTimers();
-  raceCountdown.hidden = false;
-  raceCountdown.textContent = "3";
-  const step = (delay: number, text: string) => {
+  const setStep = (step: RaceOverlayCountdownStep) => {
+    // The canvas is the visible start-light presentation; keep the DOM label
+    // in sync as hidden text for assistive tech and legacy assertions.
+    raceCountdown.hidden = true;
+    raceCountdown.textContent = step;
+    applyRaceOverlay({ kind: "countdown", step });
+  };
+  setStep("3");
+  const step = (delay: number, text: RaceOverlayCountdownStep) => {
     countdownTimers.push(
       setTimeout(() => {
         if (generation !== raceGeneration) {
           return;
         }
-        raceCountdown.textContent = text;
+        setStep(text);
       }, delay),
     );
   };
@@ -1175,7 +1432,7 @@ function runRaceCountdown(generation: number): void {
       if (generation !== raceGeneration) {
         return;
       }
-      raceCountdown.textContent = "GO";
+      setStep("GO");
       void startRace(generation);
     }, 3_000),
   );
@@ -1186,6 +1443,9 @@ function runRaceCountdown(generation: number): void {
       }
       raceCountdown.hidden = true;
       raceCountdown.textContent = "";
+      if (raceOverlayContent.kind === "countdown") {
+        applyRaceOverlay({ kind: "none" });
+      }
     }, 3_800),
   );
 }
@@ -2005,6 +2265,7 @@ async function boot() {
   if (storedCockpitShot) {
     applyCockpitShot(viewer, storedCockpitShot);
   }
+  configureRaceOverlayAnchor(viewer);
   const initial = JSON.parse(viewer.telemetry());
   const raceView = JSON.parse(viewer.race());
   raceSectorCount =
@@ -2194,6 +2455,23 @@ async function boot() {
     localRace = true;
   }
   window.__driveViewer = driver;
+  if (overlayTestMode) {
+    // Test-only hook: exercise the real showRaceResults/overlay path without
+    // waiting for a full race distance.
+    window.__driveRaceOverlay = {
+      showResults: () => {
+        if (!raceDirector) {
+          return false;
+        }
+        showRaceResults(raceDirector.view());
+        return true;
+      },
+      state: () =>
+        raceOverlayContent.kind === "countdown"
+          ? raceOverlayContent.step
+          : raceOverlayContent.kind,
+    };
+  }
 
   // ---- T3e: Enter VR from the current Drive state -------------------------
   // One dual viewer owns both backends. Entering VR switches that viewer to

@@ -50,6 +50,28 @@ test("race launcher offers only the loop and an AI drivers selector", async ({
   await page.goto("/");
   await expect(page.locator("#race-form .panel-badge")).toHaveCount(0);
 
+  const raceLaps = page.locator("#race-laps");
+  await expect(raceLaps).toBeVisible();
+  await expect(raceLaps).toHaveValue("3");
+  await expect(raceLaps.locator("option")).toHaveCount(10);
+  const lapValues = await raceLaps
+    .locator("option")
+    .evaluateAll((options) =>
+      options.map((option) => (option as HTMLOptionElement).value),
+    );
+  expect(lapValues).toEqual([
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "10",
+  ]);
+
   const raceAi = page.locator("#race-ai");
   await expect(raceAi).toBeVisible();
   await expect(raceAi).toHaveValue("3");
@@ -68,6 +90,39 @@ test("race launcher offers only the loop and an AI drivers selector", async ({
     raceTrack.locator('option[value="loop-spline-point-terrain"]'),
   ).toContainText("Loop Spline");
   await expect(raceTrack).toHaveValue("loop-spline-point-terrain");
+});
+
+test("race launcher persists the lap count and passes it to Drive", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/");
+  const raceLaps = page.locator("#race-laps");
+  await expect(raceLaps).toHaveValue("3");
+
+  await raceLaps.selectOption("7");
+  expect(
+    await page.evaluate(() => localStorage.getItem("lapster.race.laps.v1")),
+  ).toBe("7");
+
+  await page.reload();
+  await expect(page.locator("#race-laps")).toHaveValue("7");
+
+  await page.locator("#race-form button[type=submit]").click();
+  await page.waitForURL(/\/web\/drive\//);
+  expect(new URL(page.url()).searchParams.get("laps")).toBe("7");
+
+  await waitForDrive(page);
+  await expect(page.locator("#viewer-loading")).toBeHidden();
+  await expect(page.locator("#race-panel")).toBeVisible();
+  const drive = await page.evaluate(() => ({
+    error: (window as any).__driveViewerError,
+  }));
+  expect(drive.error).toBeUndefined();
+  await expect(page.locator("#race-lap")).toHaveText("1/7");
+  expect(pageErrors).toEqual([]);
 });
 
 test("drive launcher starts a solo drive on the drift tracks", async ({ page }) => {
@@ -96,6 +151,7 @@ test("drive launcher starts a solo drive on the drift tracks", async ({ page }) 
   expect(drive.telemetry.aiCount).toBe(0);
   await expect(page.locator("#race-panel")).toBeHidden();
   await expect(page.locator("#race-countdown")).toBeHidden();
+  await expect(page.locator("#race-overlay")).toBeHidden();
   await expect(page.locator("#race-results")).toBeHidden();
   expect(pageErrors).toEqual([]);
 });
@@ -113,6 +169,7 @@ test("race launcher starts a three-AI race on the loop", async ({ page }) => {
   expect(url.searchParams.get("track")).toBe("loop-spline-point-terrain");
   expect(url.searchParams.get("race")).toBe("1");
   expect(url.searchParams.get("ai")).toBe("3");
+  expect(url.searchParams.get("laps")).toBe("3");
   expect(
     await page.evaluate(() => localStorage.getItem("lapster.race.track.v1")),
   ).toBe("loop-spline-point-terrain");
@@ -121,8 +178,8 @@ test("race launcher starts a three-AI race on the loop", async ({ page }) => {
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await page.waitForFunction(
     () => {
-      const label = document.querySelector("#race-countdown");
-      return label !== null && !label.hasAttribute("hidden");
+      const overlay = document.querySelector("#race-overlay");
+      return overlay !== null && !overlay.hasAttribute("hidden");
     },
     undefined,
     { timeout: 10_000 },
@@ -137,7 +194,11 @@ test("race launcher starts a three-AI race on the loop", async ({ page }) => {
   expect(drive.telemetry.raceAvailable).toBe(true);
   expect(drive.telemetry.aiCount).toBe(3);
   await expect(page.locator("#race-panel")).toBeVisible();
-  await expect(page.locator("#race-countdown")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(3|2|1|GO)$/,
+  );
   expect(pageErrors).toEqual([]);
 });
 
@@ -155,6 +216,7 @@ test("race launcher uses the selected AI driver count", async ({ page }) => {
   expect(url.searchParams.get("track")).toBe("loop-spline-point-terrain");
   expect(url.searchParams.get("race")).toBe("1");
   expect(url.searchParams.get("ai")).toBe("5");
+  expect(url.searchParams.get("laps")).toBe("3");
 
   await waitForDrive(page);
   await page.waitForFunction(

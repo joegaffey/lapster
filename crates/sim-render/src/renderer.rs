@@ -276,6 +276,28 @@ struct ExternalCamera {
     bind_group: wgpu::BindGroup,
 }
 
+/// T3e spike-only: car-local cockpit texture overlay for the external/XR path.
+///
+/// The page composes start lights and the race-over screen into one RGBA
+/// canvas and uploads it here. The external renderer draws a unit quad with the
+/// supplied car-local model transform after the scene. The flat WebGPU path has
+/// no overlay resources and never draws it.
+#[allow(dead_code)] // Only reachable from `render_external` / the XR wrapper.
+struct Overlay {
+    pipeline: wgpu::RenderPipeline,
+    model_buffer: wgpu::Buffer,
+    model_bind_group: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
+    /// Texture bind group layout, cloned so the texture can be recreated
+    /// without borrowing the whole renderer.
+    layout: wgpu::BindGroupLayout,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    visible: bool,
+}
+
 /// T3c spike-only: cheap, non-authoritative per-frame draw statistics.
 ///
 /// The surface `render()` path discards these; `render_external()` returns them
@@ -312,6 +334,9 @@ pub struct Renderer {
     external_cameras: Vec<ExternalCamera>,
     #[allow(dead_code)] // Only used by the not-yet-wired external seam.
     last_external_stats: PassStats,
+    /// T3e spike-only: external/XR-only cockpit overlay resources.
+    #[allow(dead_code)] // Only used by the external seam.
+    overlay: Option<Overlay>,
     depth_view: wgpu::TextureView,
     msaa_color_view: Option<wgpu::TextureView>,
     sample_count: u32,
@@ -947,6 +972,74 @@ impl Renderer {
             format,
             sample_count,
         );
+        // T3e spike-only: the car-local cockpit overlay is external/XR-only, so
+        // the flat renderer allocates no overlay pipeline or texture.
+        let overlay = if external {
+            let overlay_pipeline_layout =
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("xr overlay pipeline layout"),
+                    bind_group_layouts: &[
+                        Some(&camera_bind_group_layout),
+                        Some(&model_bind_group_layout),
+                        Some(&texture_bind_group_layout),
+                    ],
+                    immediate_size: 0,
+                });
+            let pipeline = create_overlay_pipeline(
+                &device,
+                &shader,
+                &overlay_pipeline_layout,
+                format,
+                sample_count,
+            );
+            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("xr overlay sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                ..Default::default()
+            });
+            let texture = create_overlay_texture(&device, 1, 1);
+            write_overlay_texture(&queue, &texture, 1, 1, &[0, 0, 0, 0]);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group =
+                create_overlay_bind_group(&device, &texture_bind_group_layout, &sampler, &view);
+            let model_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("xr overlay model"),
+                contents: bytemuck::bytes_of(&ModelUniform {
+                    model: Mat4::IDENTITY.to_cols_array_2d(),
+                    alpha: [1.0, 0.0, 0.0, 0.0],
+                    emissive: [0.0; 4],
+                    flags: [0.0; 4],
+                }),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let model_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("xr overlay model bind group"),
+                layout: &model_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: model_buffer.as_entire_binding(),
+                }],
+            });
+            Some(Overlay {
+                pipeline,
+                model_buffer,
+                model_bind_group,
+                sampler,
+                layout: texture_bind_group_layout.clone(),
+                texture,
+                bind_group,
+                width: 1,
+                height: 1,
+                visible: false,
+            })
+        } else {
+            None
+        };
         let particle_pipeline =
             create_particle_pipeline(&device, &camera_bind_group_layout, format, sample_count);
         let (particle_vertex_buffer, particle_index_buffer, particle_index_count) =
@@ -1030,6 +1123,7 @@ impl Renderer {
             external_depth: None,
             external_cameras,
             last_external_stats: PassStats::default(),
+            overlay,
             depth_view,
             msaa_color_view,
             sample_count,
@@ -1224,6 +1318,76 @@ impl Renderer {
     #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
     pub fn outline_enabled(&self) -> bool {
         self.outline_enabled
+    }
+
+    /// T3e spike-only: upload the car-local cockpit overlay texture used by the
+    /// external/XR pass.
+    ///
+    /// This is a no-op on the flat WebGPU path, which owns no overlay
+    /// resources. The page calls it only when its 2D canvas changes, so the
+    /// upload never happens per frame.
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn set_xr_overlay_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), JsValue> {
+        let Some(overlay) = self.overlay.as_mut() else {
+            return Ok(());
+        };
+        if width == 0 || height == 0 {
+            return Err(JsValue::from_str("overlay texture has zero size"));
+        }
+        let max = self.device.limits().max_texture_dimension_2d;
+        if width > max || height > max {
+            return Err(JsValue::from_str("overlay texture exceeds device limits"));
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|texels| texels.checked_mul(4))
+            .ok_or_else(|| JsValue::from_str("overlay texture size overflows"))?;
+        if rgba.len() != expected {
+            return Err(JsValue::from_str(
+                "overlay texture length must be width * height * 4",
+            ));
+        }
+        if overlay.width != width || overlay.height != height {
+            let texture = create_overlay_texture(&self.device, width, height);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group =
+                create_overlay_bind_group(&self.device, &overlay.layout, &overlay.sampler, &view);
+            overlay.texture = texture;
+            overlay.bind_group = bind_group;
+            overlay.width = width;
+            overlay.height = height;
+        }
+        write_overlay_texture(&self.queue, &overlay.texture, width, height, rgba);
+        Ok(())
+    }
+
+    /// T3e spike-only: show or hide the external/XR cockpit overlay.
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn set_xr_overlay_visible(&mut self, visible: bool) {
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.visible = visible;
+        }
+    }
+
+    /// T3e spike-only: place the overlay quad with a car-local world transform.
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn set_xr_overlay_transform(&mut self, model: Mat4) {
+        let Some(overlay) = self.overlay.as_ref() else {
+            return;
+        };
+        let uniform = ModelUniform {
+            model: model.to_cols_array_2d(),
+            alpha: [1.0, 0.0, 0.0, 0.0],
+            emissive: [0.0; 4],
+            flags: [0.0; 4],
+        };
+        self.queue
+            .write_buffer(&overlay.model_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 
     pub fn set_grass_density(&mut self, density: f32) {
@@ -1966,6 +2130,58 @@ impl Renderer {
         stats
     }
 
+    /// T3e spike-only: draw the external/XR overlay quad after the scene.
+    ///
+    /// The pass loads the existing colour (no depth attachment, no scene
+    /// re-render, no readback) and uses alpha blending so transparent canvas
+    /// pixels leave the scene untouched.
+    #[allow(dead_code)] // Only reached from `render_external`.
+    fn encode_overlay_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        camera_bind_group: &wgpu::BindGroup,
+        viewport: Option<[f32; 4]>,
+    ) -> Option<PassStats> {
+        let overlay = self.overlay.as_ref()?;
+        if !overlay.visible {
+            return None;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("xr overlay pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if let Some(vp) = viewport {
+            let x = vp[0].max(0.0);
+            let y = vp[1].max(0.0);
+            let width = vp[2].max(1.0);
+            let height = vp[3].max(1.0);
+            pass.set_viewport(x, y, width, height, 0.0, 1.0);
+            pass.set_scissor_rect(x as u32, y as u32, width as u32, height as u32);
+        }
+        pass.set_pipeline(&overlay.pipeline);
+        pass.set_bind_group(0, camera_bind_group, &[]);
+        pass.set_bind_group(1, &overlay.model_bind_group, &[]);
+        pass.set_bind_group(2, &overlay.bind_group, &[]);
+        pass.draw(0..6, 0..1);
+        Some(PassStats {
+            draws: 1,
+            triangles: 2,
+        })
+    }
+
     fn base_camera_uniform(&self, width: u32, height: u32) -> CameraUniform {
         let (garage_ambient, garage_params, spot_lights) = self.garage_uniforms();
         camera_uniform(
@@ -2123,6 +2339,19 @@ impl Renderer {
             );
             stats.draws += view_stats.draws;
             stats.triangles += view_stats.triangles;
+        }
+        // T3e spike-only: one alpha-blended overlay pass per eye after the
+        // scene. It loads the existing colour and attaches no depth target.
+        for (index, view) in views.iter().enumerate() {
+            if let Some(overlay_stats) = self.encode_overlay_pass(
+                &mut encoder,
+                color_view,
+                &self.external_cameras[index].bind_group,
+                Some(view.viewport),
+            ) {
+                stats.draws += overlay_stats.draws;
+                stats.triangles += overlay_stats.triangles;
+            }
         }
 
         self.queue.submit(Some(encoder.finish()));
@@ -4243,6 +4472,118 @@ struct Pipelines {
     outline: wgpu::RenderPipeline,
     transparent: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
+}
+
+/// T3e spike-only: external/XR overlay pipeline. No depth state and alpha
+/// blending; the overlay is drawn in its own load-only colour pass.
+fn create_overlay_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("xr overlay pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_overlay"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_overlay"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_overlay_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("xr overlay texture"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        // Keep the canvas's sRGB-encoded bytes as-is so the overlay matches the
+        // scene shader's `linear_to_srgb` output on the Rgba8Unorm XR target.
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn write_overlay_texture(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn create_overlay_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("xr overlay texture bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

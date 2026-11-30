@@ -251,6 +251,35 @@ impl RendererSet {
         }
     }
 
+    /// T3e spike-only: upload the cockpit overlay texture to the external
+    /// renderer only. The flat WebGPU backend keeps no overlay resources.
+    pub fn set_xr_overlay_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), JsValue> {
+        match self.external.as_mut() {
+            Some(renderer) => renderer.set_xr_overlay_texture(width, height, rgba),
+            None => Ok(()),
+        }
+    }
+
+    /// T3e spike-only: toggle the external/XR cockpit overlay.
+    pub fn set_xr_overlay_visible(&mut self, visible: bool) {
+        if let Some(renderer) = self.external.as_mut() {
+            renderer.set_xr_overlay_visible(visible);
+        }
+    }
+
+    /// T3e spike-only: place the external/XR overlay with a car-local world
+    /// transform. The flat WebGPU backend ignores it.
+    pub fn set_xr_overlay_transform(&mut self, model: Mat4) {
+        if let Some(renderer) = self.external.as_mut() {
+            renderer.set_xr_overlay_transform(model);
+        }
+    }
+
     // ---- shared scene / display state (fanned out to both backends) -------
 
     pub fn resize(&mut self, width: f32, height: f32) {

@@ -35,6 +35,7 @@ test("default demos use skidpad and the rx7 without url params", async ({ page }
   await expect(page.locator("#race-panel")).toBeHidden();
   await expect(page.getByTestId("race-ai")).toBeHidden();
   await expect(page.locator("#race-countdown")).toBeHidden();
+  await expect(page.locator("#race-overlay")).toBeHidden();
   await expect(page.locator("#race-results")).toBeHidden();
 
   await page.goto("/web/garage/");

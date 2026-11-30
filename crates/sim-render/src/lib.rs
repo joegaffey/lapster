@@ -2224,6 +2224,12 @@ pub struct DriveViewer {
     collision_debug: bool,
     #[cfg(feature = "xr-external")]
     xr_target: Option<crate::external::ExternalTarget>,
+    /// T3e spike-only: optional car-local anchor (centre) for the XR overlay.
+    #[cfg(feature = "xr-external")]
+    xr_overlay_anchor: Option<[f32; 3]>,
+    /// T3e spike-only: overlay panel width/height in car-local metres.
+    #[cfg(feature = "xr-external")]
+    xr_overlay_panel: [f32; 2],
 }
 
 #[wasm_bindgen]
@@ -2624,6 +2630,10 @@ impl DriveViewer {
             collision_debug: false,
             #[cfg(feature = "xr-external")]
             xr_target: None,
+            #[cfg(feature = "xr-external")]
+            xr_overlay_anchor: None,
+            #[cfg(feature = "xr-external")]
+            xr_overlay_panel: [0.5, 0.32],
         };
         drive.renderers.set_shadow_tuning(&drive.tuning.shadows);
         drive
@@ -4072,6 +4082,21 @@ impl DriveViewer {
             });
         }
 
+        // T3e spike-only: anchor the 2D overlay to the car/cockpit, not the
+        // headset. The page uploads the canvas texture separately, only when it
+        // changes; this transform is cheap and updated per XR frame.
+        let (car_position, car_rotation) = self.visual_pose();
+        let anchor = self
+            .xr_overlay_anchor
+            .map(Vec3::from_array)
+            .unwrap_or_else(|| default_xr_overlay_anchor(&self.tuning.camera.cockpit));
+        let panel = self.xr_overlay_panel;
+        let overlay_model = Mat4::from_translation(car_position)
+            * Mat4::from_quat(car_rotation)
+            * Mat4::from_translation(anchor)
+            * Mat4::from_scale(Vec3::new(panel[0], panel[1], 1.0));
+        self.renderers.set_xr_overlay_transform(overlay_model);
+
         crate::external::ExternalTarget::ensure(
             &mut self.xr_target,
             self.renderers.device(),
@@ -4088,6 +4113,51 @@ impl DriveViewer {
         self.renderers
             .render_external(target.view(), width, height, &views, true)?;
         Ok(self.renderers.external_state())
+    }
+
+    /// T3e spike-only: upload the page-composed cockpit overlay canvas.
+    ///
+    /// `rgba` is width * height * 4 bytes from the page's 2D canvas. The page
+    /// calls this only when the canvas changes; the external renderer keeps the
+    /// last upload. The flat renderer ignores it.
+    pub fn set_xr_overlay_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), JsValue> {
+        self.renderers.set_xr_overlay_texture(width, height, rgba)
+    }
+
+    /// T3e spike-only: show or hide the cockpit overlay in the XR pass.
+    pub fn set_xr_overlay_visible(&mut self, visible: bool) {
+        self.renderers.set_xr_overlay_visible(visible);
+    }
+
+    /// T3e spike-only: place the overlay with a car-local anchor and panel size
+    /// (metres). The default sits just in front of and below the cockpit eye,
+    /// facing the driver.
+    pub fn set_xr_overlay_anchor(
+        &mut self,
+        x: f32,
+        y: f32,
+        z: f32,
+        width: f32,
+        height: f32,
+    ) -> Result<(), JsValue> {
+        if ![x, y, z, width, height]
+            .iter()
+            .all(|value| value.is_finite())
+            || width <= 0.0
+            || height <= 0.0
+        {
+            return Err(JsValue::from_str(
+                "overlay anchor/size must be finite and positive",
+            ));
+        }
+        self.xr_overlay_anchor = Some([x, y, z]);
+        self.xr_overlay_panel = [width, height];
+        Ok(())
     }
 
     /// Whether this viewer was built for external/XR presentation.
@@ -4144,6 +4214,22 @@ fn xr_reference_json(
         },
     })
     .to_string()
+}
+
+/// T3e spike-only: default car-local overlay anchor just in front of the
+/// cockpit eye and below the road sight line. Uses the cockpit shot so a
+/// calibrated eye still gets a sensible default.
+#[cfg(feature = "xr-external")]
+fn default_xr_overlay_anchor(shot: &CameraShot) -> Vec3 {
+    let eye = Vec3::from_array(shot.eye);
+    let target = Vec3::from_array(shot.target);
+    let forward = (target - eye).normalize_or_zero();
+    let forward = if forward.length_squared() < 1e-6 {
+        Vec3::NEG_Z
+    } else {
+        forward
+    };
+    eye + forward * 0.85 - Vec3::Y * 0.18
 }
 
 /// Picks the camera pose, preferring a valid spectator remote rig.
