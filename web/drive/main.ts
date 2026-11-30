@@ -2279,6 +2279,8 @@ async function boot() {
   let xrRecenterPending = false;
   let xrOffsetUnsupported = false;
   let xrDefaultCockpitShot: CockpitShot | null = null;
+  let xrGrassTexture = true;
+  let xrGrassShader = false;
   const dialTextures: {
     speedometer: DialTexture | null;
     rpm: DialTexture | null;
@@ -2317,6 +2319,30 @@ async function boot() {
     enterVrButton.hidden = !supported;
     enterVrButton.disabled = !supported;
     enterVrButton.textContent = supported ? "Enter VR" : "VR unavailable";
+  }
+
+  function setFlatRenderPaused(paused: boolean): void {
+    const target = viewer as DriveViewer & {
+      set_render_paused?: (paused: boolean) => void;
+    };
+    target.set_render_paused?.(paused);
+  }
+
+  function pauseFlatPresentation(): void {
+    setFlatRenderPaused(true);
+    canvas.style.visibility = "hidden";
+    console.log("[vr] flat presentation paused");
+  }
+
+  function resumeFlatPresentation(): void {
+    setFlatRenderPaused(false);
+    canvas.style.visibility = "";
+    console.log("[vr] flat presentation resumed");
+  }
+
+  function applyGrassSettingsTo(target: DriveViewer): void {
+    target.set_grass_texture_enabled(xrGrassTexture);
+    target.set_grass_shader_enabled(xrGrassShader);
   }
 
   // Shift the XR reference space so the cockpit eye sits at the current headset
@@ -2457,6 +2483,7 @@ async function boot() {
       xrGl = gl;
       xrViewer = external;
     }
+    applyGrassSettingsTo(external);
     // Seed every session entry from the current flat Drive state.
     external.set_body_visible(bodyVisible);
     external.set_racing_line_visible(false);
@@ -2548,6 +2575,7 @@ async function boot() {
     status.className = "status ready";
     lastFrame = performance.now() / 1000;
     console.log("[vr] session ended");
+    resumeFlatPresentation();
     scheduleFlatFrame();
   }
 
@@ -2618,6 +2646,7 @@ async function boot() {
       xrRecenterPending = true;
       xrOffsetUnsupported = false;
       lastFrame = performance.now() / 1000;
+      pauseFlatPresentation();
       session.requestAnimationFrame(xrFrame);
       session.addEventListener("end", onXrEnd, { once: true });
       status.textContent = "VR";
@@ -2641,6 +2670,7 @@ async function boot() {
       setEnterVrAvailability(true);
       status.textContent = "ready";
       status.className = "status ready";
+      resumeFlatPresentation();
       scheduleFlatFrame();
       throw error;
     }
@@ -2800,6 +2830,11 @@ async function boot() {
       autoGears = next.autoGears;
       autoClutch = next.autoClutch;
       playerSteeringRate = next.steeringRate;
+      xrGrassTexture = next.grassTexture;
+      xrGrassShader = next.grassShader;
+      if (xrViewer) {
+        applyGrassSettingsTo(xrViewer);
+      }
     },
     onRenderScale: (scale) => {
       renderScale = scale;
@@ -2808,6 +2843,11 @@ async function boot() {
       }
     },
   });
+  if (settings) {
+    const initialGrass = settings.get();
+    xrGrassTexture = initialGrass.grassTexture;
+    xrGrassShader = initialGrass.grassShader;
+  }
   setupAiAudioControl();
   await Promise.all([
     loadDialTexture("speedometer.png", (width, height, rgba) => {
