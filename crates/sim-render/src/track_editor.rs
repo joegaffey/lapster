@@ -47,16 +47,11 @@ const RACING_LINE_PROFILE: [f32; 7] = [-1.0, -0.8, -0.5, 0.0, 0.5, 0.8, 1.0];
 const EDGE_LINE_WHITE_MATERIAL: u16 = 13;
 const EDGE_LINE_YELLOW_MATERIAL: u16 = 14;
 const EDGE_LINE_LIFT: f32 = 0.025;
-const EDGE_LINE_WHITE_WIDTH: f32 = 0.20;
-const EDGE_LINE_YELLOW_WIDTH: f32 = 0.14;
-const EDGE_LINE_INSET: f32 = 0.20;
-const EDGE_LINE_GAP: f32 = 0.10;
-const EDGE_LINE_WHITE_CENTER: f32 =
-    ASPHALT_HALF_WIDTH - EDGE_LINE_INSET - EDGE_LINE_WHITE_WIDTH * 0.5;
-const EDGE_LINE_YELLOW_CENTER: f32 = EDGE_LINE_WHITE_CENTER
-    - EDGE_LINE_WHITE_WIDTH * 0.5
-    - EDGE_LINE_GAP
-    - EDGE_LINE_YELLOW_WIDTH * 0.5;
+// One thin line per side, hugging the asphalt edge. A 0.05 m inset and
+// 0.14 m width leave only 0.05 m of tarmac outside each line.
+const EDGE_LINE_WIDTH: f32 = 0.14;
+const EDGE_LINE_INSET: f32 = 0.05;
+const EDGE_LINE_CENTER: f32 = ASPHALT_HALF_WIDTH - EDGE_LINE_INSET - EDGE_LINE_WIDTH * 0.5;
 const EDGE_LINE_WHITE_COLOR: [f32; 3] = [0.92, 0.92, 0.92];
 const EDGE_LINE_YELLOW_COLOR: [f32; 3] = [0.95, 0.78, 0.12];
 const TARMAC_TEXTURE_INDEX: u32 = 1;
@@ -2649,32 +2644,16 @@ fn build_editor_track(
         racing_line,
         false,
     );
-    for (name, offset, half_width, color, material) in [
+    for (name, offset, color, material) in [
         (
             "edge_line_white_left",
-            -EDGE_LINE_WHITE_CENTER,
-            EDGE_LINE_WHITE_WIDTH * 0.5,
+            -EDGE_LINE_CENTER,
             EDGE_LINE_WHITE_COLOR,
             EDGE_LINE_WHITE_MATERIAL,
-        ),
-        (
-            "edge_line_white_right",
-            EDGE_LINE_WHITE_CENTER,
-            EDGE_LINE_WHITE_WIDTH * 0.5,
-            EDGE_LINE_WHITE_COLOR,
-            EDGE_LINE_WHITE_MATERIAL,
-        ),
-        (
-            "edge_line_yellow_left",
-            -EDGE_LINE_YELLOW_CENTER,
-            EDGE_LINE_YELLOW_WIDTH * 0.5,
-            EDGE_LINE_YELLOW_COLOR,
-            EDGE_LINE_YELLOW_MATERIAL,
         ),
         (
             "edge_line_yellow_right",
-            EDGE_LINE_YELLOW_CENTER,
-            EDGE_LINE_YELLOW_WIDTH * 0.5,
+            EDGE_LINE_CENTER,
             EDGE_LINE_YELLOW_COLOR,
             EDGE_LINE_YELLOW_MATERIAL,
         ),
@@ -2683,7 +2662,7 @@ fn build_editor_track(
             &mut visual,
             name,
             material,
-            edge_marking_ribbon(&points, offset, half_width, color),
+            edge_marking_ribbon(&points, offset, EDGE_LINE_WIDTH * 0.5, color),
             false,
         );
     }
@@ -6147,40 +6126,30 @@ mod tests {
                 "edge_line_white_left",
                 "edge_line_white",
                 -1.0,
-                EDGE_LINE_WHITE_CENTER,
-                EDGE_LINE_WHITE_WIDTH,
-            ),
-            (
-                "edge_line_white_right",
-                "edge_line_white",
-                1.0,
-                EDGE_LINE_WHITE_CENTER,
-                EDGE_LINE_WHITE_WIDTH,
-            ),
-            (
-                "edge_line_yellow_left",
-                "edge_line_yellow",
-                -1.0,
-                EDGE_LINE_YELLOW_CENTER,
-                EDGE_LINE_YELLOW_WIDTH,
+                EDGE_LINE_CENTER,
+                EDGE_LINE_WIDTH,
             ),
             (
                 "edge_line_yellow_right",
                 "edge_line_yellow",
                 1.0,
-                EDGE_LINE_YELLOW_CENTER,
-                EDGE_LINE_YELLOW_WIDTH,
+                EDGE_LINE_CENTER,
+                EDGE_LINE_WIDTH,
             ),
         ];
-        assert_eq!(
-            track
-                .visual
-                .meshes
-                .iter()
-                .filter(|mesh| mesh.name.starts_with("edge_line_"))
-                .count(),
-            lines.len()
-        );
+        let edge_meshes: Vec<_> = track
+            .visual
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.name.starts_with("edge_line_"))
+            .collect();
+        assert_eq!(edge_meshes.len(), lines.len());
+        assert!(!edge_meshes
+            .iter()
+            .any(|mesh| mesh.name == "edge_line_white_right"));
+        assert!(!edge_meshes
+            .iter()
+            .any(|mesh| mesh.name == "edge_line_yellow_left"));
         for (name, material_name, side, offset, width) in lines {
             let index = track
                 .visual
@@ -6215,6 +6184,11 @@ mod tests {
                     assert!(
                         (lateral - expected_lateral).abs() <= width * 0.5 + 1e-5,
                         "{name} vertex lateral {lateral} outside its ribbon"
+                    );
+                    let outer_tarmac = ASPHALT_HALF_WIDTH - (expected_lateral.abs() + width * 0.5);
+                    assert!(
+                        outer_tarmac <= 0.06,
+                        "{name} leaves too much tarmac outside: {outer_tarmac}"
                     );
                     let t = ((lateral + ASPHALT_HALF_WIDTH) / (2.0 * ASPHALT_HALF_WIDTH))
                         .clamp(0.0, 1.0);
