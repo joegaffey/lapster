@@ -9,9 +9,6 @@ permission:
     "web/**": allow
     "web/track-ed-src/**": deny
     "web/track-import/**": deny
-    "web/track-editor/**": deny
-    "web/tests/track-editor.spec.ts": deny
-    "web/tests/editor-drive.spec.ts": deny
     "web/tests/track-import.spec.ts": deny
     "web/tests/track-ed*.spec.ts": deny
     "web/src/types/asset-layout*": deny

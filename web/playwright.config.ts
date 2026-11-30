@@ -8,15 +8,6 @@ const fastArgs = [
   "--disable-dev-shm-usage",
 ];
 
-const trackEditorArgs = process.env.CI
-  ? [
-      "--use-gl=angle",
-      "--use-angle=swiftshader-webgl",
-      "--enable-unsafe-swiftshader",
-      "--disable-dev-shm-usage",
-    ]
-  : fastArgs;
-
 export default defineConfig({
   testDir: "./tests",
   testMatch: /.*\.spec\.ts/,
@@ -31,13 +22,7 @@ export default defineConfig({
   },
   projects: [
     {
-      name: "track-editor",
-      testMatch: /track-editor\.spec\.ts/,
-      use: { launchOptions: { args: trackEditorArgs } },
-    },
-    {
       name: "default",
-      testIgnore: /track-editor\.spec\.ts/,
       use: { launchOptions: { args: fastArgs } },
     },
   ],

@@ -60,7 +60,6 @@ wasm-bindgen --target web --out-dir web/pkg/track-pack target/wasm32-unknown-unk
 mv web/pkg/track-pack/track_pack_wasm_bg.wasm.opt web/pkg/track-pack/track_pack_wasm_bg.wasm
 
 npx esbuild web/track-viewer/main.ts --bundle --format=esm --outfile=web/track-viewer/main.js --external:../pkg/*
-npx esbuild web/track-editor/main.ts --bundle --format=esm --outfile=web/track-editor/main.js --external:../pkg/*
 npx esbuild web/style-spike/main.ts --bundle --format=esm --outfile=web/style-spike/main.js --external:../pkg/*
 npx esbuild web/garage/main.ts --bundle --format=esm --outfile=web/garage/main.js --external:../pkg/*
 npx esbuild web/drive/main.ts --bundle --format=esm --outfile=web/drive/main.js --external:../pkg/*

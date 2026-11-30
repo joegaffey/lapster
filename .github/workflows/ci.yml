@@ -167,40 +167,6 @@ jobs:
           --grep "drive viewer settles and accepts keyboard input|garage viewer renders the car on the track|default demos use skidpad and the rx7 without url params|pwa installs a service worker and enables cross-origin isolation|track viewer camera orbit"
           --grep-invert "WebGL2 fallback"
 
-  web-editor:
-    needs: changes
-    if: needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    name: web-editor smoke
-    env:
-      PLAYWRIGHT_WORKERS: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - name: Install wasm-bindgen
-        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Install web dependencies
-        working-directory: web
-        run: npm ci
-      - name: Install Playwright Chromium
-        working-directory: web
-        run: npx playwright install --with-deps chromium
-      - name: Browser tests
-        working-directory: web
-        env:
-          CI: "true"
-        run: >-
-          npm run test:viewer -- --project=track-editor
-          --grep "renders the procedural example track|kerb spans can be trimmed and rebuilt|editing a kerb segment preserves the camera view|track editor boots the @6 single-section B-spline loop|clicking the road inserts and selects a new point|editor modes switch and gate point editing"
-
   track-ed:
     needs: changes
     if: needs.changes.outputs.track_ed == 'true' || github.event_name == 'workflow_dispatch'
@@ -288,14 +254,13 @@ jobs:
       - rust
       - web
       - web-smoke
-      - web-editor
       - track-ed
       - track-ed-hosted
     runs-on: ubuntu-latest
     steps:
       - name: Require successful or intentionally skipped jobs
         run: |
-          echo "changes=${{ needs.changes.result }} policy=${{ needs.policy.result }} rust=${{ needs.rust.result }} web=${{ needs.web.result }} web-smoke=${{ needs['web-smoke'].result }} web-editor=${{ needs['web-editor'].result }} track-ed=${{ needs['track-ed'].result }} track-ed-hosted=${{ needs['track-ed-hosted'].result }}"
+          echo "changes=${{ needs.changes.result }} policy=${{ needs.policy.result }} rust=${{ needs.rust.result }} web=${{ needs.web.result }} web-smoke=${{ needs['web-smoke'].result }} track-ed=${{ needs['track-ed'].result }} track-ed-hosted=${{ needs['track-ed-hosted'].result }}"
           case "${{ needs.changes.result }}" in
             success|skipped) ;;
             *) echo "changes=${{ needs.changes.result }}"; exit 1 ;;
@@ -312,10 +277,6 @@ jobs:
           case "${{ needs['web-smoke'].result }}" in
             success|skipped) ;;
             *) echo "web-smoke=${{ needs['web-smoke'].result }}"; exit 1 ;;
-          esac
-          case "${{ needs['web-editor'].result }}" in
-            success|skipped) ;;
-            *) echo "web-editor=${{ needs['web-editor'].result }}"; exit 1 ;;
           esac
           case "${{ needs['track-ed'].result }}" in
             success|skipped) ;;

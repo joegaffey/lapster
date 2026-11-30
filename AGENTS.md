@@ -54,7 +54,7 @@ Full detail: `agents/contracts.md`.
 | `assets` | `crates/sim-asset/**`, `crates/asset-compiler/**`, `crates/track-pack/**`, `crates/track-pack-wasm/**`, `tools/speed-dreams/**`, `fixtures/**` | `cargo test -p sim-asset -p asset-compiler -p track-pack`, clippy |
 | `multiplayer` | `crates/relay-server/**` except `protocol.rs` | `cargo test -p relay-server`, clippy |
 | `web` | `web/**` except editor-owned paths, the three contract files and generated outputs | `npm --prefix web test`, `npm --prefix web run test:viewer` |
-| `editor` | `web/track-ed-src/**`, `web/track-import/**`, `web/track-editor/**`, editor browser specs | `npm --prefix web/track-ed-src test`, `npm --prefix web/track-ed-src run build`, `npm --prefix web test` |
+| `editor` | `web/track-ed-src/**`, `web/track-import/**`, editor browser specs | `npm --prefix web/track-ed-src test`, `npm --prefix web/track-ed-src run build`, `npm --prefix web test` |
 
 ## Review
 
@@ -165,8 +165,9 @@ Do not skip web tests for wasm crates (`sim-types`, `sim-asset`, `sim-core`,
 `sim-render`, `sim-worker`, `track-pack-wasm`) or `fixtures/**`; the viewer
 tests exercise them.
 
-PR CI runs a three-test `track-editor` smoke subset. Run the full editor suite
-on demand with `npm --prefix web run test:viewer -- --project=track-editor`.
+PR CI runs the hosted track-ed smoke when editor or web paths change. Run the
+full editor suite on demand with `npm --prefix web/track-ed-src test` and
+`npm --prefix web run test:viewer -- tests/track-ed-hosted.spec.ts`.
 
 CI excludes the two WebGL2 fallback browser tests. Run them before any external
 commit or push:
@@ -215,7 +216,7 @@ Never read: `target/`, `web/node_modules/`, `web/track-ed-src/node_modules/`,
 `web/track-ed/`, `web/.cache/`, `dist/`, `fixtures/real/`, `web/test-results/`,
 `web/playwright-report/`, `**/*.kn5`, `**/*.log`, `.env*`,
 `web/src/version.generated.ts`, `web/version.json`, generated
-`web/{drive,garage,multiplayer,track-viewer,track-editor,style-spike}/main.js`,
+`web/{drive,garage,multiplayer,track-viewer,style-spike}/main.js`,
 `web/worker/physics-worker.js`, `web/audio/combustion-worklet.js`,
 `Cargo.lock`, `package-lock.json`, `web/track-ed-src/package-lock.json`.
 

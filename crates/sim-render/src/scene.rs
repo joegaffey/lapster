@@ -13,6 +13,9 @@ use crate::camera::Camera;
 
 const BACKGROUND_TERRAIN_COLOR: [f32; 3] = [0.12, 0.16, 0.22];
 
+/// Default track blend mode: soft (smoothstep) at the dirt/grass edge.
+pub const DEFAULT_TRACK_BLEND: f32 = 2.0;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct MeshVertex {
@@ -312,7 +315,7 @@ impl Scene {
             let is_tree_card = mesh_ref.name.starts_with("tree_cards");
             let track_blend = material
                 .is_some_and(|material| material.name.to_ascii_lowercase().contains("dither"))
-                .then_some(3.0);
+                .then_some(DEFAULT_TRACK_BLEND);
             let material_texture = material
                 .and_then(|material| material.base_color_texture)
                 .map(|index| index as usize);
