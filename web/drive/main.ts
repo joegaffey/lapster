@@ -2601,17 +2601,15 @@ async function boot() {
   let xrFrameCount = 0;
   let xrRecenterPending = false;
   let xrOffsetUnsupported = false;
-  // Snapshot the flat user's presentation so XR can force the cockpit view with
-  // the racing line hidden, then restore it exactly when XR ends or fails.
+  // Snapshot the flat user's presentation so XR can force the cockpit view,
+  // then restore it exactly when XR ends or fails.
   let xrPresentationRestore: {
     cameraMode: CameraMode;
-    racingLineVisible: boolean | undefined;
   } | null = null;
 
   function saveXrPresentationState(): void {
     xrPresentationRestore = {
       cameraMode,
-      racingLineVisible: viewer.racing_line_visible?.(),
     };
   }
 
@@ -2622,9 +2620,6 @@ async function boot() {
     }
     xrPresentationRestore = null;
     setCameraMode(restore.cameraMode);
-    if (typeof restore.racingLineVisible === "boolean") {
-      viewer.set_racing_line_visible(restore.racingLineVisible);
-    }
   }
 
   function setEnterVrAvailability(supported: boolean) {
@@ -2874,7 +2869,6 @@ async function boot() {
       lastFrame = performance.now() / 1000;
       saveXrPresentationState();
       setCameraMode("cockpit");
-      viewer.set_racing_line_visible(false);
       pauseFlatPresentation();
       session.requestAnimationFrame(xrFrame);
       session.addEventListener("end", onXrEnd, { once: true });
