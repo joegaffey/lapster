@@ -12,8 +12,13 @@ async function waitForDrive(page: import("@playwright/test").Page) {
 async function waitForCountdown(page: import("@playwright/test").Page) {
   await page.waitForFunction(
     () => {
-      const label = document.querySelector("#race-countdown");
-      return label !== null && !label.hasAttribute("hidden");
+      const overlay = document.querySelector("#race-overlay");
+      if (overlay === null || overlay.hasAttribute("hidden")) {
+        return false;
+      }
+      return /^(3|2|1|GO)$/.test(
+        overlay.getAttribute("data-state") ?? "",
+      );
     },
     undefined,
     { timeout: 10_000 },
@@ -25,8 +30,12 @@ async function waitForCountdownFinished(
 ) {
   await page.waitForFunction(
     () => {
-      const label = document.querySelector("#race-countdown");
-      return label !== null && label.hasAttribute("hidden");
+      const overlay = document.querySelector("#race-overlay");
+      return (
+        overlay !== null &&
+        overlay.hasAttribute("hidden") &&
+        (overlay.getAttribute("data-state") ?? "none") === "none"
+      );
     },
     undefined,
     { timeout: 15_000 },
@@ -187,15 +196,19 @@ test("launcher opens race-loop with the race layout available", async ({ page })
   await expect(page.locator("#viewer-loading")).toBeHidden();
 
   await waitForCountdown(page);
-  await expect(page.locator("#race-countdown")).toHaveText(/^(3|2|1|GO)$/);
+  await expect(page.locator("#race-overlay")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(3|2|1|GO)$/,
+  );
   // The debug capture stays off unless ?aiDebug=1 is present.
   expect(await page.evaluate(() => (window as any).__aiDebug)).toBeUndefined();
   // The grid placement publishes AI frames before the countdown, so the whole
   // field is visible while 3/2/1 are shown rather than only after GO.
   await page.waitForFunction(
     () => {
-      const label = document.querySelector("#race-countdown");
-      if (label === null || label.hasAttribute("hidden")) {
+      const overlay = document.querySelector("#race-overlay");
+      if (overlay === null || overlay.hasAttribute("hidden")) {
         return false;
       }
       const state = JSON.parse((window as any).__driveViewer.telemetry());
@@ -363,7 +376,10 @@ test("reset during a local race re-grids and restarts the countdown", async ({
 
   await clickMenuControl(page, "[data-testid=reset]");
   await waitForCountdown(page);
-  await expect(page.locator("#race-countdown")).toHaveText(/^(3|2|1|GO)$/);
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(3|2|1|GO)$/,
+  );
 
   const drive = await page.evaluate(() => {
     const viewer = (window as any).__driveViewer;
@@ -392,31 +408,43 @@ test("reset during a local race re-grids and restarts the countdown", async ({
   expect(pageErrors).toEqual([]);
 });
 
-test("results restart action hides the overlay and restarts the countdown", async ({
+test("race over draws the shared overlay and restart hides it", async ({
   page,
 }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
-  await page.goto("/web/drive/?track=race-loop&ai=1");
+  await page.goto("/web/drive/?track=race-loop&ai=1&laps=1&overlayTest=1");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await waitForCountdownFinished(page);
   await expect(page.locator("#race-results")).toBeHidden();
+  await expect(page.locator("#race-overlay")).toBeHidden();
 
+  // Exercise the normal showRaceResults path, which composes the shared RACE
+  // OVER canvas and shows the XR overlay.
   await page.evaluate(() => {
-    const results = document.querySelector<HTMLElement>("#race-results");
-    if (!results) {
-      throw new Error("results overlay missing");
+    const overlay = (window as any).__driveRaceOverlay;
+    if (!overlay?.showResults()) {
+      throw new Error("race overlay test hook missing or no race director");
     }
-    results.hidden = false;
   });
   await expect(page.locator("#race-results")).toBeVisible();
+  await expect(
+    page.locator("#race-results-rows [data-testid=race-result-row]"),
+  ).toHaveCount(2);
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    "results",
+  );
+  // Flat results stay in the DOM panel; the hidden canvas supplies the XR
+  // texture from the same pixels.
+  await expect(page.locator("#race-overlay")).toBeHidden();
 
   await page.getByTestId("race-results-restart").click();
   await expect(page.locator("#race-results")).toBeHidden();
   await waitForCountdown(page);
-  await expect(page.locator("#race-lap")).toHaveText("1/3");
+  await expect(page.locator("#race-lap")).toHaveText("1/1");
   await expect(page.locator("#race-position")).toHaveText(/^P\d+\/2$/);
   expect(pageErrors).toEqual([]);
 });
@@ -539,6 +567,18 @@ test("?laps=2 sets the race lap total", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
+test("?laps=10 sets the maximum race lap total", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/web/drive/?track=race-loop&ai=0&laps=10");
+  await waitForDrive(page);
+  await expect(page.locator("#viewer-loading")).toBeHidden();
+  await expect(page.locator("#race-panel")).toBeVisible();
+  await expect(page.locator("#race-lap")).toHaveText("1/10");
+  expect(pageErrors).toEqual([]);
+});
+
 test("?physics=main starts the race countdown without AI", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -547,7 +587,10 @@ test("?physics=main starts the race countdown without AI", async ({ page }) => {
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await waitForCountdown(page);
-  await expect(page.locator("#race-countdown")).toHaveText(/^(3|2|1|GO)$/);
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(3|2|1|GO)$/,
+  );
   await waitForCountdownFinished(page);
 
   const drive = await page.evaluate(() => {

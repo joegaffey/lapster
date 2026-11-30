@@ -113,13 +113,13 @@ impl AiCar {
         self.sync_tracker();
     }
 
-    fn step(&mut self, phase: RacePhase, race_laps: u32) {
+    fn step(&mut self, phase: RacePhase) {
         self.sync_tracker();
         let controls = if phase == RacePhase::Held {
             Controls::default()
         } else {
             let driving = self.driver.controls(&self.vehicle.state, &self.tracker);
-            race_controls(phase, self.tracker.state().lap, race_laps, driving)
+            race_controls(phase, driving)
         };
         self.last_throttle = controls.throttle;
         self.last_brake = controls.brake;
@@ -257,9 +257,8 @@ impl Simulation {
         self.last_brake = controls.brake;
         self.vehicle.step(controls);
         let phase = self.race_phase;
-        let race_laps = self.race_laps;
         for ai in &mut self.ai_cars {
-            ai.step(phase, race_laps);
+            ai.step(phase);
         }
         self.resolve_contacts();
     }
@@ -288,11 +287,10 @@ impl Simulation {
         self.last_throttle = controls.throttle;
         self.last_brake = controls.brake;
         let phase = self.race_phase;
-        let race_laps = self.race_laps;
         for _ in 0..steps {
             self.vehicle.step(controls);
             for ai in &mut self.ai_cars {
-                ai.step(phase, race_laps);
+                ai.step(phase);
             }
             self.resolve_contacts();
         }
@@ -590,16 +588,10 @@ impl Simulation {
     }
 }
 
-fn race_controls(phase: RacePhase, lap: u32, race_laps: u32, driving: Controls) -> Controls {
+fn race_controls(phase: RacePhase, driving: Controls) -> Controls {
     match phase {
-        RacePhase::Free => driving,
+        RacePhase::Free | RacePhase::Running => driving,
         RacePhase::Held => Controls::default(),
-        RacePhase::Running if lap > race_laps => Controls {
-            brake: 1.0,
-            gear: driving.gear.max(1),
-            ..Controls::default()
-        },
-        RacePhase::Running => driving,
     }
 }
 
@@ -1209,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn ai_brakes_after_the_lap_limit() {
+    fn ai_continues_driving_after_the_lap_limit() {
         let mut simulation = simulation();
         simulation.start_race(2);
 
@@ -1225,28 +1217,36 @@ mod tests {
         ai.tracker.update(square_point(0.05), 7);
         ai.vehicle.state.position = square_point(0.05);
 
-        ai.step(RacePhase::Running, 2);
+        ai.step(RacePhase::Running);
 
         assert_eq!(ai.tracker.state().lap, 3);
-        assert_eq!(ai.last_throttle, 0.0);
-        assert!(ai.last_brake > 0.9);
+        assert!(ai.last_throttle > 0.0);
+        assert!(ai.last_brake <= 0.01);
+
+        // A further completed lap past the limit keeps advancing the AI.
+        ai.tracker.update(square_point(0.50), 8);
+        ai.tracker.update(square_point(0.90), 9);
+        ai.tracker.update(square_point(0.05), 10);
+        ai.vehicle.state.position = square_point(0.05);
+
+        ai.step(RacePhase::Running);
+
+        assert_eq!(ai.tracker.state().lap, 4);
+        assert!(ai.last_throttle > 0.0);
     }
 
     #[test]
-    fn free_and_running_below_limit_keep_driver_controls() {
+    fn free_and_running_keep_driver_controls() {
         let driving = Controls {
             throttle: 0.7,
             steering: 0.3,
             gear: 2,
             ..Controls::default()
         };
-        assert_eq!(race_controls(RacePhase::Free, 10, 0, driving), driving);
+        assert_eq!(race_controls(RacePhase::Free, driving), driving);
+        assert_eq!(race_controls(RacePhase::Running, driving), driving);
 
-        let running = race_controls(RacePhase::Running, 2, 3, driving);
-        assert_eq!(running.throttle, driving.throttle);
-        assert_eq!(running.steering, driving.steering);
-
-        let held = race_controls(RacePhase::Held, 1, 3, driving);
+        let held = race_controls(RacePhase::Held, driving);
         assert_eq!(held.throttle, 0.0);
         assert_eq!(held.brake, 0.0);
     }

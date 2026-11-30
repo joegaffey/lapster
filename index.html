@@ -395,7 +395,23 @@
           <div class="panel-head">
             <h2 id="race-heading">Race</h2>
           </div>
-          <p class="panel-note">3 laps</p>
+          <div class="field">
+            <label for="race-laps">Laps</label>
+            <div class="select-wrap">
+              <select id="race-laps" name="laps">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3" selected>3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+            </div>
+          </div>
           <div class="field">
             <label for="race-category">Category</label>
             <div class="select-wrap">
@@ -510,10 +526,14 @@
         const CATEGORY_STORAGE_KEY = "lapster.category.v1";
         const DRIVE_TRACK_STORAGE_KEY = "lapster.track.v1";
         const RACE_TRACK_STORAGE_KEY = "lapster.race.track.v1";
+        const RACE_LAPS_STORAGE_KEY = "lapster.race.laps.v1";
         const DEFAULT_CAR_ID = "mazda-rx7";
         const DEFAULT_CATEGORY = "road";
         const DEFAULT_DRIVE_TRACK = "skidpad05";
         const DEFAULT_RACE_TRACK = "loop-spline-point-terrain";
+        const DEFAULT_RACE_LAPS = 3;
+        const MIN_RACE_LAPS = 1;
+        const MAX_RACE_LAPS = 10;
         const CATEGORY_NAMES = {
           road: "Road",
           gp67: "GP 67",
@@ -639,6 +659,7 @@
         const driveTrack = document.querySelector("#drive-track");
         const raceTrack = document.querySelector("#race-track");
         const raceAi = document.querySelector("#race-ai");
+        const raceLaps = document.querySelector("#race-laps");
         const raceButton = document.querySelector("#race-submit");
         for (const option of Array.from(driveTrack.options)) {
           if (option.dataset.raceReady === "true") {
@@ -654,6 +675,15 @@
           storedDriveTrack && driveTrackIds.has(storedDriveTrack)
             ? storedDriveTrack
             : DEFAULT_DRIVE_TRACK;
+
+        const storedRaceLaps = Number(readStored(RACE_LAPS_STORAGE_KEY));
+        const initialRaceLaps = Number.isInteger(storedRaceLaps) &&
+          storedRaceLaps >= MIN_RACE_LAPS &&
+          storedRaceLaps <= MAX_RACE_LAPS
+          ? storedRaceLaps
+          : DEFAULT_RACE_LAPS;
+        raceLaps.value = String(initialRaceLaps);
+        writeStored(RACE_LAPS_STORAGE_KEY, raceLaps.value);
 
         const raceTrackIds = new Set(
           Array.from(raceTrack.options).map((option) => option.value),
@@ -676,6 +706,9 @@
         raceTrack.addEventListener("change", () => {
           writeStored(RACE_TRACK_STORAGE_KEY, raceTrack.value);
         });
+        raceLaps.addEventListener("change", () => {
+          writeStored(RACE_LAPS_STORAGE_KEY, raceLaps.value);
+        });
 
         const setupLaunch = (
           form,
@@ -683,6 +716,7 @@
           storageKey,
           raceFlag,
           aiSelect = null,
+          lapsSelect = null,
         ) => {
           if (!form) return;
           form.addEventListener("submit", (event) => {
@@ -696,6 +730,9 @@
             url.searchParams.set("category", selectedCategory);
             if (aiSelect) {
               url.searchParams.set("ai", aiSelect.value);
+            }
+            if (lapsSelect) {
+              url.searchParams.set("laps", lapsSelect.value);
             }
             window.location.assign(url.toString());
           });
@@ -712,6 +749,7 @@
           RACE_TRACK_STORAGE_KEY,
           "1",
           raceAi,
+          raceLaps,
         );
 
         const RELAY_STORAGE_KEY = "lapster.net.relay.v1";

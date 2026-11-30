@@ -473,6 +473,41 @@ fn fs_decal(input: MeshOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, alpha);
 }
 
+// T3e spike-only: car-local 2D canvas overlay for the external/XR path. The
+// page composes start lights + race-over into one RGBA texture; the model
+// transform places a unit quad in car-local cockpit space. Drawn after the
+// scene with alpha blending and no depth attachment, so it never occludes the
+// whole view and needs no depth copy/readback.
+struct OverlayOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_overlay(@builtin(vertex_index) index: u32) -> OverlayOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-0.5, -0.5),
+        vec2<f32>(0.5, -0.5),
+        vec2<f32>(-0.5, 0.5),
+        vec2<f32>(-0.5, 0.5),
+        vec2<f32>(0.5, -0.5),
+        vec2<f32>(0.5, 0.5),
+    );
+    let corner = corners[index];
+    var output: OverlayOut;
+    output.clip_position = camera.view_proj * model.transform * vec4<f32>(corner, 0.0, 1.0);
+    // Canvas images are top-left origin; +Y is up in the quad's local space.
+    output.uv = vec2<f32>(corner.x + 0.5, 0.5 - corner.y);
+    return output;
+}
+
+@fragment
+fn fs_overlay(input: OverlayOut) -> @location(0) vec4<f32> {
+    // The overlay texture is Rgba8Unorm holding the canvas's already
+    // sRGB-encoded bytes, matching the scene's final `linear_to_srgb` output.
+    return textureSample(base_texture, base_sampler, input.uv);
+}
+
 struct OutlineIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,

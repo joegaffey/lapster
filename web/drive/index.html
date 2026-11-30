@@ -269,6 +269,19 @@
       #race-countdown[hidden] {
         display: none;
       }
+      #race-overlay {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        z-index: 15;
+        width: min(560px, calc(100vw - 32px));
+        height: auto;
+        pointer-events: none;
+        transform: translate(-50%, -50%);
+      }
+      #race-overlay[hidden] {
+        display: none;
+      }
       #race-results {
         position: fixed;
         top: 50%;
@@ -726,6 +739,14 @@
       <span id="race-wrong-way" data-testid="race-wrong-way" hidden>WRONG WAY</span>
     </div>
     <div id="race-countdown" data-testid="race-countdown" role="status" aria-live="assertive" hidden></div>
+    <canvas
+      id="race-overlay"
+      data-testid="race-overlay"
+      width="512"
+      height="256"
+      aria-hidden="true"
+      hidden
+    ></canvas>
     <section id="race-results" data-testid="race-results" role="dialog" aria-labelledby="race-results-title" hidden>
       <header class="race-results-header">
         <h2 id="race-results-title">Results</h2>
