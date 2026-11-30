@@ -424,6 +424,9 @@ const storedAudioPreference = loadAudioPreference();
 let audioEnabled = storedAudioPreference.enabled;
 let audioMuted = storedAudioPreference.muted;
 let audioGestureCleanup: (() => void) | null = null;
+// Dedicated start-light beeper. It owns its own tiny AudioContext so the
+// engine/remote voices are untouched.
+let startBeepAudioContext: AudioContext | null = null;
 let lastRpm = 900;
 let redlineRpm = 8_000;
 let raceSectorCount = 0;
@@ -438,7 +441,7 @@ let spectatorMode = false;
 let countdownTimers: ReturnType<typeof setTimeout>[] = [];
 let resultsShown = false;
 
-type RaceOverlayCountdownStep = "3" | "2" | "1" | "GO";
+type RaceOverlayCountdownStep = "1" | "2" | "3" | "4" | "5" | "GO";
 
 type RaceOverlayContent =
   | { kind: "none" }
@@ -1222,27 +1225,46 @@ function drawRaceOverlayCountdown(step: RaceOverlayCountdownStep): void {
   const width = raceOverlay.width;
   const height = raceOverlay.height;
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "rgba(8, 10, 13, 0.78)";
-  traceRoundedRect(ctx, 76, 16, width - 152, height - 32, 18);
-  ctx.fill();
-  ctx.strokeStyle = "#3a4350";
-  ctx.lineWidth = 2;
-  traceRoundedRect(ctx, 77, 17, width - 154, height - 34, 17);
-  ctx.stroke();
 
   const green = step === "GO";
-  // Red lamps accumulate as the sequence advances: 3 -> 1, 2 -> 2, 1 -> 3.
-  // GO lights all three lamps green.
-  const litCount = green ? 3 : 4 - Number(step);
+  // Red lamps accumulate as the sequence advances: 1 -> 1 ... 5 -> 5.
+  // GO lights all five lamps green.
+  const litCount = green ? 5 : Number(step);
   const litColor = green ? "#22c55e" : "#ef4444";
   const housingColor = green ? "#052e16" : "#450a0a";
   const offColor = green ? "#0b2a18" : "#2a1212";
   const radius = 22;
-  const gap = 84;
+  const gap = 60;
+  const count = 5;
   const centerX = width / 2;
-  const lampY = 78;
-  for (let index = 0; index < 3; index += 1) {
-    const x = centerX + (index - 1) * gap;
+  const lampY = height / 2;
+  const span = (count - 1) * gap + radius * 2;
+  const paddingX = radius + 10;
+  const paddingY = radius + 2;
+  const boxWidth = span + paddingX * 2;
+  const boxHeight = radius * 2 + paddingY * 2;
+  const boxX = centerX - boxWidth / 2;
+  const boxY = lampY - boxHeight / 2;
+  // Fully rounded ends keep the housing a tight pill around the lamps.
+  const boxRadius = boxHeight / 2;
+
+  ctx.fillStyle = "rgba(8, 10, 13, 0.78)";
+  traceRoundedRect(ctx, boxX, boxY, boxWidth, boxHeight, boxRadius);
+  ctx.fill();
+  ctx.strokeStyle = "#3a4350";
+  ctx.lineWidth = 2;
+  traceRoundedRect(
+    ctx,
+    boxX + 1,
+    boxY + 1,
+    boxWidth - 2,
+    boxHeight - 2,
+    boxRadius - 1,
+  );
+  ctx.stroke();
+
+  for (let index = 0; index < count; index += 1) {
+    const x = centerX + (index - (count - 1) / 2) * gap;
     ctx.beginPath();
     ctx.arc(x, lampY, radius, 0, Math.PI * 2);
     ctx.fillStyle = housingColor;
@@ -1442,6 +1464,60 @@ function clearCountdownTimers(): void {
   countdownTimers = [];
 }
 
+function ensureStartBeepAudioContext(): AudioContext | null {
+  if (!audioEnabled || audioMuted) {
+    return null;
+  }
+  try {
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctor) {
+      return null;
+    }
+    if (!startBeepAudioContext) {
+      startBeepAudioContext = new Ctor();
+    }
+    if (startBeepAudioContext.state === "suspended") {
+      // Without a gesture the browser may refuse to resume. Best effort only.
+      void startBeepAudioContext.resume().catch(() => {
+        // The beep is optional; leave the context for a later gesture.
+      });
+    }
+    return startBeepAudioContext;
+  } catch (error) {
+    console.warn("start beep audio unavailable", error);
+    return null;
+  }
+}
+
+function playStartLightBeep(green: boolean): void {
+  if (!audioEnabled || audioMuted) {
+    return;
+  }
+  const ctx = ensureStartBeepAudioContext();
+  if (!ctx) {
+    return;
+  }
+  try {
+    const now = ctx.currentTime;
+    const duration = green ? 0.45 : 0.12;
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(green ? 990 : 660, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(green ? 0.2 : 0.12, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    oscillator.connect(gain).connect(ctx.destination);
+    oscillator.start(now);
+    oscillator.stop(now + duration + 0.02);
+  } catch (error) {
+    console.warn("start light beep failed", error);
+  }
+}
+
 function runRaceCountdown(generation: number): void {
   clearCountdownTimers();
   const setStep = (step: RaceOverlayCountdownStep) => {
@@ -1450,8 +1526,9 @@ function runRaceCountdown(generation: number): void {
     raceCountdown.hidden = true;
     raceCountdown.textContent = step;
     applyRaceOverlay({ kind: "countdown", step });
+    playStartLightBeep(step === "GO");
   };
-  setStep("3");
+  setStep("1");
   const step = (delay: number, text: RaceOverlayCountdownStep) => {
     countdownTimers.push(
       setTimeout(() => {
@@ -1463,7 +1540,9 @@ function runRaceCountdown(generation: number): void {
     );
   };
   step(1_000, "2");
-  step(2_000, "1");
+  step(2_000, "3");
+  step(3_000, "4");
+  step(4_000, "5");
   countdownTimers.push(
     setTimeout(() => {
       if (generation !== raceGeneration) {
@@ -1471,7 +1550,7 @@ function runRaceCountdown(generation: number): void {
       }
       setStep("GO");
       void startRace(generation);
-    }, 3_000),
+    }, 5_000),
   );
   countdownTimers.push(
     setTimeout(() => {
@@ -1483,7 +1562,7 @@ function runRaceCountdown(generation: number): void {
       if (raceOverlayContent.kind === "countdown") {
         applyRaceOverlay({ kind: "none" });
       }
-    }, 3_800),
+    }, 5_800),
   );
 }
 

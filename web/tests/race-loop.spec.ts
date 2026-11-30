@@ -16,7 +16,7 @@ async function waitForCountdown(page: import("@playwright/test").Page) {
       if (overlay === null || overlay.hasAttribute("hidden")) {
         return false;
       }
-      return /^(3|2|1|GO)$/.test(
+      return /^(1|2|3|4|5|GO)$/.test(
         overlay.getAttribute("data-state") ?? "",
       );
     },
@@ -199,12 +199,12 @@ test("launcher opens race-loop with the race layout available", async ({ page })
   await expect(page.locator("#race-overlay")).toBeVisible();
   await expect(page.locator("#race-overlay")).toHaveAttribute(
     "data-state",
-    /^(3|2|1|GO)$/,
+    /^(1|2|3|4|5|GO)$/,
   );
   // The debug capture stays off unless ?aiDebug=1 is present.
   expect(await page.evaluate(() => (window as any).__aiDebug)).toBeUndefined();
   // The grid placement publishes AI frames before the countdown, so the whole
-  // field is visible while 3/2/1 are shown rather than only after GO.
+  // field is visible while the start lights are shown rather than only after GO.
   await page.waitForFunction(
     () => {
       const overlay = document.querySelector("#race-overlay");
@@ -378,7 +378,7 @@ test("reset during a local race re-grids and restarts the countdown", async ({
   await waitForCountdown(page);
   await expect(page.locator("#race-overlay")).toHaveAttribute(
     "data-state",
-    /^(3|2|1|GO)$/,
+    /^(1|2|3|4|5|GO)$/,
   );
 
   const drive = await page.evaluate(() => {
@@ -589,7 +589,7 @@ test("?physics=main starts the race countdown without AI", async ({ page }) => {
   await waitForCountdown(page);
   await expect(page.locator("#race-overlay")).toHaveAttribute(
     "data-state",
-    /^(3|2|1|GO)$/,
+    /^(1|2|3|4|5|GO)$/,
   );
   await waitForCountdownFinished(page);
 
