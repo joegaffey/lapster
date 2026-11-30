@@ -46,12 +46,13 @@ pub struct GarageLight {
     pub outer_cos: f32,
 }
 
-static MESH_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+static MESH_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x3,
     1 => Float32x3,
     2 => Float32x3,
     3 => Float32x2,
-    4 => Float32x2
+    4 => Float32x2,
+    5 => Float32
 ];
 static OUTLINE_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];

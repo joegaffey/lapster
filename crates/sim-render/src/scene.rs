@@ -24,6 +24,10 @@ pub struct MeshVertex {
     pub color: [f32; 3],
     pub uv: [f32; 2],
     pub wind: [f32; 2],
+    /// Per-vertex alpha multiplier. Defaults to 1.0 for every existing
+    /// constructor; the imported dirt/grass transition band uses it to fade
+    /// out at its outer edges.
+    pub fade: f32,
 }
 
 #[repr(C)]
@@ -409,6 +413,17 @@ impl Scene {
             }
         }
 
+        // Imported tracks model dirt and grass as separate meshes, so the
+        // shader dirt/grass blend (which only sees one ribbon) cannot soften
+        // their shared boundary. Add a narrow vertex-colour band along that
+        // shared boundary only; asphalt/dirt edges stay untouched.
+        if let Some(transition) = imported_surface_transition_mesh(visual) {
+            stats.vertices += transition.vertices.len() as u32;
+            stats.triangles += (transition.indices.len() / 3) as u32;
+            stats.draw_calls += 1;
+            meshes.push(transition);
+        }
+
         stats.textures = textures.len() as u32;
 
         let mut vegetation = None;
@@ -673,6 +688,7 @@ fn background_mountains(manifest: &AssetManifest) -> Option<MeshData> {
                 color: color.to_array(),
                 uv: [segment as f32 / segments as f32, radial],
                 wind: [0.0, 0.0],
+                fade: 1.0,
             });
         }
     }
@@ -717,6 +733,7 @@ pub(crate) fn build_vertices(buffers: &MeshBuffers, color: [f32; 3]) -> Vec<Mesh
             color: buffers.colors.get(index).copied().unwrap_or(color),
             uv: buffers.uvs.get(index).copied().unwrap_or([0.0, 0.0]),
             wind: [0.0, 0.0],
+            fade: 1.0,
         })
         .collect()
 }
@@ -1091,6 +1108,7 @@ fn append_edge_band(
             color: band.color,
             uv: [0.0, 0.0],
             wind: [0.0, 0.0],
+            fade: 1.0,
         });
     }
     mesh.indices
@@ -1115,6 +1133,247 @@ fn into_edge_mesh_data(mesh: EdgeLineMesh) -> MeshData {
         billboard: false,
         track_blend: None,
     }
+}
+
+const IMPORTED_SURFACE_TRANSITION_HALF_WIDTH: f32 = 0.55;
+const IMPORTED_SURFACE_TRANSITION_LIFT: f32 = 0.03;
+/// The band renders through the transparent pass so its outer edges can fade
+/// into the dirt/grass textures underneath instead of ending in a hard stripe.
+const IMPORTED_SURFACE_TRANSITION_ALPHA: f32 = 0.9;
+/// Lateral fade samples from the grass edge (0.0) through the opaque centre
+/// (1.0) to the dirt edge (0.0). Five columns keep the alpha ramp smooth while
+/// preserving the grass-to-dirt colour gradient across the band.
+const IMPORTED_SURFACE_TRANSITION_FADE: [f32; 5] = [0.0, 0.75, 1.0, 0.75, 0.0];
+/// Linear blend tints for imported surfaces. These approximate the *rendered*
+/// tan dirt and green grass so the transition reads as a soft blend instead of
+/// a dark strip. They are deliberately independent of
+/// `grass::GRASS_GROUND_COLOR`, which stays the darker colour used for actual
+/// grass meshes.
+const IMPORTED_DIRT_BLEND_COLOR: [f32; 3] = [0.30, 0.22, 0.12];
+const IMPORTED_GRASS_BLEND_COLOR: [f32; 3] = [0.16, 0.28, 0.08];
+
+#[derive(Debug, Clone, Copy)]
+struct SurfaceEdge {
+    a: Vec3,
+    b: Vec3,
+    centroid: Vec3,
+    normal: Vec3,
+    color: [f32; 3],
+}
+
+fn surface_matches(visual: &TrackVisual, mesh: &MeshRef, needle: &str) -> bool {
+    if mesh.name.to_ascii_lowercase().contains(needle) {
+        return true;
+    }
+    visual
+        .materials
+        .get(mesh.material as usize)
+        .is_some_and(|material| material.name.to_ascii_lowercase().contains(needle))
+}
+
+fn imported_dirt_blend_color(visual: &TrackVisual, mesh: &MeshRef) -> [f32; 3] {
+    let color = material_color(visual, mesh.material as usize);
+    // Imported dirt usually carries a white base colour with a brown texture.
+    // A white band would read worse than the seam, so fall back to a tint that
+    // matches the sampled dirt texture.
+    if color.iter().all(|channel| *channel >= 0.98) {
+        IMPORTED_DIRT_BLEND_COLOR
+    } else {
+        color
+    }
+}
+
+/// Collect the triangle edges of one surface mesh in a shared welded space, so
+/// edges from different meshes compare by position rather than vertex index.
+#[allow(clippy::chunks_exact_to_as_chunks)]
+fn collect_surface_edges(
+    buffers: &MeshBuffers,
+    welded: &mut Vec<Vec3>,
+    weld_map: &mut HashMap<[i64; 3], u32>,
+    color: [f32; 3],
+) -> HashMap<(u32, u32), SurfaceEdge> {
+    let mut edges = HashMap::new();
+    if buffers.indices.len() < 3 {
+        return edges;
+    }
+    let mut remap = Vec::with_capacity(buffers.positions.len());
+    for position in &buffers.positions {
+        let key = welded_position_key(*position);
+        let index = *weld_map.entry(key).or_insert_with(|| {
+            welded.push(Vec3::from_array(*position));
+            (welded.len() - 1) as u32
+        });
+        remap.push(index);
+    }
+    for triangle in buffers.indices.chunks_exact(3) {
+        let (Some(&ia), Some(&ib), Some(&ic)) = (
+            remap.get(triangle[0] as usize),
+            remap.get(triangle[1] as usize),
+            remap.get(triangle[2] as usize),
+        ) else {
+            continue;
+        };
+        if ia == ib || ib == ic || ia == ic {
+            continue;
+        }
+        let a = welded[ia as usize];
+        let b = welded[ib as usize];
+        let c = welded[ic as usize];
+        let normal = (b - a).cross(c - a);
+        if normal.length_squared() < 1e-12 {
+            continue;
+        }
+        let normal = normal.normalize();
+        let normal = if normal.y < 0.0 { -normal } else { normal };
+        let centroid = (a + b + c) / 3.0;
+        for (from, to) in [(ia, ib), (ib, ic), (ic, ia)] {
+            let key = if from < to { (from, to) } else { (to, from) };
+            edges.entry(key).or_insert(SurfaceEdge {
+                a: welded[key.0 as usize],
+                b: welded[key.1 as usize],
+                centroid,
+                normal,
+                color,
+            });
+        }
+    }
+    edges
+}
+
+/// Build a narrow vertex-coloured band along every edge shared by a `dirt`
+/// mesh and a `grass` mesh. Asphalt/dirt edges are never shared with grass, so
+/// the hard tarmac/dirt cut is untouched. Returns `None` when no such boundary
+/// exists (e.g. a single blended ribbon or an asphalt/dirt-only track).
+fn imported_surface_transition_mesh(visual: &TrackVisual) -> Option<MeshData> {
+    let mut welded: Vec<Vec3> = Vec::new();
+    let mut weld_map: HashMap<[i64; 3], u32> = HashMap::new();
+    let mut dirt: HashMap<(u32, u32), SurfaceEdge> = HashMap::new();
+    let mut grass: HashMap<(u32, u32), SurfaceEdge> = HashMap::new();
+
+    for (mesh, buffers) in visual.meshes.iter().zip(visual.mesh_buffers.iter()) {
+        if buffers.indices.len() < 3 {
+            continue;
+        }
+        let is_background_terrain = mesh.name.to_ascii_lowercase().contains("0grassext");
+        let is_dirt = surface_matches(visual, mesh, "dirt");
+        let is_grass = !is_background_terrain && surface_matches(visual, mesh, "grass");
+        if is_dirt == is_grass {
+            continue;
+        }
+        let color = if is_grass {
+            IMPORTED_GRASS_BLEND_COLOR
+        } else {
+            imported_dirt_blend_color(visual, mesh)
+        };
+        let edges = collect_surface_edges(buffers, &mut welded, &mut weld_map, color);
+        if is_dirt {
+            dirt.extend(edges.iter().map(|(key, edge)| (*key, *edge)));
+        } else {
+            grass.extend(edges.iter().map(|(key, edge)| (*key, *edge)));
+        }
+    }
+
+    if dirt.is_empty() || grass.is_empty() {
+        return None;
+    }
+
+    // Deterministic boundary ordering so the generated geometry is stable.
+    let mut shared: Vec<(u32, u32)> = dirt
+        .keys()
+        .filter(|key| grass.contains_key(key))
+        .copied()
+        .collect();
+    shared.sort_unstable();
+    if shared.is_empty() {
+        return None;
+    }
+
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for key in shared {
+        let dirt_edge = dirt[&key];
+        let grass_edge = grass[&key];
+        let midpoint = (dirt_edge.a + dirt_edge.b) * 0.5;
+        let along = dirt_edge.b - dirt_edge.a;
+        if along.length_squared() < 1e-8 {
+            continue;
+        }
+        let along = along.normalize();
+        let mut side = dirt_edge.centroid - midpoint;
+        side -= along * side.dot(along);
+        if side.length_squared() < 1e-8 {
+            continue;
+        }
+        let side = side.normalize();
+        // The dirt and grass triangles must sit on opposite sides of the edge,
+        // otherwise the edge is not a real surface transition.
+        if side.dot(grass_edge.centroid - midpoint) >= 0.0 {
+            continue;
+        }
+        let normal = dirt_edge.normal + grass_edge.normal;
+        let normal = if normal.length_squared() < 1e-8 {
+            Vec3::Y
+        } else {
+            normal.normalize()
+        };
+        let lift = normal * IMPORTED_SURFACE_TRANSITION_LIFT;
+        let normal_array = normal.to_array();
+        let base = vertices.len() as u32;
+        let columns = IMPORTED_SURFACE_TRANSITION_FADE.len();
+        let last_column = (columns - 1) as f32;
+        for (column, fade) in IMPORTED_SURFACE_TRANSITION_FADE.iter().enumerate() {
+            let t = column as f32 / last_column;
+            let offset = side * ((t * 2.0 - 1.0) * IMPORTED_SURFACE_TRANSITION_HALF_WIDTH);
+            let color = [
+                grass_edge.color[0] + (dirt_edge.color[0] - grass_edge.color[0]) * t,
+                grass_edge.color[1] + (dirt_edge.color[1] - grass_edge.color[1]) * t,
+                grass_edge.color[2] + (dirt_edge.color[2] - grass_edge.color[2]) * t,
+            ];
+            for point in [dirt_edge.a, dirt_edge.b] {
+                vertices.push(MeshVertex {
+                    position: (point + offset + lift).to_array(),
+                    normal: normal_array,
+                    color,
+                    uv: [0.0, 0.0],
+                    wind: [0.0, 0.0],
+                    fade: *fade,
+                });
+            }
+        }
+        for column in 0..columns - 1 {
+            let first = base + (column as u32) * 2;
+            indices.extend_from_slice(&[
+                first,
+                first + 1,
+                first + 2,
+                first + 1,
+                first + 3,
+                first + 2,
+            ]);
+        }
+    }
+
+    if indices.is_empty() {
+        return None;
+    }
+
+    Some(MeshData {
+        name: String::from("surface_dirt_grass_blend"),
+        vertices,
+        indices,
+        model: Mat4::IDENTITY,
+        texture: None,
+        grass_texture: None,
+        outline: None,
+        alpha: IMPORTED_SURFACE_TRANSITION_ALPHA,
+        emissive: [0.0; 3],
+        casts_static_shadow: false,
+        casts_dynamic_shadow: false,
+        is_decal: false,
+        foliage: false,
+        billboard: false,
+        track_blend: None,
+    })
 }
 
 pub(crate) fn material_color(visual: &TrackVisual, index: usize) -> [f32; 3] {
@@ -1521,5 +1780,208 @@ mod tests {
                 "yellow vertex leaked onto the outer edge: {position:?}"
             );
         }
+    }
+
+    /// Build a flat test track from `(mesh name, material name, x0, x1)`
+    /// quads that all span z = 0..1, so neighbouring quads share an edge.
+    fn surface_test_track(surfaces: &[(&str, &str, f32, f32)]) -> TrackVisual {
+        use sim_types::{Aabb, MaterialRef};
+
+        let mut meshes = Vec::new();
+        let mut materials = Vec::new();
+        let mut buffers = Vec::new();
+        for (mesh_name, material_name, x0, x1) in surfaces {
+            let material = materials.len();
+            materials.push(MaterialRef {
+                name: (*material_name).to_string(),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                metallic: 0.0,
+                roughness: 1.0,
+                base_color_texture: None,
+                outline: false,
+            });
+            meshes.push(MeshRef {
+                name: (*mesh_name).to_string(),
+                vertex_offset: 0,
+                vertex_count: 4,
+                index_offset: 0,
+                index_count: 6,
+                material: material as u16,
+                bounds: Aabb {
+                    min: [*x0, 0.0, 0.0],
+                    max: [*x1, 0.0, 1.0],
+                },
+                lod: 0,
+            });
+            buffers.push(MeshBuffers {
+                positions: vec![
+                    [*x0, 0.0, 0.0],
+                    [*x1, 0.0, 0.0],
+                    [*x1, 0.0, 1.0],
+                    [*x0, 0.0, 1.0],
+                ],
+                normals: vec![[0.0, 1.0, 0.0]; 4],
+                uvs: vec![[0.0, 0.0]; 4],
+                colors: Vec::new(),
+                indices: vec![0, 1, 2, 0, 2, 3],
+            });
+        }
+        TrackVisual {
+            meshes,
+            materials,
+            textures: Vec::new(),
+            mesh_buffers: buffers,
+            instances: Vec::new(),
+        }
+    }
+
+    fn color_close(left: [f32; 3], right: [f32; 3]) -> bool {
+        left.iter()
+            .zip(right)
+            .all(|(left, right)| (left - right).abs() < 1e-6)
+    }
+
+    #[test]
+    fn imported_dirt_grass_boundary_builds_faded_blend_band() {
+        let visual = surface_test_track(&[
+            ("surface_dirt", "dirt", 0.0, 1.0),
+            ("surface_grass", "grass", -1.0, 0.0),
+        ]);
+
+        let blend = imported_surface_transition_mesh(&visual).expect("dirt/grass transition mesh");
+        assert_eq!(blend.name, "surface_dirt_grass_blend");
+        assert_eq!(
+            blend.vertices.len(),
+            IMPORTED_SURFACE_TRANSITION_FADE.len() * 2
+        );
+        assert_eq!(
+            blend.indices.len(),
+            (IMPORTED_SURFACE_TRANSITION_FADE.len() - 1) * 6
+        );
+        assert!(blend.alpha < 0.999, "band must use the transparent pass");
+        assert!(blend.alpha > 0.0);
+        assert!(blend.texture.is_none());
+        assert!(blend.grass_texture.is_none());
+        assert!(!blend.casts_static_shadow);
+        assert!(!blend.casts_dynamic_shadow);
+        assert!(blend.track_blend.is_none());
+
+        let min_x = blend
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position[0])
+            .fold(f32::INFINITY, f32::min);
+        let max_x = blend
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let width = max_x - min_x;
+        assert!((1.05..=1.15).contains(&width), "blend width {width}");
+        assert!(blend.vertices.iter().all(|vertex| vertex.position[1] > 0.0));
+
+        // Both outer edges fade to zero so the dirt/grass textures underneath
+        // show through instead of the band ending in a visible stripe.
+        let transparent: Vec<&MeshVertex> = blend
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.fade == 0.0)
+            .collect();
+        assert_eq!(transparent.len(), 4);
+        assert!(transparent.iter().all(|vertex| {
+            (vertex.position[0].abs() - IMPORTED_SURFACE_TRANSITION_HALF_WIDTH).abs() < 1e-4
+        }));
+        assert_eq!(
+            transparent
+                .iter()
+                .filter(|vertex| vertex.position[0] < 0.0)
+                .count(),
+            2
+        );
+        assert_eq!(
+            transparent
+                .iter()
+                .filter(|vertex| vertex.position[0] > 0.0)
+                .count(),
+            2
+        );
+
+        // The centre of the band stays opaque.
+        let opaque: Vec<&MeshVertex> = blend
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.fade >= 0.999)
+            .collect();
+        assert_eq!(opaque.len(), 2);
+        assert!(opaque.iter().all(|vertex| vertex.position[0].abs() < 1e-4));
+
+        // The dirt-to-grass colour gradient is preserved across the band.
+        for vertex in &transparent {
+            if vertex.position[0] < 0.0 {
+                assert_eq!(vertex.color, IMPORTED_GRASS_BLEND_COLOR);
+            } else {
+                assert_eq!(vertex.color, IMPORTED_DIRT_BLEND_COLOR);
+            }
+        }
+        let midpoint = [
+            (IMPORTED_GRASS_BLEND_COLOR[0] + IMPORTED_DIRT_BLEND_COLOR[0]) * 0.5,
+            (IMPORTED_GRASS_BLEND_COLOR[1] + IMPORTED_DIRT_BLEND_COLOR[1]) * 0.5,
+            (IMPORTED_GRASS_BLEND_COLOR[2] + IMPORTED_DIRT_BLEND_COLOR[2]) * 0.5,
+        ];
+        assert!(opaque
+            .iter()
+            .all(|vertex| color_close(vertex.color, midpoint)));
+    }
+
+    #[test]
+    fn mesh_vertices_default_to_opaque_fade() {
+        let buffers = MeshBuffers {
+            positions: vec![[0.0, 0.0, 0.0]],
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            indices: Vec::new(),
+        };
+        let vertices = build_vertices(&buffers, [1.0, 1.0, 1.0]);
+        assert_eq!(vertices.len(), 1);
+        assert_eq!(vertices[0].fade, 1.0);
+    }
+
+    #[test]
+    fn imported_asphalt_dirt_boundary_has_no_blend_band() {
+        let visual = surface_test_track(&[
+            ("surface_asphalt", "asphalt", -1.0, 0.0),
+            ("surface_dirt", "dirt", 0.0, 1.0),
+        ]);
+        assert!(imported_surface_transition_mesh(&visual).is_none());
+    }
+
+    #[test]
+    fn imported_transition_skips_asphalt_dirt_boundary() {
+        let visual = surface_test_track(&[
+            ("surface_asphalt", "asphalt", -2.0, -1.0),
+            ("surface_dirt", "dirt", -1.0, 0.0),
+            ("surface_grass", "grass", 0.0, 1.0),
+        ]);
+        let blend = imported_surface_transition_mesh(&visual).expect("dirt/grass transition mesh");
+        // Only the dirt/grass edge at x = 0 contributes; the asphalt/dirt edge
+        // at x = -1 must stay a hard cut. The band is centred on x = 0 and
+        // never reaches the asphalt/dirt boundary.
+        assert_eq!(
+            blend.vertices.len(),
+            IMPORTED_SURFACE_TRANSITION_FADE.len() * 2
+        );
+        assert!(
+            blend.vertices.iter().all(|vertex| {
+                vertex.position[0] >= -IMPORTED_SURFACE_TRANSITION_HALF_WIDTH - 0.01
+                    && vertex.position[0] <= IMPORTED_SURFACE_TRANSITION_HALF_WIDTH + 0.01
+            }),
+            "blend leaked toward the asphalt/dirt edge: {:?}",
+            blend
+                .vertices
+                .iter()
+                .map(|vertex| vertex.position)
+                .collect::<Vec<_>>()
+        );
     }
 }
