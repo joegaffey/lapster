@@ -58,3 +58,4 @@ Use `template.md`. Name files `NNNN-kebab-title.md` with a sequential number.
 | [0024](0024-vr-pwa-and-drive-integration.md) | VR PWA and Drive integration | Accepted; PWA auto-entry deferred |
 | [0025](0025-remove-legacy-track-editor.md) | Remove the legacy procedural track editor | Accepted |
 | [0026](0026-pin-patched-wgpu-hal.md) | Pin a patched wgpu-hal for WebXR external framebuffers | Accepted |
+| [0027](0027-runtime-terrain-splat-blend.md) | Runtime terrain splat blend for imported dirt and grass | Accepted |
