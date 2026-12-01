@@ -1832,7 +1832,7 @@ fn dedupe_slot_keys(keys: &[(String, [u8; 32])]) -> (Vec<usize>, Vec<usize>) {
 }
 
 /// Parsed track/car packs plus the derived configuration shared by the eager
-/// flat/dual constructor and the lazy `enable_xr` path.
+/// flat/dual constructor and the lazy `prepare_xr` path.
 ///
 /// The track pack bytes are consumed during parsing and dropped before this
 /// value exists, so a flat-only [`DriveViewer`] never retains the large pack
@@ -3702,6 +3702,17 @@ impl DriveViewer {
     }
 }
 
+/// Externally-built XR renderer waiting to be attached to a [`DriveViewer`].
+///
+/// Produced by [`DriveViewer::prepare_xr`], which runs without borrowing an
+/// existing viewer, so the flat viewer stays safe to query while the external
+/// renderer builds. Pass it to [`DriveViewer::attach_xr`] to attach it.
+#[cfg(feature = "xr-external")]
+#[wasm_bindgen]
+pub struct XrRenderer {
+    renderer: renderer::Renderer,
+}
+
 /// T3d: external/XR presentation for the production Drive viewer.
 ///
 /// `create_external` builds the same vehicle, scene, particles and race state as
@@ -3740,15 +3751,18 @@ impl DriveViewer {
         .await
     }
 
-    /// Lazily build and attach the external/XR renderer on first use.
+    /// Build only the external/XR renderer, without borrowing a viewer.
     ///
-    /// A viewer created with [`DriveViewer::create`] boots flat-only. This
-    /// parses the same packs and builds only the external `Scene` and
-    /// `Renderer`, leaving the flat renderer untouched. Returns immediately
-    /// when an external renderer is already attached, so it is idempotent.
+    /// Static and async on purpose: a viewer created with [`DriveViewer::create`]
+    /// boots flat-only, and the caller can start building the external renderer
+    /// while continuing to query the flat viewer. No `&mut DriveViewer` borrow is
+    /// held across the `Renderer::new_external` await, so wasm-bindgen never
+    /// re-enters a mutably borrowed viewer.
+    ///
+    /// Parses the same packs and builds only the external `Scene`, leaving the
+    /// flat renderer untouched. Feed the result to [`DriveViewer::attach_xr`].
     #[allow(clippy::too_many_arguments)]
-    pub async fn enable_xr(
-        &mut self,
+    pub async fn prepare_xr(
         xr_canvas: web_sys::HtmlCanvasElement,
         track_pack_bytes: js_sys::Uint8Array,
         slot_car_packs: js_sys::Array,
@@ -3757,10 +3771,7 @@ impl DriveViewer {
         remote_slots: Option<usize>,
         car_paint: Option<usize>,
         slot_paintable: js_sys::Array,
-    ) -> Result<(), JsValue> {
-        if self.renderers.has_external() {
-            return Ok(());
-        }
+    ) -> Result<XrRenderer, JsValue> {
         let data = DrivePackData::parse(
             track_pack_bytes,
             slot_car_packs,
@@ -3773,12 +3784,24 @@ impl DriveViewer {
         // Same parsed inputs and order as the flat scene, so mesh indices are
         // identical and the shared `CarRig`s drive both backends.
         let scene = data.build_scene()?;
-        let gpu = self.tuning.gpu.clone();
+        let gpu = data.tuning.gpu.clone();
         let xr_width = xr_canvas.width().max(1);
         let xr_height = xr_canvas.height().max(1);
-        let external =
+        let renderer =
             renderer::Renderer::new_external(xr_canvas, xr_width, xr_height, scene, &gpu).await?;
-        self.renderers.attach_external(external)?;
+        Ok(XrRenderer { renderer })
+    }
+
+    /// Attach a previously prepared [`XrRenderer`] to this viewer.
+    ///
+    /// Synchronous: it moves the external renderer in, turns off the XR
+    /// outline/line passes and syncs the viewer's current state. Errors if an
+    /// external renderer is already attached.
+    pub fn attach_xr(&mut self, xr: XrRenderer) -> Result<(), JsValue> {
+        if self.renderers.has_external() {
+            return Err(JsValue::from_str("external renderer is already attached"));
+        }
+        self.renderers.attach_external(xr.renderer)?;
         // Match the dual viewer's XR presentation: no outline/toon and no
         // static debug line geometry on the external backend. The flat path
         // keeps its own settings.
@@ -3792,7 +3815,7 @@ impl DriveViewer {
     /// using the existing fan-out methods.
     ///
     /// Dial face/gear textures are page-owned and are re-uploaded by the web
-    /// layer after `enable_xr`; this only mirrors the viewer's own state.
+    /// layer after `attach_xr`; this only mirrors the viewer's own state.
     fn sync_external_renderer(&mut self) {
         self.renderers.set_shadow_tuning(&self.tuning.shadows);
         self.renderers
