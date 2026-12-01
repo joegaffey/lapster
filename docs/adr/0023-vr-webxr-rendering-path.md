@@ -106,5 +106,7 @@ measured.
 - Consider lazy external-renderer construction to remove the pre-VR memory and
   boot cost.
 - Add per-backend fan-out coverage and a scene index-parity check.
+- Keep `web/xr-lab` as a dev-only diagnostic and `web/wgpu-gl-xr-probe` as a
+  source-only manual research rig; neither is part of the production Pages build.
 - Revisit WebGPU-XR when the binding ships unflagged and `xr_compatible` is
   upstream.

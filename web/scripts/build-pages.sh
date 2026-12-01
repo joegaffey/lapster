@@ -16,6 +16,7 @@ if [[ ! -f "$ROOT/web/version.json" ]]; then
 fi
 
 VERSION="$(python3 -c 'import json; print(json.load(open("web/version.json"))["version"])')"
+CHANNEL="${LAPSTER_BUILD_CHANNEL:-stable}"
 
 rm -rf "$DIST"
 mkdir -p "$DIST/web" "$DIST/fixtures"
@@ -34,7 +35,11 @@ cp "$ROOT/web/worker/physics-worker.js" "$DIST/web/worker/physics-worker.js"
 mkdir -p "$DIST/web/audio"
 cp "$ROOT/web/audio/combustion-worklet.js" "$DIST/web/audio/combustion-worklet.js"
 
-for viewer in drive garage track-viewer track-import style-spike debug-viewer multiplayer wheel-lab audio-tune xr-lab wgpu-gl-xr-probe; do
+VIEWERS=(drive garage track-viewer track-import style-spike debug-viewer multiplayer wheel-lab audio-tune)
+if [[ "$CHANNEL" == "dev" ]]; then
+  VIEWERS+=(xr-lab)
+fi
+for viewer in "${VIEWERS[@]}"; do
   mkdir -p "$DIST/web/$viewer"
   sed \
     -e "s#\./main\.js#./main.js?v=${VERSION}#g" \
@@ -56,22 +61,6 @@ PY
     fi
   done
 done
-
-# T3c full-production-scene page in the probe directory.
-if [[ -f "$ROOT/web/wgpu-gl-xr-probe/drive.js" ]]; then
-  mkdir -p "$DIST/web/wgpu-gl-xr-probe"
-  cp "$ROOT/web/wgpu-gl-xr-probe/drive.html" "$DIST/web/wgpu-gl-xr-probe/drive.html"
-  cp "$ROOT/web/wgpu-gl-xr-probe/drive.js" "$DIST/web/wgpu-gl-xr-probe/drive.js"
-  python3 - "$DIST/web/wgpu-gl-xr-probe/drive.js" "$VERSION" <<'PY'
-from pathlib import Path
-import sys
-path = Path(sys.argv[1])
-version = sys.argv[2]
-source = path.read_text()
-source = source.replace('"../pkg/', f'"../pkg/{version}/')
-path.write_text(source)
-PY
-fi
 
 if [[ -f "$DIST/web/worker/physics-worker.js" ]]; then
   python3 - "$DIST/web/worker/physics-worker.js" "$VERSION" <<'PY'
