@@ -16,7 +16,13 @@ if [[ ! -f "$ROOT/web/version.json" ]]; then
 fi
 
 VERSION="$(python3 -c 'import json; print(json.load(open("web/version.json"))["version"])')"
-CHANNEL="${LAPSTER_BUILD_CHANNEL:-stable}"
+CHANNEL="${LAPSTER_BUILD_CHANNEL:-}"
+if [[ -z "$CHANNEL" ]]; then
+  case "$VERSION" in
+    dev-*) CHANNEL=dev ;;
+    *) CHANNEL=stable ;;
+  esac
+fi
 
 rm -rf "$DIST"
 mkdir -p "$DIST/web" "$DIST/fixtures"
