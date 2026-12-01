@@ -8,7 +8,6 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 OUT="$ROOT/web/pkg/wgpu-gl-xr-probe"
 export PATH="$HOME/.cargo/bin:$PATH"
 
-bash "$HERE/prepare-wgpu-hal.sh"
 cargo build --release --target wasm32-unknown-unknown --manifest-path "$HERE/Cargo.toml"
 
 rm -rf "$OUT"

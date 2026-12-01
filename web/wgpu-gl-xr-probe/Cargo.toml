@@ -33,11 +33,14 @@ sim-types = { path = "../../crates/sim-types" }
 # sim-render's optional wgpu-hal dependency too.
 sim-render = { path = "../../crates/sim-render", features = ["xr-external"] }
 
-# T3a local patch: expose wgpu-hal's existing ExternalFramebuffer texture path.
-# `vendor/wgpu-hal` is materialised and patched by prepare-wgpu-hal.sh and is
-# gitignored; only patches/*.patch and this entry are committed.
+# Lapster: wgpu-hal external-framebuffer constructor for WebXR, pinned to the
+# fork branch based on v30.0.1.
 [patch.crates-io]
-wgpu-hal = { path = "vendor/wgpu-hal" }
+wgpu-hal = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+naga = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+naga-types = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+wgpu-types = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+wgpu-naga-bridge = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
 
 [profile.release]
 opt-level = "s"
