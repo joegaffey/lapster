@@ -1,7 +1,8 @@
 # 0024. VR PWA and Drive integration
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-28
+- Accepted: 2026-12-01
 - Deciders: architect, product owner (technical)
 - Related: `docs/spikes/vr-study.md`, `docs/adr/0023-vr-webxr-rendering-path.md`,
   `web/xr-lab/`, `web/drive/`, `web/manifest.webmanifest`, `docs/art-style.md` §8
@@ -40,7 +41,8 @@ differ from desktop Chrome:
 
 ## Decision
 
-Proposed:
+Accepted. The Drive integration landed in T3e; PWA auto-entry and Store
+packaging remain future work.
 
 1. **One Drive page.** XR is a presentation mode of `web/drive/`, not a new route.
    The same car/track/race state, `PhysicsClient`, `RaceDirector`, and net client
@@ -48,28 +50,31 @@ Proposed:
    gameplay.
 2. **No separate VR UI.** In the first slice, the existing DOM HUD is flat-only.
    Inside XR, cockpit/telemetry must be 3D geometry (gauges, needles) or nothing;
-   no DOM overlay or canvas overlay in XR. The T1 `xr-lab` panel is a debug tool,
-   not product UI. A steering wheel is expected soon as cockpit geometry, not as a
-   2D control.
+   no flat DOM or canvas overlay in XR. A world-space 3D quad whose texture is
+   sourced from a canvas is permitted (for example the race-over panel); a 2D
+   screen overlay is not. The T1 `xr-lab` panel is a debug tool, not product UI.
+   A steering wheel is expected soon as cockpit geometry, not as a 2D control.
 3. **Input abstraction.** Gamepad API is the portable path for wheel/pedals and
    other controllers; `XRInputSource.gamepad` covers XR controller buttons/axes.
    WebHID is progressive enhancement for force feedback only, and only if T3
    verifies it on Quest Browser. Map all of these into the existing input layer so
    the flat Drive page and XR share bindings.
-4. **PWA.** Give the Drive entry a manifest whose `start_url` is the Drive page
-   (or the launcher that immediately routes there), `display: standalone` (Quest
-   does not support `fullscreen`), `orientation: landscape`, icons, and a service
-   worker. Keep an Enter VR button in a flat tab. In an installed immersive PWA,
-   auto-enter `requestSession` after load, gated on `getDigitalGoodsService`.
-   HTTPS is required. Do not depend on background execution, push, or large
-   background storage.
+4. **PWA target (deferred).** The eventual Drive entry should have a manifest
+   whose `start_url` is the Drive page (or the launcher that immediately routes
+   there), `display: standalone` (Quest does not support `fullscreen`),
+   `orientation: landscape`, icons, and a service worker. Keep an Enter VR button
+   in a flat tab. In an installed immersive PWA, auto-enter `requestSession`
+   after load, gated on `getDigitalGoodsService`. HTTPS is required. Do not
+   depend on background execution, push, or large background storage. This item
+   is not part of the accepted Drive integration; it remains T4 work.
 5. **Single-player first, multiplayer-compatible.** Ship single-player first, but
    keep the existing net/relay path and race director untouched. Multiplayer uses
    the same Drive page and XR presenter. Do not create an XR-only net path.
-6. **Performance target.** 90 fps on WebGPU is the measured target; WebGL2 is an
-   acceptable measured fallback. Use `supportedFrameRates` /
-   `updateTargetFrameRate`, fixed foveation, and per-eye budgets. Do not claim 90 Hz
-   until measured on the target device.
+6. **Performance target.** The no-flags target is the WebGL2 XR path at the
+   device's measured capability (72/90 Hz where supported). WebGPU-XR remains
+   research until it ships unflagged. Use `supportedFrameRates` /
+   `updateTargetFrameRate`, fixed foveation, and per-eye budgets. Do not claim
+   90 Hz until measured on the target device.
 
 ## Consequences
 
@@ -108,11 +113,12 @@ Proposed:
 
 ## Follow-up
 
-- T3: integrate an XR presenter into the Drive page and measure the Mazda + spline
-  track at 72/90 Hz.
-- T4: install as a PWA, verify auto-enter in the installed immersive app, and verify
-  single-player and multiplayer on the same page.
+- T3: landed. A single `DriveViewer` owns flat and external XR presentation; the
+  page enters/exits VR without a separate route or DOM overlay.
+- Measure the real Mazda + spline scene on Quest/mobile at 72/90 Hz, including
+  fixed foveation and memory.
+- T4: install as a PWA, verify auto-enter in the installed immersive app, and
+  verify single-player and multiplayer on the same page.
 - Add the Drive-specific manifest/orientation change through the architect-owned
   build path.
 - Record cockpit/UI debt and any input gaps in `docs/tech-debt.md`.
-- Update this ADR to Accepted/Rejected/Superseded through the strict workflow.

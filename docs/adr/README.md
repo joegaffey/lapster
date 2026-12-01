@@ -54,6 +54,7 @@ Use `template.md`. Name files `NNNN-kebab-title.md` with a sequential number.
 | [0020](0020-online-contact-observation.md) | Non-authoritative online contact observation | Proposed |
 | [0021](0021-ten-car-ai-grid.md) | Ten-car AI grid with nine AI opponents | Accepted |
 | [0022](0022-car-categories.md) | Car categories and same-category grids | Accepted |
-| [0023](0023-vr-webxr-rendering-path.md) | VR WebXR rendering path | Proposed |
-| [0024](0024-vr-pwa-and-drive-integration.md) | VR PWA and Drive integration | Proposed |
+| [0023](0023-vr-webxr-rendering-path.md) | VR WebXR rendering path | Accepted |
+| [0024](0024-vr-pwa-and-drive-integration.md) | VR PWA and Drive integration | Accepted; PWA auto-entry deferred |
 | [0025](0025-remove-legacy-track-editor.md) | Remove the legacy procedural track editor | Accepted |
+| [0026](0026-pin-patched-wgpu-hal.md) | Pin a patched wgpu-hal for WebXR external framebuffers | Accepted |
