@@ -24,10 +24,10 @@ pub struct MeshVertex {
     pub color: [f32; 3],
     pub uv: [f32; 2],
     pub wind: [f32; 2],
-    /// Per-vertex dither coverage. Defaults to 1.0 for every existing
-    /// constructor, so meshes stay fully opaque and never dither. The imported
-    /// dirt/grass transition band uses it as a screen-door coverage threshold:
-    /// 1.0 stays opaque and 0.0 dithers away completely.
+    /// Per-vertex dither coverage handled by the mesh shader's `input.fade`
+    /// mechanism. Defaults to 1.0 for every constructor, so meshes stay fully
+    /// opaque and never dither. Current assets do not use partial coverage; the
+    /// imported dirt/grass band blends through its colour gradient instead.
     pub fade: f32,
 }
 
@@ -1138,14 +1138,12 @@ fn into_edge_mesh_data(mesh: EdgeLineMesh) -> MeshData {
 
 const IMPORTED_SURFACE_TRANSITION_HALF_WIDTH: f32 = 0.55;
 const IMPORTED_SURFACE_TRANSITION_LIFT: f32 = 0.03;
-/// The band is opaque and renders through the normal mesh pass. Its outer
-/// edges use per-vertex dither coverage instead of alpha blending.
+/// The band is opaque and renders through the normal mesh pass. Its blend is
+/// the per-vertex grass-to-dirt colour gradient rather than an alpha ramp.
 const IMPORTED_SURFACE_TRANSITION_ALPHA: f32 = 1.0;
-/// Lateral dither coverage samples from the grass edge (0.0) through the
-/// opaque centre (1.0) to the dirt edge (0.0). Five columns keep the
-/// screen-door ramp readable while preserving the grass-to-dirt colour
-/// gradient across the band.
-const IMPORTED_SURFACE_TRANSITION_FADE: [f32; 5] = [0.0, 0.75, 1.0, 0.75, 0.0];
+/// Every column is fully opaque. The band blends through its five-column
+/// grass-to-dirt colour gradient, not screen-door coverage.
+const IMPORTED_SURFACE_TRANSITION_FADE: [f32; 5] = [1.0; 5];
 /// Linear blend tints for imported surfaces. These approximate the *rendered*
 /// tan dirt and green grass so the transition reads as a soft blend instead of
 /// a dark strip. They are deliberately independent of
@@ -1844,7 +1842,7 @@ mod tests {
     }
 
     #[test]
-    fn imported_dirt_grass_boundary_builds_dithered_band() {
+    fn imported_dirt_grass_boundary_builds_opaque_graded_band() {
         let visual = surface_test_track(&[
             ("surface_dirt", "dirt", 0.0, 1.0),
             ("surface_grass", "grass", -1.0, 0.0),
@@ -1860,15 +1858,15 @@ mod tests {
             blend.indices.len(),
             (IMPORTED_SURFACE_TRANSITION_FADE.len() - 1) * 6
         );
-        assert_eq!(
-            blend.alpha, 1.0,
-            "band must use the opaque mesh pass and dither via fade"
-        );
+        assert_eq!(blend.alpha, 1.0, "band must use the opaque mesh pass");
         assert!(blend.texture.is_none());
         assert!(blend.grass_texture.is_none());
         assert!(!blend.casts_static_shadow);
         assert!(!blend.casts_dynamic_shadow);
         assert!(blend.track_blend.is_none());
+        assert!(!blend.is_decal);
+        assert!(!blend.foliage);
+        assert!(!blend.billboard);
 
         let min_x = blend
             .vertices
@@ -1884,67 +1882,50 @@ mod tests {
         assert!((1.05..=1.15).contains(&width), "blend width {width}");
         assert!(blend.vertices.iter().all(|vertex| vertex.position[1] > 0.0));
 
-        // Both outer edges dither to zero coverage so the dirt/grass textures
-        // underneath show through instead of the band ending in a visible
-        // stripe.
-        let dithered: Vec<&MeshVertex> = blend
-            .vertices
-            .iter()
-            .filter(|vertex| vertex.fade == 0.0)
-            .collect();
-        assert_eq!(dithered.len(), 4);
-        assert!(dithered.iter().all(|vertex| {
-            (vertex.position[0].abs() - IMPORTED_SURFACE_TRANSITION_HALF_WIDTH).abs() < 1e-4
-        }));
-        assert_eq!(
-            dithered
-                .iter()
-                .filter(|vertex| vertex.position[0] < 0.0)
-                .count(),
-            2
-        );
-        assert_eq!(
-            dithered
-                .iter()
-                .filter(|vertex| vertex.position[0] > 0.0)
-                .count(),
-            2
+        // The band is fully opaque: no vertex dithers away, so the shader draws
+        // every fragment and the colour gradient does the blending.
+        assert!(
+            blend.vertices.iter().all(|vertex| vertex.fade == 1.0),
+            "transition band vertices must all be opaque"
         );
 
-        // The centre of the band stays fully opaque.
-        let opaque: Vec<&MeshVertex> = blend
+        // The grass-to-dirt colour gradient is preserved across the columns.
+        let grass_edge: Vec<&MeshVertex> = blend
             .vertices
             .iter()
-            .filter(|vertex| vertex.fade >= 0.999)
+            .filter(|vertex| {
+                (vertex.position[0] + IMPORTED_SURFACE_TRANSITION_HALF_WIDTH).abs() < 1e-4
+            })
             .collect();
-        assert_eq!(opaque.len(), 2);
-        assert!(opaque.iter().all(|vertex| vertex.position[0].abs() < 1e-4));
+        assert_eq!(grass_edge.len(), 2);
+        assert!(grass_edge
+            .iter()
+            .all(|vertex| color_close(vertex.color, IMPORTED_GRASS_BLEND_COLOR)));
 
-        // The inner columns keep partial coverage for the screen-door dither.
-        let partial: Vec<&MeshVertex> = blend
+        let dirt_edge: Vec<&MeshVertex> = blend
             .vertices
             .iter()
-            .filter(|vertex| vertex.fade > 0.0 && vertex.fade < 0.999)
+            .filter(|vertex| {
+                (vertex.position[0] - IMPORTED_SURFACE_TRANSITION_HALF_WIDTH).abs() < 1e-4
+            })
             .collect();
-        assert_eq!(partial.len(), 4);
-        assert!(partial
+        assert_eq!(dirt_edge.len(), 2);
+        assert!(dirt_edge
             .iter()
-            .all(|vertex| (vertex.fade - 0.75).abs() < f32::EPSILON));
+            .all(|vertex| color_close(vertex.color, IMPORTED_DIRT_BLEND_COLOR)));
 
-        // The dirt-to-grass colour gradient is preserved across the band.
-        for vertex in &dithered {
-            if vertex.position[0] < 0.0 {
-                assert_eq!(vertex.color, IMPORTED_GRASS_BLEND_COLOR);
-            } else {
-                assert_eq!(vertex.color, IMPORTED_DIRT_BLEND_COLOR);
-            }
-        }
         let midpoint = [
             (IMPORTED_GRASS_BLEND_COLOR[0] + IMPORTED_DIRT_BLEND_COLOR[0]) * 0.5,
             (IMPORTED_GRASS_BLEND_COLOR[1] + IMPORTED_DIRT_BLEND_COLOR[1]) * 0.5,
             (IMPORTED_GRASS_BLEND_COLOR[2] + IMPORTED_DIRT_BLEND_COLOR[2]) * 0.5,
         ];
-        assert!(opaque
+        let centre: Vec<&MeshVertex> = blend
+            .vertices
+            .iter()
+            .filter(|vertex| vertex.position[0].abs() < 1e-4)
+            .collect();
+        assert_eq!(centre.len(), 2);
+        assert!(centre
             .iter()
             .all(|vertex| color_close(vertex.color, midpoint)));
     }
