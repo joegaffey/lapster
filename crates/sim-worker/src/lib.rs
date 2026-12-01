@@ -1236,6 +1236,53 @@ mod tests {
     }
 
     #[test]
+    fn ten_lap_race_ai_continues_past_the_limit() {
+        let mut simulation = simulation();
+        simulation.start_race(10);
+        assert_eq!(simulation.race_phase, RacePhase::Running);
+        assert_eq!(simulation.race_laps, 10);
+
+        let ai = &mut simulation.ai_cars[0];
+        ai.tracker.arm_grid_start();
+
+        // The armed grid-start crossing begins lap 1. Complete ten more laps
+        // so the tracker reports lap 11, one past the ten-lap race limit.
+        let mut tick = 0;
+        for _ in 0..11 {
+            for progress in [0.5, 0.9, 0.05] {
+                ai.tracker.update(square_point(progress), tick);
+                tick += 1;
+            }
+        }
+        assert_eq!(ai.tracker.state().lap, 11);
+
+        ai.vehicle.state.position = square_point(0.05);
+        ai.step(RacePhase::Running);
+
+        assert!(
+            ai.last_throttle > 0.0,
+            "AI stopped driving after the ten-lap limit"
+        );
+        assert!(ai.last_brake <= 0.01, "AI braked after the ten-lap limit");
+    }
+
+    #[test]
+    fn running_past_the_lap_limit_keeps_full_driver_controls() {
+        let driving = Controls {
+            steering: 0.3,
+            throttle: 0.7,
+            brake: 0.2,
+            clutch: 0.1,
+            gear: 4,
+            handbrake: 0.05,
+        };
+
+        assert_eq!(race_controls(RacePhase::Free, driving), driving);
+        assert_eq!(race_controls(RacePhase::Running, driving), driving);
+        assert_eq!(race_controls(RacePhase::Held, driving), Controls::default());
+    }
+
+    #[test]
     fn free_and_running_keep_driver_controls() {
         let driving = Controls {
             throttle: 0.7,

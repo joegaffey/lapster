@@ -2980,13 +2980,7 @@ impl DriveViewer {
     /// draws; both keep the same cockpit/dial/scene state because mutations are
     /// fanned out by the shared [`RendererSet`].
     pub fn set_presentation(&mut self, target: &str) {
-        let target = if target.eq_ignore_ascii_case("external") || target.eq_ignore_ascii_case("xr")
-        {
-            PresentationTarget::External
-        } else {
-            PresentationTarget::Flat
-        };
-        self.renderers.set_active(target);
+        self.renderers.set_active(PresentationTarget::parse(target));
     }
 
     /// T3e spike-only: the active presentation target ("flat" or "external").

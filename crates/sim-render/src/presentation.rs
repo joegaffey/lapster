@@ -30,6 +30,19 @@ pub enum PresentationTarget {
     External,
 }
 
+impl PresentationTarget {
+    /// Map a user-facing presentation name to a target. `"external"` and
+    /// `"xr"` (case-insensitive) select the external backend; every other value
+    /// selects the flat surface.
+    pub(crate) fn parse(value: &str) -> Self {
+        if value.eq_ignore_ascii_case("external") || value.eq_ignore_ascii_case("xr") {
+            Self::External
+        } else {
+            Self::Flat
+        }
+    }
+}
+
 /// Fan a mutating call out to every renderer in the set.
 macro_rules! fan_out {
     ($self:ident, $method:ident $(, $arg:expr)*) => {{
@@ -110,6 +123,55 @@ impl MeshSink for Renderer {
     }
 }
 
+/// Pure presentation selection: which backends a set owns and which one is
+/// active.
+///
+/// Kept separate from [`RendererSet`] so the selection and render-gating rules
+/// can be exercised by native tests without constructing a GPU renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PresentationSelection {
+    has_flat: bool,
+    has_external: bool,
+    active: PresentationTarget,
+}
+
+impl PresentationSelection {
+    fn new(has_flat: bool, has_external: bool, active: PresentationTarget) -> Self {
+        Self {
+            has_flat,
+            has_external,
+            active,
+        }
+    }
+
+    fn active(&self) -> PresentationTarget {
+        self.active
+    }
+
+    fn set_active(&mut self, target: PresentationTarget) {
+        // Ignore a request for a backend this set does not own.
+        match target {
+            PresentationTarget::Flat if !self.has_flat => {}
+            PresentationTarget::External if !self.has_external => {}
+            _ => self.active = target,
+        }
+    }
+
+    fn has_flat(&self) -> bool {
+        self.has_flat
+    }
+
+    fn has_external(&self) -> bool {
+        self.has_external
+    }
+
+    /// `render` only draws the flat surface while it is the active target; XR
+    /// frames are encoded by the caller through `render_external`.
+    fn renders_flat(&self) -> bool {
+        self.active == PresentationTarget::Flat
+    }
+}
+
 /// Both Drive render backends plus the active presentation target.
 ///
 /// Construct with [`RendererSet::flat`], [`RendererSet::external`] or
@@ -117,7 +179,7 @@ impl MeshSink for Renderer {
 pub(crate) struct RendererSet {
     flat: Option<Renderer>,
     external: Option<Renderer>,
-    active: PresentationTarget,
+    selection: PresentationSelection,
 }
 
 #[allow(dead_code)] // T3e seam: some paths are only reached from the xr-external build.
@@ -127,7 +189,7 @@ impl RendererSet {
         Self {
             flat: Some(renderer),
             external: None,
-            active: PresentationTarget::Flat,
+            selection: PresentationSelection::new(true, false, PresentationTarget::Flat),
         }
     }
 
@@ -136,7 +198,7 @@ impl RendererSet {
         Self {
             flat: None,
             external: Some(renderer),
-            active: PresentationTarget::External,
+            selection: PresentationSelection::new(false, true, PresentationTarget::External),
         }
     }
 
@@ -146,29 +208,24 @@ impl RendererSet {
         Self {
             flat: Some(flat),
             external: Some(external),
-            active: PresentationTarget::Flat,
+            selection: PresentationSelection::new(true, true, PresentationTarget::Flat),
         }
     }
 
     pub fn active(&self) -> PresentationTarget {
-        self.active
+        self.selection.active()
     }
 
     pub fn set_active(&mut self, target: PresentationTarget) {
-        // Ignore a request for a backend this set does not own.
-        match target {
-            PresentationTarget::Flat if self.flat.is_none() => {}
-            PresentationTarget::External if self.external.is_none() => {}
-            _ => self.active = target,
-        }
+        self.selection.set_active(target);
     }
 
     pub fn has_flat(&self) -> bool {
-        self.flat.is_some()
+        self.selection.has_flat()
     }
 
     pub fn has_external(&self) -> bool {
-        self.external.is_some()
+        self.selection.has_external()
     }
 
     fn primary(&self) -> &Renderer {
@@ -183,12 +240,12 @@ impl RendererSet {
     /// Render the active presentation. The flat surface only draws while it is
     /// the active target; XR frames are encoded by [`Self::render_external`].
     pub fn render(&mut self) -> Result<(), JsValue> {
-        match self.active {
-            PresentationTarget::Flat => match self.flat.as_mut() {
-                Some(renderer) => renderer.render(),
-                None => Ok(()),
-            },
-            PresentationTarget::External => Ok(()),
+        if !self.selection.renders_flat() {
+            return Ok(());
+        }
+        match self.flat.as_mut() {
+            Some(renderer) => renderer.render(),
+            None => Ok(()),
         }
     }
 
@@ -446,5 +503,122 @@ impl MeshSink for RendererSet {
     }
     fn sun_direction(&self) -> [f32; 3] {
         self.primary().sun_direction()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PresentationSelection, PresentationTarget};
+
+    #[test]
+    fn parse_maps_external_names() {
+        assert_eq!(
+            PresentationTarget::parse("external"),
+            PresentationTarget::External
+        );
+        assert_eq!(
+            PresentationTarget::parse("EXTERNAL"),
+            PresentationTarget::External
+        );
+        assert_eq!(
+            PresentationTarget::parse("xr"),
+            PresentationTarget::External
+        );
+        assert_eq!(
+            PresentationTarget::parse("Xr"),
+            PresentationTarget::External
+        );
+    }
+
+    #[test]
+    fn parse_maps_flat_and_unknown_names_to_flat() {
+        assert_eq!(PresentationTarget::parse("flat"), PresentationTarget::Flat);
+        assert_eq!(PresentationTarget::parse(""), PresentationTarget::Flat);
+        assert_eq!(
+            PresentationTarget::parse("webgpu"),
+            PresentationTarget::Flat
+        );
+        // Leading/trailing whitespace is not part of the accepted names.
+        assert_eq!(
+            PresentationTarget::parse(" external "),
+            PresentationTarget::Flat
+        );
+    }
+
+    #[test]
+    fn external_select_is_refused_without_external_renderer() {
+        let mut selection = PresentationSelection::new(true, false, PresentationTarget::Flat);
+
+        selection.set_active(PresentationTarget::External);
+
+        assert_eq!(selection.active(), PresentationTarget::Flat);
+        assert!(selection.renders_flat());
+    }
+
+    #[test]
+    fn flat_select_is_refused_without_flat_renderer() {
+        let mut selection = PresentationSelection::new(false, true, PresentationTarget::External);
+
+        selection.set_active(PresentationTarget::Flat);
+
+        assert_eq!(selection.active(), PresentationTarget::External);
+        assert!(!selection.renders_flat());
+    }
+
+    #[test]
+    fn owned_backends_can_be_selected() {
+        let mut duality = PresentationSelection::new(true, true, PresentationTarget::Flat);
+        assert_eq!(duality.active(), PresentationTarget::Flat);
+
+        duality.set_active(PresentationTarget::External);
+        assert_eq!(duality.active(), PresentationTarget::External);
+
+        duality.set_active(PresentationTarget::Flat);
+        assert_eq!(duality.active(), PresentationTarget::Flat);
+
+        let mut flat_only = PresentationSelection::new(true, false, PresentationTarget::Flat);
+        flat_only.set_active(PresentationTarget::Flat);
+        assert_eq!(flat_only.active(), PresentationTarget::Flat);
+
+        let mut external_only =
+            PresentationSelection::new(false, true, PresentationTarget::External);
+        external_only.set_active(PresentationTarget::External);
+        assert_eq!(external_only.active(), PresentationTarget::External);
+    }
+
+    #[test]
+    fn render_is_gated_while_external_is_active() {
+        let mut selection = PresentationSelection::new(true, true, PresentationTarget::Flat);
+        assert!(selection.renders_flat(), "flat draws while flat presents");
+
+        selection.set_active(PresentationTarget::External);
+        assert_eq!(selection.active(), PresentationTarget::External);
+        assert!(
+            !selection.renders_flat(),
+            "flat render must be gated while external presents"
+        );
+    }
+
+    #[test]
+    fn external_only_set_never_renders_flat() {
+        let selection = PresentationSelection::new(false, true, PresentationTarget::External);
+        assert!(selection.has_external());
+        assert!(!selection.has_flat());
+        assert!(!selection.renders_flat());
+    }
+
+    #[test]
+    fn selection_reports_owned_backends() {
+        let flat = PresentationSelection::new(true, false, PresentationTarget::Flat);
+        assert!(flat.has_flat());
+        assert!(!flat.has_external());
+
+        let external = PresentationSelection::new(false, true, PresentationTarget::External);
+        assert!(!external.has_flat());
+        assert!(external.has_external());
+
+        let dual = PresentationSelection::new(true, true, PresentationTarget::Flat);
+        assert!(dual.has_flat());
+        assert!(dual.has_external());
     }
 }
