@@ -197,6 +197,21 @@ fn bayer4(coord: vec2<f32>) -> f32 {
     return threshold[x + y * 4u];
 }
 
+fn hash21(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453123);
+}
+
+fn value_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 fn toon_ramp(ndl: f32) -> f32 {
     if ndl > 0.72 {
         return 1.0;
@@ -208,35 +223,6 @@ fn toon_ramp(ndl: f32) -> f32 {
         return 0.56;
     }
     return 0.40;
-}
-
-// Blend a band between two colours. Used only for the dirt/shoulder-to-grass
-// boundary; the tarmac-to-dirt cut is always hard (see fs_mesh).
-fn track_band_color(
-    edge: f32,
-    inner: vec3<f32>,
-    outer: vec3<f32>,
-    center: f32,
-    half_width: f32,
-    mode: f32,
-    pixel: vec2<f32>,
-) -> vec3<f32> {
-    let start = center - half_width;
-    let end = center + half_width;
-    if edge <= start {
-        return inner;
-    }
-    if edge >= end {
-        return outer;
-    }
-    let t = (edge - start) / (end - start);
-    if mode > 2.5 {
-        return select(inner, outer, t > 0.5);
-    }
-    if mode > 1.5 {
-        return mix(inner, outer, smoothstep(0.0, 1.0, t));
-    }
-    return select(inner, outer, t > bayer4(pixel));
 }
 
 fn sample_baked_shadow(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -369,7 +355,8 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
     // Screen-door dither for the imported dirt/grass transition band: `fade`
     // is the per-vertex coverage threshold, so the opaque centre stays solid
     // and the outer columns break up instead of blending smoothly. Every
-    // other mesh defaults to fade 1.0 and never discards here.
+    // other mesh defaults to fade 1.0 and never discards here. This keeps its
+    // existing Bayer discard for now.
     if input.fade < 0.999 {
         if bayer4(input.clip_position.xy) > input.fade {
             discard;
@@ -387,23 +374,27 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
         let shoulder = input.color * (0.75 + 0.25 * texel.rgb);
         let grass = vec3<f32>(0.048, 0.111, 0.006);
         let edge = abs((input.uv.y / TARMAC_UV_ACROSS) * 2.0 - 1.0);
-        let pixel = input.clip_position.xy;
-        // Tarmac-to-dirt/shoulder is a hard cut for every blend mode; never
-        // smooth or dither it. edge 0.5 is the asphalt half-width.
-        base = select(asphalt, shoulder, edge > 0.5);
-        // Dirt/shoulder-to-grass is the only blended boundary. Off leaves the
-        // shoulder unblended; soft/dither/hard use the existing bands.
+        // Tarmac-to-dirt/shoulder is a narrow smoothstep band, not a hard cut.
+        let half_width = 0.025;
+        let t_road = smoothstep(0.5 - half_width, 0.5 + half_width, edge);
+        base = mix(asphalt, shoulder, t_road);
+        // Dirt/shoulder-to-grass is the blended boundary. Off leaves the
+        // shoulder unblended; soft/dither use smoothstep + world-space noise;
+        // hard remains a debug hard cut.
         if blend_mode > 0.5 {
-            let grass_half_width = select(0.025, 0.07, blend_mode > 1.5);
-            base = track_band_color(
-                edge,
-                base,
-                grass,
-                0.93,
-                grass_half_width,
-                blend_mode,
-                pixel,
-            );
+            if blend_mode > 2.5 {
+                base = select(base, grass, edge > 0.93);
+            } else {
+                let noise = value_noise2(input.world_position.xz * 0.35);
+                let jitter = (noise - 0.5) * 0.06;
+                let grass_half = 0.070;
+                let t_grass = smoothstep(
+                    0.93 - grass_half,
+                    0.93 + grass_half,
+                    edge + jitter,
+                );
+                base = mix(base, grass, t_grass);
+            }
         }
     }
     if model.alpha.y > 0.5 {
