@@ -3067,6 +3067,7 @@ impl DriveViewer {
                 width,
                 height,
                 rgba8: rgba.to_vec(),
+                srgb: true,
             };
             self.renderers.set_mesh_texture(index, &texture);
             self.renderers.render()?;
@@ -3087,6 +3088,7 @@ impl DriveViewer {
             width,
             height,
             rgba8: rgba.to_vec(),
+            srgb: true,
         };
         let indexes: Vec<usize> = self.rigs[self.local_slot]
             .gear_segments

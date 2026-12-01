@@ -46,13 +46,12 @@ pub struct GarageLight {
     pub outer_cos: f32,
 }
 
-static MESH_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+static MESH_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x3,
     1 => Float32x3,
     2 => Float32x3,
     3 => Float32x2,
-    4 => Float32x2,
-    5 => Float32
+    4 => Float32x2
 ];
 static OUTLINE_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
@@ -159,6 +158,8 @@ struct ModelUniform {
     alpha: [f32; 4],
     emissive: [f32; 4],
     flags: [f32; 4],
+    /// x terrain blend flag, yz mask world XZ origin, w mask world size.
+    terrain: [f32; 4],
 }
 
 struct GpuOutline {
@@ -172,6 +173,7 @@ struct MeshTextureResources<'a> {
     textures: &'a [SceneTexture],
     white_view: &'a wgpu::TextureView,
     sampler: &'a wgpu::Sampler,
+    mask_sampler: &'a wgpu::Sampler,
 }
 
 struct GpuGrassChunk {
@@ -211,6 +213,7 @@ struct GpuMesh {
     model_bind_group: wgpu::BindGroup,
     texture_bind_group: wgpu::BindGroup,
     grass_texture_bind_group: Option<wgpu::BindGroup>,
+    terrain: [f32; 4],
     outline: Option<GpuOutline>,
     flat_shade: bool,
     visible: bool,
@@ -375,6 +378,7 @@ pub struct Renderer {
     model_bind_group_layout: wgpu::BindGroupLayout,
     mesh_texture_layout: wgpu::BindGroupLayout,
     mesh_sampler: wgpu::Sampler,
+    mask_sampler: wgpu::Sampler,
     white_view: wgpu::TextureView,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
@@ -777,6 +781,32 @@ impl Renderer {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
                 ],
             });
 
@@ -1015,6 +1045,7 @@ impl Renderer {
                     alpha: [1.0, 0.0, 0.0, 0.0],
                     emissive: [0.0; 4],
                     flags: [0.0; 4],
+                    terrain: [0.0; 4],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
@@ -1066,11 +1097,22 @@ impl Renderer {
             anisotropy_clamp: 8,
             border_color: None,
         });
+        let mask_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("terrain mask sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
         let texture_resources = MeshTextureResources {
             layout: &texture_bind_group_layout,
             textures: &scene.textures,
             white_view: &white_view,
             sampler: &sampler,
+            mask_sampler: &mask_sampler,
         };
         let mass_foliage = scene.mass_foliage.as_ref().and_then(|mass| {
             create_mass_foliage(
@@ -1162,6 +1204,7 @@ impl Renderer {
             model_bind_group_layout: model_bind_group_layout.clone(),
             mesh_texture_layout: texture_bind_group_layout,
             mesh_sampler: sampler,
+            mask_sampler,
             white_view,
             camera_buffer,
             camera_bind_group,
@@ -1386,6 +1429,7 @@ impl Renderer {
             alpha: [1.0, 0.0, 0.0, 0.0],
             emissive: [0.0; 4],
             flags: [0.0; 4],
+            terrain: [0.0; 4],
         };
         self.queue
             .write_buffer(&overlay.model_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -1807,6 +1851,7 @@ impl Renderer {
                     wind_time,
                 ],
                 flags: [if mesh.flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                terrain: mesh.terrain,
             };
             self.queue
                 .write_buffer(&mesh.model_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -2941,6 +2986,7 @@ impl Renderer {
                 alpha: model_alpha(mesh, grass_texture_enabled),
                 emissive: [mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 0.0],
                 flags: [if mesh.flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                terrain: mesh.terrain,
             };
             self.queue
                 .write_buffer(&mesh.model_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -3040,6 +3086,18 @@ impl Renderer {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.mesh_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.white_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.white_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.mask_sampler),
+                },
             ],
         });
         if let Some(mesh) = self.meshes.get_mut(index) {
@@ -3057,6 +3115,7 @@ impl Renderer {
             textures: &scene.textures,
             white_view: &self.white_view,
             sampler: &self.mesh_sampler,
+            mask_sampler: &self.mask_sampler,
         };
         let mut appended = Vec::with_capacity(scene.meshes.len());
         for mesh in &scene.meshes {
@@ -3201,6 +3260,12 @@ fn create_mesh(
         0.0
     };
     let track_blend = mesh.track_blend;
+    let terrain = mesh.terrain_blend.map_or([0.0; 4], |blend| {
+        [1.0, blend.mask_min[0], blend.mask_min[1], blend.mask_size]
+    });
+    let (secondary_texture, mask_texture) = mesh.terrain_blend.map_or((None, None), |blend| {
+        (Some(blend.secondary_texture), Some(blend.mask_texture))
+    });
     let flat_shade = mesh.name.to_ascii_lowercase().contains("wheel");
     let model_uniform = ModelUniform {
         model: mesh.model.to_cols_array_2d(),
@@ -3218,6 +3283,7 @@ fn create_mesh(
         ],
         emissive: [mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 0.0],
         flags: [if flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+        terrain,
     };
     let model_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(&format!("{} model", mesh.name)),
@@ -3241,6 +3307,8 @@ fn create_mesh(
         texture_resources,
         &format!("{} texture bind group", mesh.name),
         mesh.texture,
+        secondary_texture,
+        mask_texture,
     );
     let grass_texture_bind_group = mesh.grass_texture.map(|index| {
         create_mesh_texture_bind_group(
@@ -3249,6 +3317,8 @@ fn create_mesh(
             texture_resources,
             &format!("{} grass texture bind group", mesh.name),
             Some(index),
+            None,
+            None,
         )
     });
 
@@ -3286,6 +3356,7 @@ fn create_mesh(
         model_bind_group,
         texture_bind_group,
         grass_texture_bind_group,
+        terrain,
         outline,
         flat_shade,
         visible: true,
@@ -3309,12 +3380,30 @@ fn create_mesh_texture_bind_group(
     resources: &MeshTextureResources<'_>,
     label: &str,
     index: Option<usize>,
+    secondary: Option<usize>,
+    mask: Option<usize>,
 ) -> wgpu::BindGroup {
     let owned_texture;
     let texture_view = if let Some(texture) = index.and_then(|index| resources.textures.get(index))
     {
         owned_texture = create_scene_texture(device, queue, texture, label);
         &owned_texture
+    } else {
+        resources.white_view
+    };
+    let owned_secondary;
+    let secondary_view =
+        if let Some(texture) = secondary.and_then(|index| resources.textures.get(index)) {
+            owned_secondary =
+                create_scene_texture(device, queue, texture, &format!("{label} secondary"));
+            &owned_secondary
+        } else {
+            resources.white_view
+        };
+    let owned_mask;
+    let mask_view = if let Some(texture) = mask.and_then(|index| resources.textures.get(index)) {
+        owned_mask = create_scene_texture(device, queue, texture, &format!("{label} mask"));
+        &owned_mask
     } else {
         resources.white_view
     };
@@ -3329,6 +3418,18 @@ fn create_mesh_texture_bind_group(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::Sampler(resources.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(secondary_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(mask_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(resources.mask_sampler),
             },
         ],
     })
@@ -3456,7 +3557,19 @@ fn create_scene_texture(
     texture: &SceneTexture,
     label: &str,
 ) -> wgpu::TextureView {
-    let levels = mip_chain(&texture.rgba8, texture.width, texture.height);
+    // Colour textures mip in linear light and upload as sRGB. Raw data such as
+    // the terrain mask stays linear and does not need mipmaps.
+    let (format, levels) = if texture.srgb {
+        (
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            mip_chain(&texture.rgba8, texture.width, texture.height),
+        )
+    } else {
+        (
+            wgpu::TextureFormat::Rgba8Unorm,
+            vec![(texture.width, texture.height, texture.rgba8.clone())],
+        )
+    };
     let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(&format!("{label} texture")),
         size: wgpu::Extent3d {
@@ -3467,7 +3580,7 @@ fn create_scene_texture(
         mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -4032,6 +4145,8 @@ fn create_mass_foliage(
         texture_resources,
         "mass foliage texture",
         Some(mass.texture),
+        None,
+        None,
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("mass foliage shader"),
@@ -4581,6 +4696,18 @@ fn create_overlay_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
         ],

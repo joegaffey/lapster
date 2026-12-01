@@ -36,6 +36,8 @@ struct Model {
     alpha: vec4<f32>,
     emissive: vec4<f32>,
     flags: vec4<f32>,
+    // x terrain blend flag, yz mask world XZ origin, w mask world size.
+    terrain: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -47,6 +49,9 @@ const TARMAC_GAIN: f32 = 2.2;
 const TARMAC_UV_ACROSS: f32 = 4.0;
 @group(2) @binding(0) var base_texture: texture_2d<f32>;
 @group(2) @binding(1) var base_sampler: sampler;
+@group(2) @binding(2) var secondary_texture: texture_2d<f32>;
+@group(2) @binding(3) var terrain_mask: texture_2d<f32>;
+@group(2) @binding(4) var mask_sampler: sampler;
 @group(3) @binding(0) var shadow_map: texture_depth_2d;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
 @group(3) @binding(2) var baked_shadow_map: texture_depth_2d;
@@ -90,7 +95,6 @@ struct MeshIn {
     @location(2) color: vec3<f32>,
     @location(3) uv: vec2<f32>,
     @location(4) wind: vec2<f32>,
-    @location(5) fade: f32,
 }
 
 struct MeshOut {
@@ -100,7 +104,6 @@ struct MeshOut {
     @location(2) uv: vec2<f32>,
     @location(3) world_position: vec3<f32>,
     @location(4) alpha: f32,
-    @location(5) fade: f32,
 }
 
 @vertex
@@ -140,10 +143,7 @@ fn vs_mesh(input: MeshIn) -> MeshOut {
     output.color = out_color;
     output.uv = input.uv;
     output.world_position = world.xyz;
-    // `fade` is dither coverage, not transparency: kept pixels stay opaque and
-    // the fragment shader discards the rest. Other meshes keep fade 1.0.
     output.alpha = model.alpha.x;
-    output.fade = input.fade;
     return output;
 }
 
@@ -334,23 +334,30 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
     let light = normalize(-camera.light_dir.xyz);
     let ndl = max(dot(normal, light), 0.0);
     let ramp = select(toon_ramp(ndl), 0.45 + 0.55 * ndl, flat);
-    let texel = textureSample(base_texture, base_sampler, input.uv);
+    let terrain = model.terrain.x > 0.5;
+    let base_sample = textureSample(base_texture, base_sampler, input.uv);
+    var texel = base_sample;
+    if terrain {
+        // Imported dirt/grass surfaces share a runtime world-space mask. Both
+        // meshes carry the same dirt base and grass secondary texture, so the
+        // boundary blends the real textures instead of a flat vertex colour.
+        let secondary = textureSample(secondary_texture, base_sampler, input.uv);
+        let mask_uv =
+            (input.world_position.xz - model.terrain.yz) / max(model.terrain.w, 0.0001);
+        var grass_weight = textureSample(terrain_mask, mask_sampler, mask_uv).r;
+        let noise = value_noise2(input.world_position.xz * 1.1);
+        grass_weight = clamp(grass_weight + (noise - 0.5) * 0.10, 0.0, 1.0);
+        texel = vec4<f32>(
+            mix(base_sample.rgb, secondary.rgb, grass_weight),
+            base_sample.a,
+        );
+    }
     let alpha = input.alpha * texel.a;
     let cutoff = select(0.01, 0.45, foliage);
     if alpha < cutoff {
         discard;
     }
-    // World-space coverage for the imported dirt/grass transition band:
-    // `fade` is the per-vertex coverage threshold, so the opaque centre stays
-    // solid and the outer columns break up instead of blending smoothly.
-    // World position keeps the pattern stable under camera motion; screen-space
-    // Bayer stippling visibly crawls when the camera moves.
-    if input.fade < 0.999 {
-        if hash21(input.world_position.xz * 24.0) > input.fade {
-            discard;
-        }
-    }
-    var base = input.color * texel.rgb;
+    var base = select(input.color * texel.rgb, texel.rgb, terrain);
     if model.alpha.z > 1.5 {
         return vec4<f32>(linear_to_srgb(base), 1.0);
     }

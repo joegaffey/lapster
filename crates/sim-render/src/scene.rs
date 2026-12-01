@@ -24,11 +24,6 @@ pub struct MeshVertex {
     pub color: [f32; 3],
     pub uv: [f32; 2],
     pub wind: [f32; 2],
-    /// Per-vertex dither coverage. Defaults to 1.0 for every existing
-    /// constructor, so meshes stay fully opaque and never dither. The imported
-    /// dirt/grass transition band uses it as a screen-door coverage threshold:
-    /// 1.0 stays opaque and 0.0 dithers away completely.
-    pub fade: f32,
 }
 
 #[repr(C)]
@@ -49,6 +44,9 @@ pub struct SceneTexture {
     pub width: u32,
     pub height: u32,
     pub rgba8: Vec<u8>,
+    /// Whether the texels are sRGB-encoded colour data. Masks and other raw
+    /// data set this to false so they upload as linear `Rgba8Unorm`.
+    pub srgb: bool,
 }
 
 #[repr(C)]
@@ -76,6 +74,21 @@ pub struct MeshData {
     /// Runtime-only track material blend flag. Never serialized; `None` means
     /// the mesh does not use the tarmac/shoulder/grass blend.
     pub track_blend: Option<f32>,
+    /// Runtime-only imported terrain splat blend. Both the dirt and grass
+    /// meshes carry the same mask so either can sample both textures.
+    pub terrain_blend: Option<TerrainBlend>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TerrainBlend {
+    /// Texture sampled together with the mesh's base (dirt) texture.
+    pub secondary_texture: usize,
+    /// Linear world-space mask texture: 1 = grass, 0 = dirt.
+    pub mask_texture: usize,
+    /// World XZ origin of the mask.
+    pub mask_min: [f32; 2],
+    /// World-space length of one mask edge.
+    pub mask_size: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -296,6 +309,12 @@ impl Scene {
             .iter()
             .map(scene_texture)
             .collect::<Result<Vec<_>, _>>()?;
+        let terrain_plan = imported_terrain_blend(visual);
+        let terrain_mask_texture = terrain_plan.as_ref().map(|plan| {
+            let index = textures.len();
+            textures.push(build_terrain_mask(visual, plan));
+            index
+        });
         let mut meshes = Vec::with_capacity(visual.meshes.len());
         let mut stats = SceneStats {
             vertices: 0,
@@ -305,7 +324,12 @@ impl Scene {
             collision_triangles: (collision.indices.len() / 3) as u32,
         };
 
-        for (mesh_ref, buffers) in visual.meshes.iter().zip(visual.mesh_buffers.iter()) {
+        for (mesh_index, (mesh_ref, buffers)) in visual
+            .meshes
+            .iter()
+            .zip(visual.mesh_buffers.iter())
+            .enumerate()
+        {
             if buffers.positions.is_empty() || buffers.indices.is_empty() {
                 continue;
             }
@@ -332,17 +356,43 @@ impl Scene {
                     ));
                 }
             }
-            let texture = if is_grass { None } else { material_texture };
-            let grass_texture = if is_grass { material_texture } else { None };
+            let terrain_member = terrain_plan
+                .as_ref()
+                .is_some_and(|plan| plan.contains(mesh_index));
+            let (texture, grass_texture, terrain_blend) = if terrain_member {
+                let plan = terrain_plan.as_ref().expect("terrain plan");
+                (
+                    Some(plan.dirt_texture),
+                    None,
+                    Some(TerrainBlend {
+                        secondary_texture: plan.grass_texture,
+                        mask_texture: terrain_mask_texture.expect("terrain mask texture"),
+                        mask_min: plan.mask_min,
+                        mask_size: plan.mask_size,
+                    }),
+                )
+            } else {
+                (
+                    if is_grass { None } else { material_texture },
+                    if is_grass { material_texture } else { None },
+                    None,
+                )
+            };
             let outline = material.map(|material| material.outline).unwrap_or(false);
             let mut vertices = build_vertices(buffers, color);
             if is_background_terrain {
                 for vertex in &mut vertices {
                     vertex.color = BACKGROUND_TERRAIN_COLOR;
                 }
-            } else if is_grass {
+            } else if is_grass && !terrain_member {
                 for vertex in &mut vertices {
                     vertex.color = crate::grass::GRASS_GROUND_COLOR;
+                }
+            } else if terrain_member {
+                // The splat shader mixes the actual dirt/grass textures, so
+                // keep the vertex colour neutral instead of tinting one side.
+                for vertex in &mut vertices {
+                    vertex.color = [1.0, 1.0, 1.0];
                 }
             }
             for index in &buffers.indices {
@@ -380,6 +430,7 @@ impl Scene {
                 foliage: is_tree_card,
                 billboard: is_tree_card,
                 track_blend,
+                terrain_blend,
             });
         }
 
@@ -412,17 +463,6 @@ impl Scene {
                     meshes.push(mesh);
                 }
             }
-        }
-
-        // Imported tracks model dirt and grass as separate meshes, so the
-        // shader dirt/grass blend (which only sees one ribbon) cannot soften
-        // their shared boundary. Add a narrow vertex-colour band along that
-        // shared boundary only; asphalt/dirt edges stay untouched.
-        if let Some(transition) = imported_surface_transition_mesh(visual) {
-            stats.vertices += transition.vertices.len() as u32;
-            stats.triangles += (transition.indices.len() / 3) as u32;
-            stats.draw_calls += 1;
-            meshes.push(transition);
         }
 
         stats.textures = textures.len() as u32;
@@ -689,7 +729,6 @@ fn background_mountains(manifest: &AssetManifest) -> Option<MeshData> {
                 color: color.to_array(),
                 uv: [segment as f32 / segments as f32, radial],
                 wind: [0.0, 0.0],
-                fade: 1.0,
             });
         }
     }
@@ -716,6 +755,7 @@ fn background_mountains(manifest: &AssetManifest) -> Option<MeshData> {
         foliage: false,
         billboard: false,
         track_blend: None,
+        terrain_blend: None,
     })
 }
 
@@ -734,7 +774,6 @@ pub(crate) fn build_vertices(buffers: &MeshBuffers, color: [f32; 3]) -> Vec<Mesh
             color: buffers.colors.get(index).copied().unwrap_or(color),
             uv: buffers.uvs.get(index).copied().unwrap_or([0.0, 0.0]),
             wind: [0.0, 0.0],
-            fade: 1.0,
         })
         .collect()
 }
@@ -758,6 +797,7 @@ pub(crate) fn scene_texture(texture: &TextureRef) -> Result<SceneTexture, String
         width: texture.width,
         height: texture.height,
         rgba8: texture.rgba8.clone(),
+        srgb: true,
     })
 }
 
@@ -1109,7 +1149,6 @@ fn append_edge_band(
             color: band.color,
             uv: [0.0, 0.0],
             wind: [0.0, 0.0],
-            fade: 1.0,
         });
     }
     mesh.indices
@@ -1133,34 +1172,31 @@ fn into_edge_mesh_data(mesh: EdgeLineMesh) -> MeshData {
         foliage: false,
         billboard: false,
         track_blend: None,
+        terrain_blend: None,
     }
 }
 
-const IMPORTED_SURFACE_TRANSITION_HALF_WIDTH: f32 = 0.55;
-const IMPORTED_SURFACE_TRANSITION_LIFT: f32 = 0.03;
-/// The band is opaque and renders through the normal mesh pass. Its outer
-/// edges use per-vertex dither coverage instead of alpha blending.
-const IMPORTED_SURFACE_TRANSITION_ALPHA: f32 = 1.0;
-/// Lateral dither coverage samples from the grass edge (0.0) through the
-/// opaque centre (1.0) to the dirt edge (0.0). Five columns keep the
-/// screen-door ramp readable while preserving the grass-to-dirt colour
-/// gradient across the band.
-const IMPORTED_SURFACE_TRANSITION_FADE: [f32; 5] = [0.0, 0.75, 1.0, 0.75, 0.0];
-/// Linear blend tints for imported surfaces. These approximate the *rendered*
-/// tan dirt and green grass so the transition reads as a soft blend instead of
-/// a dark strip. They are deliberately independent of
-/// `grass::GRASS_GROUND_COLOR`, which stays the darker colour used for actual
-/// grass meshes.
-const IMPORTED_DIRT_BLEND_COLOR: [f32; 3] = [0.30, 0.22, 0.12];
-const IMPORTED_GRASS_BLEND_COLOR: [f32; 3] = [0.16, 0.28, 0.08];
+/// Imported terrain mask resolution target in world metres per texel.
+const TERRAIN_MASK_METERS_PER_PIXEL: f32 = 0.25;
+const TERRAIN_MASK_MIN_SIZE: u32 = 512;
+const TERRAIN_MASK_MAX_SIZE: u32 = 2048;
+/// Blur sigma for the dirt/grass transition, matching the lab's default.
+const TERRAIN_BLEND_WIDTH_METERS: f32 = 0.7;
 
-#[derive(Debug, Clone, Copy)]
-struct SurfaceEdge {
-    a: Vec3,
-    b: Vec3,
-    centroid: Vec3,
-    normal: Vec3,
-    color: [f32; 3],
+#[derive(Debug, Clone)]
+struct ImportedTerrainBlend {
+    dirt_texture: usize,
+    grass_texture: usize,
+    dirt_meshes: Vec<usize>,
+    grass_meshes: Vec<usize>,
+    mask_min: [f32; 2],
+    mask_size: f32,
+}
+
+impl ImportedTerrainBlend {
+    fn contains(&self, mesh_index: usize) -> bool {
+        self.dirt_meshes.contains(&mesh_index) || self.grass_meshes.contains(&mesh_index)
+    }
 }
 
 fn surface_matches(visual: &TrackVisual, mesh: &MeshRef, needle: &str) -> bool {
@@ -1173,87 +1209,25 @@ fn surface_matches(visual: &TrackVisual, mesh: &MeshRef, needle: &str) -> bool {
         .is_some_and(|material| material.name.to_ascii_lowercase().contains(needle))
 }
 
-fn imported_dirt_blend_color(visual: &TrackVisual, mesh: &MeshRef) -> [f32; 3] {
-    let color = material_color(visual, mesh.material as usize);
-    // Imported dirt usually carries a white base colour with a brown texture.
-    // A white band would read worse than the seam, so fall back to a tint that
-    // matches the sampled dirt texture.
-    if color.iter().all(|channel| *channel >= 0.98) {
-        IMPORTED_DIRT_BLEND_COLOR
-    } else {
-        color
-    }
-}
+/// Find imported dirt/grass surface pairs and their bounds. Returns `None`
+/// unless both surfaces exist and each carries a base-colour texture to blend.
+fn imported_terrain_blend(visual: &TrackVisual) -> Option<ImportedTerrainBlend> {
+    let mut dirt_texture = None;
+    let mut grass_texture = None;
+    let mut dirt_meshes = Vec::new();
+    let mut grass_meshes = Vec::new();
+    let mut min_x = f32::INFINITY;
+    let mut min_z = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
 
-/// Collect the triangle edges of one surface mesh in a shared welded space, so
-/// edges from different meshes compare by position rather than vertex index.
-#[allow(clippy::chunks_exact_to_as_chunks)]
-fn collect_surface_edges(
-    buffers: &MeshBuffers,
-    welded: &mut Vec<Vec3>,
-    weld_map: &mut HashMap<[i64; 3], u32>,
-    color: [f32; 3],
-) -> HashMap<(u32, u32), SurfaceEdge> {
-    let mut edges = HashMap::new();
-    if buffers.indices.len() < 3 {
-        return edges;
-    }
-    let mut remap = Vec::with_capacity(buffers.positions.len());
-    for position in &buffers.positions {
-        let key = welded_position_key(*position);
-        let index = *weld_map.entry(key).or_insert_with(|| {
-            welded.push(Vec3::from_array(*position));
-            (welded.len() - 1) as u32
-        });
-        remap.push(index);
-    }
-    for triangle in buffers.indices.chunks_exact(3) {
-        let (Some(&ia), Some(&ib), Some(&ic)) = (
-            remap.get(triangle[0] as usize),
-            remap.get(triangle[1] as usize),
-            remap.get(triangle[2] as usize),
-        ) else {
-            continue;
-        };
-        if ia == ib || ib == ic || ia == ic {
-            continue;
-        }
-        let a = welded[ia as usize];
-        let b = welded[ib as usize];
-        let c = welded[ic as usize];
-        let normal = (b - a).cross(c - a);
-        if normal.length_squared() < 1e-12 {
-            continue;
-        }
-        let normal = normal.normalize();
-        let normal = if normal.y < 0.0 { -normal } else { normal };
-        let centroid = (a + b + c) / 3.0;
-        for (from, to) in [(ia, ib), (ib, ic), (ic, ia)] {
-            let key = if from < to { (from, to) } else { (to, from) };
-            edges.entry(key).or_insert(SurfaceEdge {
-                a: welded[key.0 as usize],
-                b: welded[key.1 as usize],
-                centroid,
-                normal,
-                color,
-            });
-        }
-    }
-    edges
-}
-
-/// Build a narrow vertex-coloured band along every edge shared by a `dirt`
-/// mesh and a `grass` mesh. Asphalt/dirt edges are never shared with grass, so
-/// the hard tarmac/dirt cut is untouched. Returns `None` when no such boundary
-/// exists (e.g. a single blended ribbon or an asphalt/dirt-only track).
-fn imported_surface_transition_mesh(visual: &TrackVisual) -> Option<MeshData> {
-    let mut welded: Vec<Vec3> = Vec::new();
-    let mut weld_map: HashMap<[i64; 3], u32> = HashMap::new();
-    let mut dirt: HashMap<(u32, u32), SurfaceEdge> = HashMap::new();
-    let mut grass: HashMap<(u32, u32), SurfaceEdge> = HashMap::new();
-
-    for (mesh, buffers) in visual.meshes.iter().zip(visual.mesh_buffers.iter()) {
-        if buffers.indices.len() < 3 {
+    for (mesh_index, (mesh, buffers)) in visual
+        .meshes
+        .iter()
+        .zip(visual.mesh_buffers.iter())
+        .enumerate()
+    {
+        if buffers.positions.is_empty() {
             continue;
         }
         let is_background_terrain = mesh.name.to_ascii_lowercase().contains("0grassext");
@@ -1262,120 +1236,195 @@ fn imported_surface_transition_mesh(visual: &TrackVisual) -> Option<MeshData> {
         if is_dirt == is_grass {
             continue;
         }
-        let color = if is_grass {
-            IMPORTED_GRASS_BLEND_COLOR
-        } else {
-            imported_dirt_blend_color(visual, mesh)
+        let Some(texture) = visual
+            .materials
+            .get(mesh.material as usize)
+            .and_then(|material| material.base_color_texture)
+            .map(|index| index as usize)
+        else {
+            continue;
         };
-        let edges = collect_surface_edges(buffers, &mut welded, &mut weld_map, color);
+        if texture >= visual.textures.len() {
+            continue;
+        }
         if is_dirt {
-            dirt.extend(edges.iter().map(|(key, edge)| (*key, *edge)));
+            dirt_texture.get_or_insert(texture);
+            dirt_meshes.push(mesh_index);
         } else {
-            grass.extend(edges.iter().map(|(key, edge)| (*key, *edge)));
+            grass_texture.get_or_insert(texture);
+            grass_meshes.push(mesh_index);
+        }
+        for position in &buffers.positions {
+            min_x = min_x.min(position[0]);
+            min_z = min_z.min(position[2]);
+            max_x = max_x.max(position[0]);
+            max_z = max_z.max(position[2]);
         }
     }
 
-    if dirt.is_empty() || grass.is_empty() {
+    let dirt_texture = dirt_texture?;
+    let grass_texture = grass_texture?;
+    if dirt_meshes.is_empty()
+        || grass_meshes.is_empty()
+        || !min_x.is_finite()
+        || !min_z.is_finite()
+        || !max_x.is_finite()
+        || !max_z.is_finite()
+    {
         return None;
     }
+    let mask_size = (max_x - min_x).max(max_z - min_z).max(1e-3);
+    Some(ImportedTerrainBlend {
+        dirt_texture,
+        grass_texture,
+        dirt_meshes,
+        grass_meshes,
+        mask_min: [min_x, min_z],
+        mask_size,
+    })
+}
 
-    // Deterministic boundary ordering so the generated geometry is stable.
-    let mut shared: Vec<(u32, u32)> = dirt
-        .keys()
-        .filter(|key| grass.contains_key(key))
-        .copied()
-        .collect();
-    shared.sort_unstable();
-    if shared.is_empty() {
-        return None;
-    }
-
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    for key in shared {
-        let dirt_edge = dirt[&key];
-        let grass_edge = grass[&key];
-        let midpoint = (dirt_edge.a + dirt_edge.b) * 0.5;
-        let along = dirt_edge.b - dirt_edge.a;
-        if along.length_squared() < 1e-8 {
-            continue;
-        }
-        let along = along.normalize();
-        let mut side = dirt_edge.centroid - midpoint;
-        side -= along * side.dot(along);
-        if side.length_squared() < 1e-8 {
-            continue;
-        }
-        let side = side.normalize();
-        // The dirt and grass triangles must sit on opposite sides of the edge,
-        // otherwise the edge is not a real surface transition.
-        if side.dot(grass_edge.centroid - midpoint) >= 0.0 {
-            continue;
-        }
-        let normal = dirt_edge.normal + grass_edge.normal;
-        let normal = if normal.length_squared() < 1e-8 {
-            Vec3::Y
-        } else {
-            normal.normalize()
-        };
-        let lift = normal * IMPORTED_SURFACE_TRANSITION_LIFT;
-        let normal_array = normal.to_array();
-        let base = vertices.len() as u32;
-        let columns = IMPORTED_SURFACE_TRANSITION_FADE.len();
-        let last_column = (columns - 1) as f32;
-        for (column, fade) in IMPORTED_SURFACE_TRANSITION_FADE.iter().enumerate() {
-            let t = column as f32 / last_column;
-            let offset = side * ((t * 2.0 - 1.0) * IMPORTED_SURFACE_TRANSITION_HALF_WIDTH);
-            let color = [
-                grass_edge.color[0] + (dirt_edge.color[0] - grass_edge.color[0]) * t,
-                grass_edge.color[1] + (dirt_edge.color[1] - grass_edge.color[1]) * t,
-                grass_edge.color[2] + (dirt_edge.color[2] - grass_edge.color[2]) * t,
-            ];
-            for point in [dirt_edge.a, dirt_edge.b] {
-                vertices.push(MeshVertex {
-                    position: (point + offset + lift).to_array(),
-                    normal: normal_array,
-                    color,
-                    uv: [0.0, 0.0],
-                    wind: [0.0, 0.0],
-                    fade: *fade,
-                });
+/// Rasterise the dirt/grass split into a linear world-space mask and blur the
+/// seam. Deterministic: mesh order, pixel order and the mask are fixed.
+fn build_terrain_mask(visual: &TrackVisual, plan: &ImportedTerrainBlend) -> SceneTexture {
+    let resolution = ((plan.mask_size / TERRAIN_MASK_METERS_PER_PIXEL).round() as u32)
+        .clamp(TERRAIN_MASK_MIN_SIZE, TERRAIN_MASK_MAX_SIZE);
+    let mut mask = vec![0.0f32; (resolution * resolution) as usize];
+    // Grass first, then dirt so a shared boundary resolves to the dirt side,
+    // mirroring the lab's paint order before the blur.
+    for (value, meshes) in [(1.0, &plan.grass_meshes), (0.0, &plan.dirt_meshes)] {
+        for &mesh_index in meshes {
+            if let Some(buffers) = visual.mesh_buffers.get(mesh_index) {
+                rasterize_terrain_surface(&mut mask, resolution, plan, buffers, value);
             }
         }
-        for column in 0..columns - 1 {
-            let first = base + (column as u32) * 2;
-            indices.extend_from_slice(&[
-                first,
-                first + 1,
-                first + 2,
-                first + 1,
-                first + 3,
-                first + 2,
-            ]);
+    }
+    let meters_per_pixel = plan.mask_size / resolution as f32;
+    let sigma = TERRAIN_BLEND_WIDTH_METERS / meters_per_pixel.max(1e-6);
+    blur_terrain_mask(&mut mask, resolution as usize, sigma);
+    let mut rgba8 = Vec::with_capacity(mask.len() * 4);
+    for value in mask {
+        let value = (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        rgba8.extend_from_slice(&[value, value, value, 255]);
+    }
+    SceneTexture {
+        width: resolution,
+        height: resolution,
+        rgba8,
+        srgb: false,
+    }
+}
+
+fn rasterize_terrain_surface(
+    mask: &mut [f32],
+    resolution: u32,
+    plan: &ImportedTerrainBlend,
+    buffers: &MeshBuffers,
+    value: f32,
+) {
+    let resolution_f = resolution as f32;
+    let size = plan.mask_size.max(1e-6);
+    let to_pixel = |position: [f32; 3]| {
+        (
+            (position[0] - plan.mask_min[0]) / size * resolution_f,
+            (position[2] - plan.mask_min[1]) / size * resolution_f,
+        )
+    };
+    let last = resolution as i32 - 1;
+    for triangle in buffers.indices.as_chunks::<3>().0 {
+        let (Some(a), Some(b), Some(c)) = (
+            buffers.positions.get(triangle[0] as usize),
+            buffers.positions.get(triangle[1] as usize),
+            buffers.positions.get(triangle[2] as usize),
+        ) else {
+            continue;
+        };
+        let a = to_pixel(*a);
+        let b = to_pixel(*b);
+        let c = to_pixel(*c);
+        let area = edge_function(a, b, c);
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+        let max_x = a.0.max(b.0).max(c.0).ceil().min(last as f32) as i32;
+        let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+        let max_y = a.1.max(b.1).max(c.1).ceil().min(last as f32) as i32;
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let point = (x as f32 + 0.5, y as f32 + 0.5);
+                let d0 = edge_function(b, c, point);
+                let d1 = edge_function(c, a, point);
+                let d2 = edge_function(a, b, point);
+                let inside =
+                    (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0);
+                if inside {
+                    mask[(y as usize) * resolution as usize + x as usize] = value;
+                }
+            }
         }
     }
+}
 
-    if indices.is_empty() {
-        return None;
+fn edge_function(a: (f32, f32), b: (f32, f32), point: (f32, f32)) -> f32 {
+    (b.0 - a.0) * (point.1 - a.1) - (b.1 - a.1) * (point.0 - a.0)
+}
+
+/// Three separable box passes approximate a Gaussian without a large kernel.
+fn blur_terrain_mask(mask: &mut [f32], size: usize, sigma_pixels: f32) {
+    if size == 0 || sigma_pixels <= 0.01 {
+        return;
     }
+    let radius = (((4.0 * sigma_pixels * sigma_pixels + 1.0).sqrt() - 1.0) * 0.5)
+        .round()
+        .max(1.0) as usize;
+    let radius = radius.min(size.saturating_sub(1));
+    if radius == 0 {
+        return;
+    }
+    let mut scratch = vec![0.0f32; mask.len()];
+    for _ in 0..3 {
+        box_blur_horizontal(mask, &mut scratch, size, radius);
+        box_blur_vertical(&scratch, mask, size, radius);
+    }
+}
 
-    Some(MeshData {
-        name: String::from("surface_dirt_grass_blend"),
-        vertices,
-        indices,
-        model: Mat4::IDENTITY,
-        texture: None,
-        grass_texture: None,
-        outline: None,
-        alpha: IMPORTED_SURFACE_TRANSITION_ALPHA,
-        emissive: [0.0; 3],
-        casts_static_shadow: false,
-        casts_dynamic_shadow: false,
-        is_decal: false,
-        foliage: false,
-        billboard: false,
-        track_blend: None,
-    })
+fn box_blur_horizontal(src: &[f32], dst: &mut [f32], size: usize, radius: usize) {
+    let window = (radius * 2 + 1) as f32;
+    let last = size as isize - 1;
+    for y in 0..size {
+        let row = y * size;
+        let mut sum = 0.0f32;
+        for offset in -(radius as isize)..=(radius as isize) {
+            sum += src[row + offset.clamp(0, last) as usize];
+        }
+        for x in 0..size {
+            dst[row + x] = sum / window;
+            let remove = (x as isize - radius as isize).clamp(0, last) as usize;
+            let add = (x as isize + radius as isize + 1).clamp(0, last) as usize;
+            sum += src[row + add] - src[row + remove];
+        }
+    }
+}
+
+fn box_blur_vertical(src: &[f32], dst: &mut [f32], size: usize, radius: usize) {
+    let window = (radius * 2 + 1) as f32;
+    let last = size as isize - 1;
+    for x in 0..size {
+        let mut sum = 0.0f32;
+        for offset in -(radius as isize)..=(radius as isize) {
+            sum += src[offset.clamp(0, last) as usize * size + x];
+        }
+        for y in 0..size {
+            dst[y * size + x] = sum / window;
+            let remove = (y as isize - radius as isize).clamp(0, last) as usize;
+            let add = (y as isize + radius as isize + 1).clamp(0, last) as usize;
+            sum += src[add * size + x] - src[remove * size + x];
+        }
+    }
 }
 
 pub(crate) fn material_color(visual: &TrackVisual, index: usize) -> [f32; 3] {
@@ -1784,220 +1833,216 @@ mod tests {
         }
     }
 
-    /// Build a flat test track from `(mesh name, material name, x0, x1)`
-    /// quads that all span z = 0..1, so neighbouring quads share an edge.
-    fn surface_test_track(surfaces: &[(&str, &str, f32, f32)]) -> TrackVisual {
+    /// Two adjacent flat quads: grass on x < 0 and dirt on x > 0. Both carry
+    /// base-colour textures so the runtime splat path activates.
+    fn terrain_test_track(width: f32, depth: f32) -> TrackVisual {
         use sim_types::{Aabb, MaterialRef};
 
-        let mut meshes = Vec::new();
-        let mut materials = Vec::new();
-        let mut buffers = Vec::new();
-        for (mesh_name, material_name, x0, x1) in surfaces {
-            let material = materials.len();
-            materials.push(MaterialRef {
-                name: (*material_name).to_string(),
+        let texture = |name: &str, color: [u8; 4]| TextureRef {
+            name: name.to_string(),
+            mime: String::from("image/x-rgba8"),
+            hash: [0; 32],
+            width: 2,
+            height: 2,
+            rgba8: color.repeat(4),
+        };
+        let surface = |mesh_name: &str,
+                       material_name: &str,
+                       x0: f32,
+                       x1: f32,
+                       texture: u32,
+                       material_index: u16| {
+            let material = MaterialRef {
+                name: material_name.to_string(),
                 base_color: [1.0, 1.0, 1.0, 1.0],
                 metallic: 0.0,
                 roughness: 1.0,
-                base_color_texture: None,
+                base_color_texture: Some(texture),
                 outline: false,
-            });
-            meshes.push(MeshRef {
-                name: (*mesh_name).to_string(),
+            };
+            let mesh = MeshRef {
+                name: mesh_name.to_string(),
                 vertex_offset: 0,
                 vertex_count: 4,
                 index_offset: 0,
                 index_count: 6,
-                material: material as u16,
+                material: material_index,
                 bounds: Aabb {
-                    min: [*x0, 0.0, 0.0],
-                    max: [*x1, 0.0, 1.0],
+                    min: [x0, 0.0, 0.0],
+                    max: [x1, 0.0, depth],
                 },
                 lod: 0,
-            });
-            buffers.push(MeshBuffers {
+            };
+            let buffers = MeshBuffers {
                 positions: vec![
-                    [*x0, 0.0, 0.0],
-                    [*x1, 0.0, 0.0],
-                    [*x1, 0.0, 1.0],
-                    [*x0, 0.0, 1.0],
+                    [x0, 0.0, 0.0],
+                    [x1, 0.0, 0.0],
+                    [x1, 0.0, depth],
+                    [x0, 0.0, depth],
                 ],
                 normals: vec![[0.0, 1.0, 0.0]; 4],
-                uvs: vec![[0.0, 0.0]; 4],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
                 colors: Vec::new(),
                 indices: vec![0, 1, 2, 0, 2, 3],
-            });
-        }
+            };
+            (mesh, material, buffers)
+        };
+        let (grass_mesh, grass_material, grass_buffers) =
+            surface("surface_grass", "grass", -width, 0.0, 0, 0);
+        let (dirt_mesh, dirt_material, dirt_buffers) =
+            surface("surface_dirt", "dirt", 0.0, width, 1, 1);
         TrackVisual {
-            meshes,
-            materials,
-            textures: Vec::new(),
-            mesh_buffers: buffers,
+            meshes: vec![grass_mesh, dirt_mesh],
+            materials: vec![grass_material, dirt_material],
+            textures: vec![
+                texture("grass", [40, 120, 24, 255]),
+                texture("dirt", [150, 110, 60, 255]),
+            ],
+            mesh_buffers: vec![grass_buffers, dirt_buffers],
             instances: Vec::new(),
         }
     }
 
-    fn color_close(left: [f32; 3], right: [f32; 3]) -> bool {
-        left.iter()
-            .zip(right)
-            .all(|(left, right)| (left - right).abs() < 1e-6)
-    }
-
-    #[test]
-    fn imported_dirt_grass_boundary_builds_dithered_band() {
-        let visual = surface_test_track(&[
-            ("surface_dirt", "dirt", 0.0, 1.0),
-            ("surface_grass", "grass", -1.0, 0.0),
-        ]);
-
-        let blend = imported_surface_transition_mesh(&visual).expect("dirt/grass transition mesh");
-        assert_eq!(blend.name, "surface_dirt_grass_blend");
-        assert_eq!(
-            blend.vertices.len(),
-            IMPORTED_SURFACE_TRANSITION_FADE.len() * 2
-        );
-        assert_eq!(
-            blend.indices.len(),
-            (IMPORTED_SURFACE_TRANSITION_FADE.len() - 1) * 6
-        );
-        assert_eq!(
-            blend.alpha, 1.0,
-            "band must use the opaque mesh pass and dither via fade"
-        );
-        assert!(blend.texture.is_none());
-        assert!(blend.grass_texture.is_none());
-        assert!(!blend.casts_static_shadow);
-        assert!(!blend.casts_dynamic_shadow);
-        assert!(blend.track_blend.is_none());
-
-        let min_x = blend
-            .vertices
-            .iter()
-            .map(|vertex| vertex.position[0])
-            .fold(f32::INFINITY, f32::min);
-        let max_x = blend
-            .vertices
-            .iter()
-            .map(|vertex| vertex.position[0])
-            .fold(f32::NEG_INFINITY, f32::max);
-        let width = max_x - min_x;
-        assert!((1.05..=1.15).contains(&width), "blend width {width}");
-        assert!(blend.vertices.iter().all(|vertex| vertex.position[1] > 0.0));
-
-        // Both outer edges dither to zero coverage so the dirt/grass textures
-        // underneath show through instead of the band ending in a visible
-        // stripe.
-        let dithered: Vec<&MeshVertex> = blend
-            .vertices
-            .iter()
-            .filter(|vertex| vertex.fade == 0.0)
-            .collect();
-        assert_eq!(dithered.len(), 4);
-        assert!(dithered.iter().all(|vertex| {
-            (vertex.position[0].abs() - IMPORTED_SURFACE_TRANSITION_HALF_WIDTH).abs() < 1e-4
-        }));
-        assert_eq!(
-            dithered
-                .iter()
-                .filter(|vertex| vertex.position[0] < 0.0)
-                .count(),
-            2
-        );
-        assert_eq!(
-            dithered
-                .iter()
-                .filter(|vertex| vertex.position[0] > 0.0)
-                .count(),
-            2
-        );
-
-        // The centre of the band stays fully opaque.
-        let opaque: Vec<&MeshVertex> = blend
-            .vertices
-            .iter()
-            .filter(|vertex| vertex.fade >= 0.999)
-            .collect();
-        assert_eq!(opaque.len(), 2);
-        assert!(opaque.iter().all(|vertex| vertex.position[0].abs() < 1e-4));
-
-        // The inner columns keep partial coverage for the screen-door dither.
-        let partial: Vec<&MeshVertex> = blend
-            .vertices
-            .iter()
-            .filter(|vertex| vertex.fade > 0.0 && vertex.fade < 0.999)
-            .collect();
-        assert_eq!(partial.len(), 4);
-        assert!(partial
-            .iter()
-            .all(|vertex| (vertex.fade - 0.75).abs() < f32::EPSILON));
-
-        // The dirt-to-grass colour gradient is preserved across the band.
-        for vertex in &dithered {
-            if vertex.position[0] < 0.0 {
-                assert_eq!(vertex.color, IMPORTED_GRASS_BLEND_COLOR);
-            } else {
-                assert_eq!(vertex.color, IMPORTED_DIRT_BLEND_COLOR);
-            }
+    fn terrain_test_manifest() -> AssetManifest {
+        use sim_types::{AssetKind, AssetStats, EntryPoints, ENGINE_FRAME, ENGINE_UNITS};
+        AssetManifest {
+            magic: *b"LSIM",
+            schema_version: 3,
+            kind: AssetKind::Track,
+            category: None,
+            id: String::from("terrain-test"),
+            source_hash: [0; 32],
+            units: ENGINE_UNITS,
+            frame: ENGINE_FRAME,
+            bounds: sim_types::Aabb {
+                min: [-50.0, 0.0, -10.0],
+                max: [50.0, 10.0, 50.0],
+            },
+            chunks: Vec::new(),
+            entrypoints: EntryPoints {
+                physics: None,
+                visual: None,
+                collision: None,
+                metadata: None,
+                audio: None,
+                texture: None,
+                race: None,
+            },
+            stats: AssetStats {
+                vertices: 0,
+                triangles: 0,
+                materials: 0,
+                textures: 0,
+                draw_calls: 0,
+            },
+            warnings: Vec::new(),
         }
-        let midpoint = [
-            (IMPORTED_GRASS_BLEND_COLOR[0] + IMPORTED_DIRT_BLEND_COLOR[0]) * 0.5,
-            (IMPORTED_GRASS_BLEND_COLOR[1] + IMPORTED_DIRT_BLEND_COLOR[1]) * 0.5,
-            (IMPORTED_GRASS_BLEND_COLOR[2] + IMPORTED_DIRT_BLEND_COLOR[2]) * 0.5,
-        ];
-        assert!(opaque
-            .iter()
-            .all(|vertex| color_close(vertex.color, midpoint)));
+    }
+
+    fn terrain_test_metadata() -> TrackMetadata {
+        TrackMetadata {
+            name: String::from("terrain-test"),
+            length: 0.0,
+            spawns: Vec::new(),
+            pit_boxes: Vec::new(),
+            cameras: Vec::new(),
+            sectors: Vec::new(),
+            surfaces: Vec::new(),
+        }
+    }
+
+    fn terrain_sample(mask: &SceneTexture, plan: &ImportedTerrainBlend, x: f32, z: f32) -> u8 {
+        let resolution = mask.width as f32;
+        let px = (((x - plan.mask_min[0]) / plan.mask_size * resolution) as i32)
+            .clamp(0, mask.width as i32 - 1) as usize;
+        let py = (((z - plan.mask_min[1]) / plan.mask_size * resolution) as i32)
+            .clamp(0, mask.height as i32 - 1) as usize;
+        mask.rgba8[((py * mask.width as usize) + px) * 4]
     }
 
     #[test]
-    fn mesh_vertices_default_to_opaque_fade() {
-        let buffers = MeshBuffers {
-            positions: vec![[0.0, 0.0, 0.0]],
-            normals: Vec::new(),
-            uvs: Vec::new(),
-            colors: Vec::new(),
-            indices: Vec::new(),
-        };
-        let vertices = build_vertices(&buffers, [1.0, 1.0, 1.0]);
-        assert_eq!(vertices.len(), 1);
-        assert_eq!(vertices[0].fade, 1.0);
-    }
+    fn terrain_mask_uses_world_bounds_and_blurs_the_seam() {
+        let visual = terrain_test_track(40.0, 40.0);
+        let plan = imported_terrain_blend(&visual).expect("terrain blend");
+        assert_eq!(plan.dirt_texture, 1);
+        assert_eq!(plan.grass_texture, 0);
+        assert_eq!(plan.dirt_meshes, vec![1]);
+        assert_eq!(plan.grass_meshes, vec![0]);
+        assert_eq!(plan.mask_min, [-40.0, 0.0]);
+        assert_eq!(plan.mask_size, 80.0);
 
-    #[test]
-    fn imported_asphalt_dirt_boundary_has_no_blend_band() {
-        let visual = surface_test_track(&[
-            ("surface_asphalt", "asphalt", -1.0, 0.0),
-            ("surface_dirt", "dirt", 0.0, 1.0),
-        ]);
-        assert!(imported_surface_transition_mesh(&visual).is_none());
-    }
-
-    #[test]
-    fn imported_transition_skips_asphalt_dirt_boundary() {
-        let visual = surface_test_track(&[
-            ("surface_asphalt", "asphalt", -2.0, -1.0),
-            ("surface_dirt", "dirt", -1.0, 0.0),
-            ("surface_grass", "grass", 0.0, 1.0),
-        ]);
-        let blend = imported_surface_transition_mesh(&visual).expect("dirt/grass transition mesh");
-        // Only the dirt/grass edge at x = 0 contributes; the asphalt/dirt edge
-        // at x = -1 must stay a hard cut. The band is centred on x = 0 and
-        // never reaches the asphalt/dirt boundary.
+        let mask = build_terrain_mask(&visual, &plan);
+        assert_eq!(mask.width, mask.height);
+        assert_eq!(mask.width, 512, "80m / 0.25m clamps to the minimum");
         assert_eq!(
-            blend.vertices.len(),
-            IMPORTED_SURFACE_TRANSITION_FADE.len() * 2
+            (mask.width as usize) * (mask.height as usize) * 4,
+            mask.rgba8.len()
+        );
+        assert!(!mask.srgb, "the mask is raw linear data");
+
+        assert!(
+            terrain_sample(&mask, &plan, -20.0, 20.0) > 240,
+            "far grass should be near 1"
         );
         assert!(
-            blend.vertices.iter().all(|vertex| {
-                vertex.position[0] >= -IMPORTED_SURFACE_TRANSITION_HALF_WIDTH - 0.01
-                    && vertex.position[0] <= IMPORTED_SURFACE_TRANSITION_HALF_WIDTH + 0.01
-            }),
-            "blend leaked toward the asphalt/dirt edge: {:?}",
-            blend
-                .vertices
-                .iter()
-                .map(|vertex| vertex.position)
-                .collect::<Vec<_>>()
+            terrain_sample(&mask, &plan, 20.0, 20.0) < 15,
+            "far dirt should be near 0"
         );
+        let seam = terrain_sample(&mask, &plan, 0.0, 20.0);
+        assert!(
+            (90..=165).contains(&seam),
+            "shared boundary should stay intermediate, got {seam}"
+        );
+    }
+
+    #[test]
+    fn one_sided_imported_surfaces_have_no_terrain_blend() {
+        let mut visual = terrain_test_track(10.0, 10.0);
+        visual.meshes.remove(0);
+        visual.materials.remove(0);
+        visual.mesh_buffers.remove(0);
+        visual.textures.remove(0);
+        assert!(imported_terrain_blend(&visual).is_none());
+    }
+
+    #[test]
+    fn imported_terrain_builds_splat_meshes_not_a_transition_band() {
+        let visual = terrain_test_track(40.0, 40.0);
+        let manifest = terrain_test_manifest();
+        let metadata = terrain_test_metadata();
+        let collision = TrackCollision {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            surface_ids: Vec::new(),
+            bounds: sim_types::Aabb {
+                min: [-1.0, -1.0, -1.0],
+                max: [1.0, 1.0, 1.0],
+            },
+        };
+
+        let scene = Scene::build(&visual, &metadata, &collision, &manifest).expect("scene builds");
+        assert!(
+            !scene
+                .meshes
+                .iter()
+                .any(|mesh| mesh.name == "surface_dirt_grass_blend"),
+            "the generated transition band must be gone"
+        );
+        let terrain: Vec<&MeshData> = scene
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.terrain_blend.is_some())
+            .collect();
+        assert_eq!(terrain.len(), 2, "both dirt and grass are terrain meshes");
+        for mesh in terrain {
+            let blend = mesh.terrain_blend.expect("terrain blend metadata");
+            assert_eq!(mesh.texture, Some(1), "base texture is dirt");
+            assert_eq!(blend.secondary_texture, 0, "secondary texture is grass");
+            assert_eq!(blend.mask_size, 80.0);
+            assert_eq!(blend.mask_min, [-40.0, 0.0]);
+            let mask = &scene.textures[blend.mask_texture];
+            assert!(!mask.srgb);
+            assert_eq!(mask.width, mask.height);
+        }
     }
 }

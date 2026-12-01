@@ -803,7 +803,6 @@ fn concrete_floor_mesh(y: f32) -> MeshData {
                 (position[2] + CONCRETE_FLOOR_HALF_Z) / CONCRETE_FLOOR_TILE,
             ],
             wind: [0.0, 0.0],
-            fade: 1.0,
         })
         .collect();
     MeshData {
@@ -823,6 +822,7 @@ fn concrete_floor_mesh(y: f32) -> MeshData {
         foliage: false,
         billboard: false,
         track_blend: None,
+        terrain_blend: None,
     }
 }
 
@@ -850,6 +850,7 @@ fn concrete_floor_texture() -> SceneTexture {
         width: width as u32,
         height: height as u32,
         rgba8,
+        srgb: true,
     }
 }
 
@@ -977,6 +978,7 @@ fn lamp_mesh_data(
         foliage: false,
         billboard: false,
         track_blend: None,
+        terrain_blend: None,
     }
 }
 
@@ -1187,6 +1189,7 @@ fn build_car_silhouette(car_visual: &CarVisual) -> Result<Option<CarSilhouette>,
             width: texture_width as u32,
             height: texture_height as u32,
             rgba8,
+            srgb: true,
         },
         width,
         length,
@@ -1255,7 +1258,6 @@ fn add_car_decal(
             color: [1.0, 1.0, 1.0],
             uv: *uv,
             wind: [0.0, 0.0],
-            fade: 1.0,
         });
     }
     let _ = (width, length);
@@ -1275,6 +1277,7 @@ fn add_car_decal(
         foliage: false,
         billboard: false,
         track_blend: None,
+        terrain_blend: None,
     });
     Ok(scene.meshes.len() - 1)
 }
@@ -1360,6 +1363,7 @@ fn recolored_texture(texture: &SceneTexture, mask: &[bool], color: [f32; 3]) -> 
         width: texture.width,
         height: texture.height,
         rgba8,
+        srgb: true,
     }
 }
 
@@ -2559,6 +2563,7 @@ fn push_car_mesh(
         foliage: false,
         billboard: false,
         track_blend: None,
+        terrain_blend: None,
     });
     Ok(scene.meshes.len() - 1)
 }
@@ -3127,6 +3132,7 @@ mod tests {
             width: total as u32,
             height: 1,
             rgba8,
+            srgb: true,
         }
     }
 
@@ -3516,6 +3522,7 @@ mod tests {
                 30, 80, 200, 50, // non-paint
                 150, 200, 20, 0, // non-paint with zero alpha
             ],
+            srgb: true,
         };
         let mask = texture_paint_mask(&texture).expect("paint-capable");
         let recolored = recolored_texture(&texture, &mask, BAY_COLORS[1]);
