@@ -185,18 +185,6 @@ fn fs_shadow_card(input: ShadowCardOut) {
     }
 }
 
-fn bayer4(coord: vec2<f32>) -> f32 {
-    let x = u32(coord.x) & 3u;
-    let y = u32(coord.y) & 3u;
-    var threshold = array<f32, 16>(
-        0.0625, 0.5625, 0.1875, 0.6875,
-        0.8125, 0.3125, 0.9375, 0.4375,
-        0.2500, 0.7500, 0.1250, 0.6250,
-        1.0000, 0.5000, 0.8750, 0.3750,
-    );
-    return threshold[x + y * 4u];
-}
-
 fn hash21(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453123);
 }
@@ -352,13 +340,13 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
     if alpha < cutoff {
         discard;
     }
-    // Screen-door dither for the imported dirt/grass transition band: `fade`
-    // is the per-vertex coverage threshold, so the opaque centre stays solid
-    // and the outer columns break up instead of blending smoothly. Every
-    // other mesh defaults to fade 1.0 and never discards here. This keeps its
-    // existing Bayer discard for now.
+    // World-space coverage for the imported dirt/grass transition band:
+    // `fade` is the per-vertex coverage threshold, so the opaque centre stays
+    // solid and the outer columns break up instead of blending smoothly.
+    // World position keeps the pattern stable under camera motion; screen-space
+    // Bayer stippling visibly crawls when the camera moves.
     if input.fade < 0.999 {
-        if bayer4(input.clip_position.xy) > input.fade {
+        if hash21(input.world_position.xz * 24.0) > input.fade {
             discard;
         }
     }
