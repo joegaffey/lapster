@@ -2328,7 +2328,7 @@ async function boot() {
   );
   spectatorMode = spectatorSlot !== null;
   // Lazily attach the external/XR renderer on the first Enter VR. Keep the
-  // exact inputs `enable_xr` needs so the page can rebuild it on demand.
+  // exact inputs `prepare_xr` needs so the page can rebuild it on demand.
   const xrSource = {
     trackPackBytes: trackPack.bytes,
     slotCarPacks,
@@ -2580,9 +2580,9 @@ async function boot() {
   let xrLayer: any = null;
   let xrRefSpace: any = null;
   let xrActive = false;
-  // While the external/XR renderer is being built, the backend holds a mutable
-  // borrow across an await. The flat loop must not call into wasm during that
-  // window or it trips the aliasing guard.
+  // While the external/XR renderer is being built, keep the flat loop from
+  // rendering: the build does GPU work the flat presentation must not overlap.
+  // The viewer itself is now safe to query during the async build.
   let xrBuildInProgress = false;
   let xrFrameCount = 0;
   let xrRecenterPending = false;
@@ -2840,8 +2840,8 @@ async function boot() {
     if (xrActive) {
       return;
     }
-    // Stop the flat loop before the first await: `enable_xr` holds a mutable
-    // borrow across its async build, so no wasm viewer call may interleave.
+    // Stop the flat loop before the first await so it does not render while
+    // the external renderer builds; the viewer stays safe to query meanwhile.
     xrBuildInProgress = true;
     enterVrButton.disabled = true;
     showLoading("Preparing VR…");
@@ -2865,7 +2865,7 @@ async function boot() {
         await (xrGl as any).makeXRCompatible();
       }
       if (!viewer.has_external_renderer()) {
-        await viewer.enable_xr(
+        const xrRenderer = await DriveViewer.prepare_xr(
           xrCanvas,
           xrSource.trackPackBytes,
           xrSource.slotCarPacks,
@@ -2875,6 +2875,7 @@ async function boot() {
           xrSource.carPaint,
           xrSource.slotPaintable,
         );
+        viewer.attach_xr(xrRenderer);
         reapplyExternalState();
       }
       const Layer = (window as any).XRWebGLLayer;

@@ -235,13 +235,16 @@ test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer",
   expect(initial.canvasVisibility).toBe("");
   expect(await page.locator("#viewer-loading").isHidden()).toBe(true);
 
-  // Count lazy builds so re-entry can prove the external renderer is reused.
+  // Count lazy builds on the static factory so re-entry can prove the external
+  // renderer is reused. Read the class from the prototype: the page facade is a
+  // Proxy that binds function properties, so `constructor` there is a bound copy.
   await page.evaluate(() => {
-    const viewer = (window as any).__driveViewer;
-    const original = viewer.enable_xr.bind(viewer);
-    (window as any).__enableXrCalls = 0;
-    viewer.enable_xr = async (...args: unknown[]) => {
-      (window as any).__enableXrCalls += 1;
+    const DriveViewer = Object.getPrototypeOf((window as any).__driveViewer)
+      .constructor;
+    const original = DriveViewer.prepare_xr.bind(DriveViewer);
+    (window as any).__prepareXrCalls = 0;
+    DriveViewer.prepare_xr = async (...args: unknown[]) => {
+      (window as any).__prepareXrCalls += 1;
       return original(...args);
     };
   });
@@ -276,7 +279,7 @@ test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer",
   expect(active.status).toBe("VR");
   expect(active.enterVr.disabled).toBe(true);
   expect(await page.locator("#viewer-loading").isHidden()).toBe(true);
-  expect(await page.evaluate(() => (window as any).__enableXrCalls)).toBe(1);
+  expect(await page.evaluate(() => (window as any).__prepareXrCalls)).toBe(1);
   expect(await page.evaluate(() => (window as any).__xrMock.ended)).toBe(false);
   expect(
     await page.evaluate(() => ({
@@ -317,7 +320,7 @@ test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer",
     { timeout: 10_000 },
   );
   expect((await xrState(page)).hasExternal).toBe(true);
-  expect(await page.evaluate(() => (window as any).__enableXrCalls)).toBe(1);
+  expect(await page.evaluate(() => (window as any).__prepareXrCalls)).toBe(1);
 
   await page.evaluate(async () => {
     await (window as any).__xrMock.session.end();
@@ -409,8 +412,9 @@ test("Drive XR build failure leaves the flat presentation and re-enables Enter V
 
   // Force the lazy build to fail so the recovery path is exercised.
   await page.evaluate(() => {
-    const viewer = (window as any).__driveViewer;
-    viewer.enable_xr = async () => {
+    const DriveViewer = Object.getPrototypeOf((window as any).__driveViewer)
+      .constructor;
+    DriveViewer.prepare_xr = async () => {
       throw new Error("mock XR build failed");
     };
   });
