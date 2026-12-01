@@ -170,7 +170,8 @@ struct GpuOutline {
 
 struct MeshTextureResources<'a> {
     layout: &'a wgpu::BindGroupLayout,
-    textures: &'a [SceneTexture],
+    /// One shared GPU view per scene texture index, created once per scene.
+    views: &'a [wgpu::TextureView],
     white_view: &'a wgpu::TextureView,
     sampler: &'a wgpu::Sampler,
     mask_sampler: &'a wgpu::Sampler,
@@ -213,6 +214,12 @@ struct GpuMesh {
     model_bind_group: wgpu::BindGroup,
     texture_bind_group: wgpu::BindGroup,
     grass_texture_bind_group: Option<wgpu::BindGroup>,
+    /// Runtime texture supplied by `set_mesh_texture`; owned so the view lives
+    /// as long as the bind group that references it.
+    dynamic_texture_view: Option<wgpu::TextureView>,
+    /// Secondary and mask texture indices resolved from the shared scene cache.
+    secondary_texture: Option<usize>,
+    mask_texture: Option<usize>,
     terrain: [f32; 4],
     outline: Option<GpuOutline>,
     flat_shade: bool,
@@ -380,6 +387,9 @@ pub struct Renderer {
     mesh_sampler: wgpu::Sampler,
     mask_sampler: wgpu::Sampler,
     white_view: wgpu::TextureView,
+    /// Shared GPU texture views for `scene.textures`, indexed by scene texture
+    /// index and reused by every mesh bind group.
+    scene_texture_views: Vec<wgpu::TextureView>,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     bake_camera_buffer: wgpu::Buffer,
@@ -1107,37 +1117,42 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
-        let texture_resources = MeshTextureResources {
-            layout: &texture_bind_group_layout,
-            textures: &scene.textures,
-            white_view: &white_view,
-            sampler: &sampler,
-            mask_sampler: &mask_sampler,
-        };
-        let mass_foliage = scene.mass_foliage.as_ref().and_then(|mass| {
-            create_mass_foliage(
-                &device,
-                &queue,
-                mass,
-                &texture_resources,
-                &camera_bind_group_layout,
-                format,
-                sample_count,
-            )
-        });
-        let meshes = scene
-            .meshes
-            .iter()
-            .map(|mesh| {
-                create_mesh(
+        let scene_texture_views =
+            create_scene_texture_views(&device, &queue, &scene.textures, "scene texture");
+        let (mass_foliage, meshes) = {
+            let texture_resources = MeshTextureResources {
+                layout: &texture_bind_group_layout,
+                views: &scene_texture_views,
+                white_view: &white_view,
+                sampler: &sampler,
+                mask_sampler: &mask_sampler,
+            };
+            let mass_foliage = scene.mass_foliage.as_ref().and_then(|mass| {
+                create_mass_foliage(
                     &device,
                     &queue,
-                    mesh,
-                    &model_bind_group_layout,
+                    mass,
                     &texture_resources,
+                    &camera_bind_group_layout,
+                    format,
+                    sample_count,
                 )
-            })
-            .collect::<Vec<_>>();
+            });
+            let meshes = scene
+                .meshes
+                .iter()
+                .map(|mesh| {
+                    create_mesh(
+                        &device,
+                        &queue,
+                        mesh,
+                        &model_bind_group_layout,
+                        &texture_resources,
+                    )
+                })
+                .collect::<Vec<_>>();
+            (mass_foliage, meshes)
+        };
 
         let (grass_vertex_buffer, grass_index_buffer, grass_index_count) =
             create_grass_mesh(&device, &queue);
@@ -1206,6 +1221,7 @@ impl Renderer {
             mesh_sampler: sampler,
             mask_sampler,
             white_view,
+            scene_texture_views,
             camera_buffer,
             camera_bind_group,
             bake_camera_buffer,
@@ -3074,13 +3090,31 @@ impl Renderer {
             return;
         }
         let view = create_scene_texture(&self.device, &self.queue, texture, "runtime");
+        let Some(mesh) = self.meshes.get_mut(index) else {
+            return;
+        };
+        mesh.dynamic_texture_view = Some(view);
+        let primary_view = mesh
+            .dynamic_texture_view
+            .as_ref()
+            .expect("runtime texture view was just set");
+        // Secondary and mask textures stay bound to the renderer's shared
+        // scene cache; only the primary texture is dynamic.
+        let secondary_view = mesh
+            .secondary_texture
+            .and_then(|index| self.scene_texture_views.get(index))
+            .unwrap_or(&self.white_view);
+        let mask_view = mesh
+            .mask_texture
+            .and_then(|index| self.scene_texture_views.get(index))
+            .unwrap_or(&self.white_view);
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("runtime mesh texture bind group"),
             layout: &self.mesh_texture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(primary_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -3088,11 +3122,11 @@ impl Renderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.white_view),
+                    resource: wgpu::BindingResource::TextureView(secondary_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.white_view),
+                    resource: wgpu::BindingResource::TextureView(mask_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
@@ -3100,9 +3134,7 @@ impl Renderer {
                 },
             ],
         });
-        if let Some(mesh) = self.meshes.get_mut(index) {
-            mesh.texture_bind_group = bind_group;
-        }
+        mesh.texture_bind_group = bind_group;
     }
 
     /// Append a detached scene's meshes to this renderer. Mesh texture indices
@@ -3110,9 +3142,15 @@ impl Renderer {
     /// groups; the CPU texture bytes can be dropped by the caller afterwards.
     pub fn append_scene(&mut self, scene: &Scene) -> Range<usize> {
         let start = self.meshes.len();
+        let texture_views = create_scene_texture_views(
+            &self.device,
+            &self.queue,
+            &scene.textures,
+            "appended scene texture",
+        );
         let resources = MeshTextureResources {
             layout: &self.mesh_texture_layout,
-            textures: &scene.textures,
+            views: &texture_views,
             white_view: &self.white_view,
             sampler: &self.mesh_sampler,
             mask_sampler: &self.mask_sampler,
@@ -3303,7 +3341,6 @@ fn create_mesh(
 
     let texture_bind_group = create_mesh_texture_bind_group(
         device,
-        queue,
         texture_resources,
         &format!("{} texture bind group", mesh.name),
         mesh.texture,
@@ -3313,7 +3350,6 @@ fn create_mesh(
     let grass_texture_bind_group = mesh.grass_texture.map(|index| {
         create_mesh_texture_bind_group(
             device,
-            queue,
             texture_resources,
             &format!("{} grass texture bind group", mesh.name),
             Some(index),
@@ -3356,6 +3392,9 @@ fn create_mesh(
         model_bind_group,
         texture_bind_group,
         grass_texture_bind_group,
+        dynamic_texture_view: None,
+        secondary_texture,
+        mask_texture,
         terrain,
         outline,
         flat_shade,
@@ -3376,37 +3415,21 @@ fn create_mesh(
 
 fn create_mesh_texture_bind_group(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
     resources: &MeshTextureResources<'_>,
     label: &str,
     index: Option<usize>,
     secondary: Option<usize>,
     mask: Option<usize>,
 ) -> wgpu::BindGroup {
-    let owned_texture;
-    let texture_view = if let Some(texture) = index.and_then(|index| resources.textures.get(index))
-    {
-        owned_texture = create_scene_texture(device, queue, texture, label);
-        &owned_texture
-    } else {
-        resources.white_view
-    };
-    let owned_secondary;
-    let secondary_view =
-        if let Some(texture) = secondary.and_then(|index| resources.textures.get(index)) {
-            owned_secondary =
-                create_scene_texture(device, queue, texture, &format!("{label} secondary"));
-            &owned_secondary
-        } else {
-            resources.white_view
-        };
-    let owned_mask;
-    let mask_view = if let Some(texture) = mask.and_then(|index| resources.textures.get(index)) {
-        owned_mask = create_scene_texture(device, queue, texture, &format!("{label} mask"));
-        &owned_mask
-    } else {
-        resources.white_view
-    };
+    let texture_view = index
+        .and_then(|index| resources.views.get(index))
+        .unwrap_or(resources.white_view);
+    let secondary_view = secondary
+        .and_then(|index| resources.views.get(index))
+        .unwrap_or(resources.white_view);
+    let mask_view = mask
+        .and_then(|index| resources.views.get(index))
+        .unwrap_or(resources.white_view);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout: resources.layout,
@@ -3549,6 +3572,23 @@ fn mip_chain(rgba8: &[u8], width: u32, height: u32) -> Vec<(u32, u32, Vec<u8>)> 
         current_height = next_height;
     }
     levels
+}
+
+/// Upload each scene texture once and keep the resulting views for every mesh
+/// bind group that references the same scene texture index.
+fn create_scene_texture_views(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &[SceneTexture],
+    label: &str,
+) -> Vec<wgpu::TextureView> {
+    textures
+        .iter()
+        .enumerate()
+        .map(|(index, texture)| {
+            create_scene_texture(device, queue, texture, &format!("{label} {index}"))
+        })
+        .collect()
 }
 
 fn create_scene_texture(
@@ -4141,7 +4181,6 @@ fn create_mass_foliage(
     });
     let texture_bind_group = create_mesh_texture_bind_group(
         device,
-        queue,
         texture_resources,
         "mass foliage texture",
         Some(mass.texture),
