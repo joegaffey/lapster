@@ -24,3 +24,16 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Lapster: wgpu-hal external-framebuffer constructor for WebXR.
+# Pinned to the fork branch based on v30.0.1.
+# https://github.com/joegaffey/wgpu/tree/lapster/wgpu-hal-30.0.1-external-fbo
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+# wgpu-hal's workspace dependencies resolve to these sibling crates inside the
+# fork. Pin them to the same rev so Cargo does not build two wgpu-types/naga
+# versions (one from crates.io, one from the fork).
+naga = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+naga-types = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+wgpu-types = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+wgpu-naga-bridge = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }

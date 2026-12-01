@@ -95,6 +95,7 @@ impl MeshBuilder {
             foliage,
             billboard: false,
             track_blend: None,
+            terrain_blend: None,
         }
     }
 
@@ -951,6 +952,7 @@ fn leaf_texture() -> SceneTexture {
         width: SIZE as u32,
         height: SIZE as u32,
         rgba8: rgba,
+        srgb: true,
     }
 }
 

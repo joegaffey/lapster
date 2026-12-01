@@ -16,7 +16,7 @@ printf '{"version":"%s"}\n' "$VERSION" > web/version.json
 
 export PATH="$HOME/.cargo/bin:$PATH"
 
-cargo build -p sim-render --release --target wasm32-unknown-unknown
+cargo build -p sim-render --release --target wasm32-unknown-unknown --features xr-external
 wasm-bindgen --target web --out-dir web/pkg target/wasm32-unknown-unknown/release/sim_render.wasm
 WASM_OPT="$(bash web/scripts/ensure-wasm-opt.sh)"
 "$WASM_OPT" -O3 \
@@ -59,13 +59,15 @@ wasm-bindgen --target web --out-dir web/pkg/track-pack target/wasm32-unknown-unk
 mv web/pkg/track-pack/track_pack_wasm_bg.wasm.opt web/pkg/track-pack/track_pack_wasm_bg.wasm
 
 npx esbuild web/track-viewer/main.ts --bundle --format=esm --outfile=web/track-viewer/main.js --external:../pkg/*
-npx esbuild web/track-editor/main.ts --bundle --format=esm --outfile=web/track-editor/main.js --external:../pkg/*
 npx esbuild web/style-spike/main.ts --bundle --format=esm --outfile=web/style-spike/main.js --external:../pkg/*
 npx esbuild web/garage/main.ts --bundle --format=esm --outfile=web/garage/main.js --external:../pkg/*
 npx esbuild web/drive/main.ts --bundle --format=esm --outfile=web/drive/main.js --external:../pkg/*
 npx esbuild web/multiplayer/main.ts --bundle --format=esm --outfile=web/multiplayer/main.js
 npx esbuild web/track-import/main.ts --bundle --format=esm --outfile=web/track-import/main.js --external:../pkg/*
 npx esbuild web/wheel-lab/main.ts --bundle --format=esm --outfile=web/wheel-lab/main.js --external:../pkg/*
+if [[ "$CHANNEL" == "dev" ]]; then
+  npx esbuild web/xr-lab/main.ts --bundle --format=esm --outfile=web/xr-lab/main.js --external:../pkg/*
+fi
 npx esbuild web/audio-tune/main.ts --bundle --format=esm --outfile=web/audio-tune/main.js
 npx esbuild web/worker/physics-worker.ts --bundle --format=esm --outfile=web/worker/physics-worker.js --external:../pkg/worker/*
 mkdir -p web/audio

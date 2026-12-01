@@ -16,6 +16,13 @@ if [[ ! -f "$ROOT/web/version.json" ]]; then
 fi
 
 VERSION="$(python3 -c 'import json; print(json.load(open("web/version.json"))["version"])')"
+CHANNEL="${LAPSTER_BUILD_CHANNEL:-}"
+if [[ -z "$CHANNEL" ]]; then
+  case "$VERSION" in
+    dev-*) CHANNEL=dev ;;
+    *) CHANNEL=stable ;;
+  esac
+fi
 
 rm -rf "$DIST"
 mkdir -p "$DIST/web" "$DIST/fixtures"
@@ -34,7 +41,11 @@ cp "$ROOT/web/worker/physics-worker.js" "$DIST/web/worker/physics-worker.js"
 mkdir -p "$DIST/web/audio"
 cp "$ROOT/web/audio/combustion-worklet.js" "$DIST/web/audio/combustion-worklet.js"
 
-for viewer in drive garage track-viewer track-editor track-import style-spike debug-viewer multiplayer wheel-lab audio-tune; do
+VIEWERS=(drive garage track-viewer track-import style-spike debug-viewer multiplayer wheel-lab audio-tune)
+if [[ "$CHANNEL" == "dev" ]]; then
+  VIEWERS+=(xr-lab)
+fi
+for viewer in "${VIEWERS[@]}"; do
   mkdir -p "$DIST/web/$viewer"
   sed \
     -e "s#\./main\.js#./main.js?v=${VERSION}#g" \

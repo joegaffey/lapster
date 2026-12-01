@@ -1,7 +1,7 @@
 # Project Progress
 
-Last updated: 2026-11-26
-Current phase: **Opponent audio on `feat/car-audio` (stacked on merged categories PR #82); dev preview pending**
+Last updated: 2026-11-30
+Current phase: **VR T3e.1 preview; legacy procedural editor removed (ADR-0025)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
@@ -53,6 +53,13 @@ Deployment:
 
 ## Current focus
 
+- The legacy procedural track editor was removed under ADR-0025: page, tests,
+  Rust bake module, editor-only wasm APIs, dev menu, build/Pages entries,
+  Playwright project, and CI smoke job. The hosted track-ed editor remains the
+  only editor path. Unexported `lapster/track-editor.project.v6` browser data is
+  unsupported by product-owner decision.
+- Track surface blending now hard-cuts tarmac-to-dirt and applies soft blending
+  only at the dirt-to-grass boundary; white-left/yellow-right edge lines remain.
 - Per-car opponent audio is implemented on `feat/car-audio` (worktree
   `/home/joe/code/lapster-car-audio`), stacked on merged categories PR #82.
   The player keeps the EngineSim voice. Opponent audio defaults to one
@@ -728,8 +735,8 @@ junction branch, cap, host preservation, and track-pack export:
   editor consolidation report/plan, venue-graph plan, tech debt updated.
 - Tag `venue-graph-5` marks the last `@5` checkpoint (`d6e0496`).
 - `stash@{0}` holds the superseded `@5` selection UX.
-- Local pages: `http://127.0.0.1:8123/web/track-editor/` (legacy),
-  `.../web/track-ed/` (hosted), and `.../web/track-import/`.
+- Local pages: `http://127.0.0.1:8123/web/track-ed/` (hosted) and
+  `.../web/track-import/`.
 - Dev preview: `https://joegaffey.com/lapster-dev/web/track-ed/` and
   `.../web/track-import/`.
 

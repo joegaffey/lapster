@@ -80,6 +80,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo check -p sim-types -p sim-asset -p sim-core -p sim-render -p sim-worker -p track-pack-wasm --target wasm32-unknown-unknown
+      - run: cargo check -p sim-render --target wasm32-unknown-unknown --features xr-external
+      - run: cargo clippy -p sim-render --target wasm32-unknown-unknown --features xr-external -- -D warnings
 
   web:
     needs: changes
@@ -167,11 +169,13 @@ jobs:
           --grep "drive viewer settles and accepts keyboard input|garage viewer renders the car on the track|default demos use skidpad and the rx7 without url params|pwa installs a service worker and enables cross-origin isolation|track viewer camera orbit"
           --grep-invert "WebGL2 fallback"
 
-  web-editor:
+  web-xr:
     needs: changes
-    if: needs.changes.outputs.web == 'true' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.web == 'true')
     runs-on: ubuntu-latest
-    name: web-editor smoke
+    name: web-xr
     env:
       PLAYWRIGHT_WORKERS: "1"
     steps:
@@ -193,13 +197,11 @@ jobs:
       - name: Install Playwright Chromium
         working-directory: web
         run: npx playwright install --with-deps chromium
-      - name: Browser tests
+      - name: Drive XR tests
         working-directory: web
         env:
           CI: "true"
-        run: >-
-          npm run test:viewer -- --project=track-editor
-          --grep "renders the procedural example track|kerb spans can be trimmed and rebuilt|editing a kerb segment preserves the camera view|track editor boots the @6 single-section B-spline loop|clicking the road inserts and selects a new point|editor modes switch and gate point editing"
+        run: npm run test:viewer -- tests/drive-xr.spec.ts
 
   track-ed:
     needs: changes
@@ -288,14 +290,13 @@ jobs:
       - rust
       - web
       - web-smoke
-      - web-editor
       - track-ed
       - track-ed-hosted
     runs-on: ubuntu-latest
     steps:
       - name: Require successful or intentionally skipped jobs
         run: |
-          echo "changes=${{ needs.changes.result }} policy=${{ needs.policy.result }} rust=${{ needs.rust.result }} web=${{ needs.web.result }} web-smoke=${{ needs['web-smoke'].result }} web-editor=${{ needs['web-editor'].result }} track-ed=${{ needs['track-ed'].result }} track-ed-hosted=${{ needs['track-ed-hosted'].result }}"
+          echo "changes=${{ needs.changes.result }} policy=${{ needs.policy.result }} rust=${{ needs.rust.result }} web=${{ needs.web.result }} web-smoke=${{ needs['web-smoke'].result }} track-ed=${{ needs['track-ed'].result }} track-ed-hosted=${{ needs['track-ed-hosted'].result }}"
           case "${{ needs.changes.result }}" in
             success|skipped) ;;
             *) echo "changes=${{ needs.changes.result }}"; exit 1 ;;
@@ -312,10 +313,6 @@ jobs:
           case "${{ needs['web-smoke'].result }}" in
             success|skipped) ;;
             *) echo "web-smoke=${{ needs['web-smoke'].result }}"; exit 1 ;;
-          esac
-          case "${{ needs['web-editor'].result }}" in
-            success|skipped) ;;
-            *) echo "web-editor=${{ needs['web-editor'].result }}"; exit 1 ;;
           esac
           case "${{ needs['track-ed'].result }}" in
             success|skipped) ;;

@@ -1,0 +1,50 @@
+[package]
+name = "wgpu-gl-xr-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone spike crate. Deliberately NOT a member of the root workspace so the
+# spike never touches shared build config. Build with web/wgpu-gl-xr-probe/build.sh.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+js-sys = "=0.3.106"
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+web-sys = { version = "0.3.106", features = [
+    "HtmlCanvasElement",
+    "WebGl2RenderingContext",
+    "WebGlFramebuffer",
+] }
+wgpu = { version = "=30.0.1", default-features = false, features = ["webgl", "webgpu", "wgsl"] }
+wgpu-hal = { version = "=30.0.1", features = ["gles"] }
+# T3b: read the real car/track packs with the production pack reader and asset
+# types. Path deps only; the probe stays outside the root workspace.
+sim-asset = { path = "../../crates/sim-asset" }
+sim-types = { path = "../../crates/sim-types" }
+# T3c: the production renderer with the feature-gated wasm wrapper. The
+# `[patch.crates-io]` below supplies the external-framebuffer constructor to
+# sim-render's optional wgpu-hal dependency too.
+sim-render = { path = "../../crates/sim-render", features = ["xr-external"] }
+
+# Lapster: wgpu-hal external-framebuffer constructor for WebXR, pinned to the
+# fork branch based on v30.0.1.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+naga = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+naga-types = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+wgpu-types = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+wgpu-naga-bridge = { git = "https://github.com/joegaffey/wgpu", rev = "f88df0398388e59fcdc00d6e3956450d7a2a6932" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

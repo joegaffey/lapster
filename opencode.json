@@ -109,7 +109,6 @@
       "web/multiplayer/main.js": "deny",
       "web/track-viewer/main.js": "deny",
       "web/style-spike/main.js": "deny",
-      "web/track-editor/main.js": "deny",
       "web/worker/physics-worker.js": "deny",
       "web/audio/combustion-worklet.js": "deny",
       "Cargo.lock": "deny",

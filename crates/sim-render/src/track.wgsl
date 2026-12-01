@@ -36,17 +36,22 @@ struct Model {
     alpha: vec4<f32>,
     emissive: vec4<f32>,
     flags: vec4<f32>,
+    // x terrain blend flag, yz mask world XZ origin, w mask world size.
+    terrain: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var<uniform> model: Model;
 const GRASS_TEXTURE_GAIN: f32 = 0.75;
 const GRASS_TEXTURE_LIFT: f32 = 1.0;
-// Keep in sync with TARMAC_GAIN and TARMAC_UV_ACROSS in track_editor.rs.
+// Tarmac sampling gain and across-road UV repeat.
 const TARMAC_GAIN: f32 = 2.2;
 const TARMAC_UV_ACROSS: f32 = 4.0;
 @group(2) @binding(0) var base_texture: texture_2d<f32>;
 @group(2) @binding(1) var base_sampler: sampler;
+@group(2) @binding(2) var secondary_texture: texture_2d<f32>;
+@group(2) @binding(3) var terrain_mask: texture_2d<f32>;
+@group(2) @binding(4) var mask_sampler: sampler;
 @group(3) @binding(0) var shadow_map: texture_depth_2d;
 @group(3) @binding(1) var shadow_sampler: sampler_comparison;
 @group(3) @binding(2) var baked_shadow_map: texture_depth_2d;
@@ -180,16 +185,19 @@ fn fs_shadow_card(input: ShadowCardOut) {
     }
 }
 
-fn bayer4(coord: vec2<f32>) -> f32 {
-    let x = u32(coord.x) & 3u;
-    let y = u32(coord.y) & 3u;
-    var threshold = array<f32, 16>(
-        0.0625, 0.5625, 0.1875, 0.6875,
-        0.8125, 0.3125, 0.9375, 0.4375,
-        0.2500, 0.7500, 0.1250, 0.6250,
-        1.0000, 0.5000, 0.8750, 0.3750,
-    );
-    return threshold[x + y * 4u];
+fn hash21(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453123);
+}
+
+fn value_noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 fn toon_ramp(ndl: f32) -> f32 {
@@ -203,33 +211,6 @@ fn toon_ramp(ndl: f32) -> f32 {
         return 0.56;
     }
     return 0.40;
-}
-
-fn track_band_color(
-    edge: f32,
-    inner: vec3<f32>,
-    outer: vec3<f32>,
-    center: f32,
-    half_width: f32,
-    mode: f32,
-    pixel: vec2<f32>,
-) -> vec3<f32> {
-    let start = center - half_width;
-    let end = center + half_width;
-    if edge <= start {
-        return inner;
-    }
-    if edge >= end {
-        return outer;
-    }
-    let t = (edge - start) / (end - start);
-    if mode > 2.5 {
-        return select(inner, outer, t > 0.5);
-    }
-    if mode > 1.5 {
-        return mix(inner, outer, smoothstep(0.0, 1.0, t));
-    }
-    return select(inner, outer, t > bayer4(pixel));
 }
 
 fn sample_baked_shadow(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -353,44 +334,63 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
     let light = normalize(-camera.light_dir.xyz);
     let ndl = max(dot(normal, light), 0.0);
     let ramp = select(toon_ramp(ndl), 0.45 + 0.55 * ndl, flat);
-    let texel = textureSample(base_texture, base_sampler, input.uv);
+    let terrain = model.terrain.x > 0.5;
+    let base_sample = textureSample(base_texture, base_sampler, input.uv);
+    var texel = base_sample;
+    if terrain {
+        // Imported dirt/grass surfaces share a runtime world-space mask. Both
+        // meshes carry the same dirt base and grass secondary texture, so the
+        // boundary blends the real textures instead of a flat vertex colour.
+        let secondary = textureSample(secondary_texture, base_sampler, input.uv);
+        let mask_uv =
+            (input.world_position.xz - model.terrain.yz) / max(model.terrain.w, 0.0001);
+        var grass_weight = textureSample(terrain_mask, mask_sampler, mask_uv).r;
+        let noise = value_noise2(input.world_position.xz * 1.1);
+        grass_weight = clamp(grass_weight + (noise - 0.5) * 0.10, 0.0, 1.0);
+        texel = vec4<f32>(
+            mix(base_sample.rgb, secondary.rgb, grass_weight),
+            base_sample.a,
+        );
+    }
     let alpha = input.alpha * texel.a;
     let cutoff = select(0.01, 0.45, foliage);
     if alpha < cutoff {
         discard;
     }
-    var base = input.color * texel.rgb;
+    var base = select(input.color * texel.rgb, texel.rgb, terrain);
     if model.alpha.z > 1.5 {
         return vec4<f32>(linear_to_srgb(base), 1.0);
     }
     let blend_mode = model.alpha.w;
-    if blend_mode > 0.5 {
+    // 0.0 marks a non-blend mesh; every blend mode (including off at 0.5)
+    // enters here so the tarmac/dirt cut is applied in all of them.
+    if blend_mode > 0.0 {
         let asphalt = vec3<f32>(0.045, 0.045, 0.05) * (TARMAC_GAIN * texel.rgb);
         let shoulder = input.color * (0.75 + 0.25 * texel.rgb);
         let grass = vec3<f32>(0.048, 0.111, 0.006);
         let edge = abs((input.uv.y / TARMAC_UV_ACROSS) * 2.0 - 1.0);
-        let pixel = input.clip_position.xy;
-        let soft = blend_mode > 1.5;
-        let asphalt_half_width = select(0.02, 0.06, soft);
-        let grass_half_width = select(0.025, 0.07, soft);
-        base = track_band_color(
-            edge,
-            asphalt,
-            shoulder,
-            0.5,
-            asphalt_half_width,
-            blend_mode,
-            pixel,
-        );
-        base = track_band_color(
-            edge,
-            base,
-            grass,
-            0.93,
-            grass_half_width,
-            blend_mode,
-            pixel,
-        );
+        // Tarmac-to-dirt/shoulder is a narrow smoothstep band, not a hard cut.
+        let half_width = 0.025;
+        let t_road = smoothstep(0.5 - half_width, 0.5 + half_width, edge);
+        base = mix(asphalt, shoulder, t_road);
+        // Dirt/shoulder-to-grass is the blended boundary. Off leaves the
+        // shoulder unblended; soft/dither use smoothstep + world-space noise;
+        // hard remains a debug hard cut.
+        if blend_mode > 0.5 {
+            if blend_mode > 2.5 {
+                base = select(base, grass, edge > 0.93);
+            } else {
+                let noise = value_noise2(input.world_position.xz * 0.35);
+                let jitter = (noise - 0.5) * 0.06;
+                let grass_half = 0.070;
+                let t_grass = smoothstep(
+                    0.93 - grass_half,
+                    0.93 + grass_half,
+                    edge + jitter,
+                );
+                base = mix(base, grass, t_grass);
+            }
+        }
     }
     if model.alpha.y > 0.5 {
         base = texel.rgb * GRASS_TEXTURE_GAIN;
@@ -471,6 +471,41 @@ fn fs_decal(input: MeshOut) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(0.0, 0.0, 0.0, alpha);
+}
+
+// T3e spike-only: car-local 2D canvas overlay for the external/XR path. The
+// page composes start lights + race-over into one RGBA texture; the model
+// transform places a unit quad in car-local cockpit space. Drawn after the
+// scene with alpha blending and no depth attachment, so it never occludes the
+// whole view and needs no depth copy/readback.
+struct OverlayOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_overlay(@builtin(vertex_index) index: u32) -> OverlayOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-0.5, -0.5),
+        vec2<f32>(0.5, -0.5),
+        vec2<f32>(-0.5, 0.5),
+        vec2<f32>(-0.5, 0.5),
+        vec2<f32>(0.5, -0.5),
+        vec2<f32>(0.5, 0.5),
+    );
+    let corner = corners[index];
+    var output: OverlayOut;
+    output.clip_position = camera.view_proj * model.transform * vec4<f32>(corner, 0.0, 1.0);
+    // Canvas images are top-left origin; +Y is up in the quad's local space.
+    output.uv = vec2<f32>(corner.x + 0.5, 0.5 - corner.y);
+    return output;
+}
+
+@fragment
+fn fs_overlay(input: OverlayOut) -> @location(0) vec4<f32> {
+    // The overlay texture is Rgba8Unorm holding the canvas's already
+    // sRGB-encoded bytes, matching the scene's final `linear_to_srgb` output.
+    return textureSample(base_texture, base_sampler, input.uv);
 }
 
 struct OutlineIn {
