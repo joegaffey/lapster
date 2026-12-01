@@ -2580,6 +2580,10 @@ async function boot() {
   let xrLayer: any = null;
   let xrRefSpace: any = null;
   let xrActive = false;
+  // While the external/XR renderer is being built, the backend holds a mutable
+  // borrow across an await. The flat loop must not call into wasm during that
+  // window or it trips the aliasing guard.
+  let xrBuildInProgress = false;
   let xrFrameCount = 0;
   let xrRecenterPending = false;
   let xrOffsetUnsupported = false;
@@ -2794,6 +2798,7 @@ async function boot() {
 
   function onXrEnd() {
     xrActive = false;
+    xrBuildInProgress = false;
     xrSession = null;
     xrLayer = null;
     xrRefSpace = null;
@@ -2835,6 +2840,9 @@ async function boot() {
     if (xrActive) {
       return;
     }
+    // Stop the flat loop before the first await: `enable_xr` holds a mutable
+    // borrow across its async build, so no wasm viewer call may interleave.
+    xrBuildInProgress = true;
     enterVrButton.disabled = true;
     showLoading("Preparing VR…");
     status.textContent = "entering VR";
@@ -2895,6 +2903,9 @@ async function boot() {
       saveXrPresentationState();
       setCameraMode("cockpit");
       pauseFlatPresentation();
+      // The renderer is built; hand the loop over to XR before allowing the
+      // flat path to run again.
+      xrBuildInProgress = false;
       session.requestAnimationFrame(xrFrame);
       session.addEventListener("end", onXrEnd, { once: true });
       status.textContent = "VR";
@@ -2920,6 +2931,7 @@ async function boot() {
       hideLoading();
       status.textContent = "ready";
       status.className = "status ready";
+      xrBuildInProgress = false;
       restoreXrPresentationState();
       resumeFlatPresentation();
       scheduleFlatFrame();
@@ -3407,7 +3419,7 @@ async function boot() {
 
   let flatLoopScheduled = false;
   const scheduleFlatFrame = () => {
-    if (flatLoopScheduled) {
+    if (xrBuildInProgress || flatLoopScheduled) {
       return;
     }
     flatLoopScheduled = true;
@@ -3415,7 +3427,7 @@ async function boot() {
   };
   const frame = (nowMs: number) => {
     flatLoopScheduled = false;
-    if (xrActive) {
+    if (xrBuildInProgress || xrActive) {
       return;
     }
     if (stepDrive(nowMs)) {
