@@ -176,8 +176,16 @@ commit or push:
 npm --prefix web run test:viewer -- --project=default --grep "WebGL2 fallback"
 ```
 
+CI runs one lazy-XR smoke test in `web-smoke`; the full Drive XR suite is a
+local/pre-push prerequisite:
+
+```bash
+npm --prefix web run test:viewer -- tests/drive-xr.spec.ts
+```
+
 Once hooks are installed with `bash scripts/setup-hooks.sh`, the
-`.githooks/pre-push` hook runs these tests automatically before a push.
+`.githooks/pre-push` hook runs both the WebGL2 fallback tests and the full Drive
+XR suite automatically before a push.
 
 The architect posts a PR comment with the gate result. See
 `agents/architect.md`.

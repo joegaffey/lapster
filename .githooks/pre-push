@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Run the browser tests that CI cannot run reliably: the WebGL2 fallback paths
-# are excluded from .github/workflows/ci.yml, so run them locally before a
-# commit becomes external (git push).
+# Run the browser tests that CI cannot run reliably or in full: the WebGL2
+# fallback paths are excluded from .github/workflows/ci.yml and the Drive XR
+# suite is smoke-only there, so run both locally before a commit becomes
+# external (git push).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -9,3 +10,6 @@ cd "$ROOT"
 
 echo "Running WebGL2 fallback browser tests (excluded from CI)..."
 npm --prefix web run test:viewer -- --project=default --grep "WebGL2 fallback"
+
+echo "Running full Drive XR browser suite (CI runs smoke only)..."
+npm --prefix web run test:viewer -- tests/drive-xr.spec.ts
