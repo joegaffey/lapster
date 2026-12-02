@@ -14,7 +14,7 @@ use crate::grass::{
 };
 use crate::particles::{ParticleInstance, MAX_PARTICLES};
 use crate::scene::{LineVertex, MeshData, MeshVertex, OutlineVertex, Scene, SceneTexture};
-use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning};
+use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning, TerrainTuning};
 use crate::vegetation::{MassFoliage, MassFoliageInstance};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -152,7 +152,8 @@ struct CameraUniform {
     particle_params: [f32; 4],
     particle_shade: [f32; 4],
     garage_ambient: [f32; 4],
-    /// x garage mode flag, y active spot-light count, zw reserved.
+    /// x garage mode flag, y active spot-light count, z terrain variety,
+    /// w terrain paint mix.
     garage_params: [f32; 4],
     spot_lights: [SpotLightUniform; MAX_GARAGE_LIGHTS],
 }
@@ -414,6 +415,8 @@ pub struct Renderer {
     car_shadow_height: f32,
     particle_params: [f32; 4],
     particle_shade: [f32; 4],
+    terrain_variety: f32,
+    terrain_paint_mix: f32,
     garage_mode: bool,
     garage_ambient: [f32; 3],
     garage_lights: Vec<GarageLight>,
@@ -1251,6 +1254,8 @@ impl Renderer {
                 particles.radial_end,
             ],
             particle_shade: [particles.shade_min, particles.shade_max, 0.0, 0.0],
+            terrain_variety: TerrainTuning::default().variety,
+            terrain_paint_mix: TerrainTuning::default().paint_mix,
             garage_mode: false,
             garage_ambient: [0.0; 3],
             garage_lights: Vec::new(),
@@ -2594,6 +2599,24 @@ impl Renderer {
         self.write_camera();
     }
 
+    /// Set the imported-terrain painterly controls used by `track.wgsl`.
+    ///
+    /// The two values ride in the free `camera.garage_params.z/w` slots, so a
+    /// live slider change only rewrites the camera uniform.
+    pub fn set_terrain_tuning(&mut self, tuning: &TerrainTuning) {
+        self.terrain_variety = tuning.variety.clamp(0.0, 1.5);
+        self.terrain_paint_mix = tuning.paint_mix.clamp(0.0, 1.0);
+        self.write_camera();
+    }
+
+    #[allow(dead_code)] // Read by the feature-gated XR sync path.
+    pub fn terrain_tuning(&self) -> TerrainTuning {
+        TerrainTuning {
+            variety: self.terrain_variety,
+            paint_mix: self.terrain_paint_mix,
+        }
+    }
+
     pub fn shadow_map_size(&self) -> u32 {
         self.active_shadow_map_size()
     }
@@ -2705,8 +2728,8 @@ impl Renderer {
             [
                 if self.garage_mode { 1.0 } else { 0.0 },
                 count as f32,
-                0.0,
-                0.0,
+                self.terrain_variety,
+                self.terrain_paint_mix,
             ],
             spot_lights,
         )
