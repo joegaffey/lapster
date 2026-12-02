@@ -8,14 +8,20 @@ use wasm_bindgen::JsValue;
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
-use crate::grass::{GrassChunkKey, GrassField, GrassInstance, GRASS_CLUMPS_PER_FRAME};
+use crate::grass::{
+    GrassChunkKey, GrassField, GrassInstance, GRASS_CHUNK_RADIUS, GRASS_CLUMPS_PER_FRAME,
+    GRASS_FADE_END,
+};
 use crate::particles::{ParticleInstance, MAX_PARTICLES};
 use crate::scene::{LineVertex, MeshData, MeshVertex, OutlineVertex, Scene, SceneTexture};
 use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning};
 use crate::vegetation::{MassFoliage, MassFoliageInstance};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const GRASS_CHUNK_FADE_MS: f64 = 450.0;
+const GRASS_CHUNK_FADE_MS: f64 = 650.0;
+/// Extra vertical radius for grass chunk culling spheres so terrain height and
+/// blade height cannot cull a chunk that is still on screen.
+const GRASS_CHUNK_VERTICAL_SLACK: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvironmentShadowMode {
@@ -1815,6 +1821,8 @@ impl Renderer {
             wgpu::LoadOp::Clear(SURFACE_CLEAR),
             wgpu::LoadOp::Clear(1.0),
             &self.camera_bind_group,
+            self.camera.view_proj(self.aspect()),
+            Vec3::from_array(self.camera.eye),
             self.grass_shader_enabled,
             None,
         );
@@ -1931,6 +1939,8 @@ impl Renderer {
         color_load: wgpu::LoadOp<wgpu::Color>,
         depth_load: wgpu::LoadOp<f32>,
         camera_bind_group: &wgpu::BindGroup,
+        view_proj: Mat4,
+        view_eye: Vec3,
         use_grass: bool,
         viewport: Option<[f32; 4]>,
     ) -> PassStats {
@@ -2028,6 +2038,10 @@ impl Renderer {
         }
 
         if use_grass && !self.grass_chunks.is_empty() {
+            let frustum = frustum_planes(view_proj);
+            let cull_distance = GRASS_FADE_END + GRASS_CHUNK_RADIUS;
+            let cull_distance_sq = cull_distance * cull_distance;
+            let sphere_radius = GRASS_CHUNK_RADIUS + GRASS_CHUNK_VERTICAL_SLACK;
             pass.set_pipeline(&self.grass_pipeline);
             pass.set_bind_group(0, camera_bind_group, &[]);
             pass.set_bind_group(
@@ -2042,7 +2056,7 @@ impl Renderer {
             pass.set_bind_group(2, &self.grass_bind_group, &[]);
             pass.set_vertex_buffer(0, self.grass_vertex_buffer.slice(..));
             pass.set_index_buffer(self.grass_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            for chunk in self.grass_chunks.values() {
+            for (key, chunk) in &self.grass_chunks {
                 let Some(buffer) = &chunk.buffer else {
                     continue;
                 };
@@ -2050,6 +2064,20 @@ impl Renderer {
                     continue;
                 };
                 if chunk.count == 0 || self.grass_density <= 0.0 {
+                    continue;
+                }
+                let chunk_center = key.center();
+                // Chunks fully beyond the shader fade end cannot contribute,
+                // so skip them before touching any bind groups.
+                let dx = chunk_center.x - view_eye.x;
+                let dz = chunk_center.z - view_eye.z;
+                if dx * dx + dz * dz > cull_distance_sq {
+                    continue;
+                }
+                // Centre the conservative sphere at camera height; the vertical
+                // slack covers terrain and blade height.
+                let sphere_center = Vec3::new(chunk_center.x, view_eye.y, chunk_center.z);
+                if !sphere_in_frustum(&frustum, sphere_center, sphere_radius) {
                     continue;
                 }
                 let count = ((chunk.count as f32) * self.grass_density).round() as u32;
@@ -2396,6 +2424,8 @@ impl Renderer {
                 color_load,
                 depth_load,
                 &self.external_cameras[index].bind_group,
+                Mat4::from_cols_array_2d(&view.view_proj),
+                Vec3::from_array(view.eye),
                 draw_grass,
                 Some(view.viewport),
             );
@@ -3796,6 +3826,33 @@ fn shadow_decal_model(
     let local =
         Mat4::from_scale_rotation_translation(Vec3::new(width, 1.0, length), rotation, Vec3::ZERO);
     Mat4::from_translation(anchor) * stretch_matrix * local
+}
+
+/// Extracts normalized inward-facing frustum planes from a view-projection
+/// matrix. WebGPU clip space has `z` in `0..1`, so the near plane is `row2`
+/// rather than the OpenGL-style `row3 + row2`.
+fn frustum_planes(view_proj: Mat4) -> [Vec4; 6] {
+    let row0 = view_proj.row(0);
+    let row1 = view_proj.row(1);
+    let row2 = view_proj.row(2);
+    let row3 = view_proj.row(3);
+    [
+        row3 + row0, // left
+        row3 - row0, // right
+        row3 + row1, // bottom
+        row3 - row1, // top
+        row2,        // near
+        row3 - row2, // far
+    ]
+    .map(|plane| plane / plane.truncate().length().max(f32::EPSILON))
+}
+
+/// Conservative sphere/frustum overlap test for the normalized planes returned
+/// by [`frustum_planes`].
+fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    planes
+        .iter()
+        .all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
 }
 
 fn shadow_view_proj(map_size: u32, focus: Vec3, extent: f32, light: Vec3) -> Mat4 {
