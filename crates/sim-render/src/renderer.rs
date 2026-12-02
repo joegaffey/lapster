@@ -14,7 +14,7 @@ use crate::grass::{
 };
 use crate::particles::{ParticleInstance, MAX_PARTICLES};
 use crate::scene::{LineVertex, MeshData, MeshVertex, OutlineVertex, Scene, SceneTexture};
-use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning, TerrainTuning};
+use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning, SkyTuning, TerrainTuning};
 use crate::vegetation::{MassFoliage, MassFoliageInstance};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -155,6 +155,11 @@ struct CameraUniform {
     /// x garage mode flag, y active spot-light count, z terrain variety,
     /// w terrain paint mix.
     garage_params: [f32; 4],
+    /// x cloud cover, y cloud softness, zw reserved.
+    sky_params: [f32; 4],
+    /// Inverse of the same `view_proj` used to render the frame, for exact
+    /// world-space view rays.
+    inverse_view_proj: [[f32; 4]; 4],
     spot_lights: [SpotLightUniform; MAX_GARAGE_LIGHTS],
 }
 
@@ -417,6 +422,8 @@ pub struct Renderer {
     particle_shade: [f32; 4],
     terrain_variety: f32,
     terrain_paint_mix: f32,
+    sky_cloud_cover: f32,
+    sky_softness: f32,
     garage_mode: bool,
     garage_ambient: [f32; 3],
     garage_lights: Vec<GarageLight>,
@@ -697,6 +704,12 @@ impl Renderer {
             [particles.shade_min, particles.shade_max, 0.0, 0.0],
             [0.0; 4],
             [0.0; 4],
+            [
+                SkyTuning::default().cloud_cover,
+                SkyTuning::default().softness,
+                0.0,
+                0.0,
+            ],
             [SpotLightUniform::default(); MAX_GARAGE_LIGHTS],
         );
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1256,6 +1269,8 @@ impl Renderer {
             particle_shade: [particles.shade_min, particles.shade_max, 0.0, 0.0],
             terrain_variety: TerrainTuning::default().variety,
             terrain_paint_mix: TerrainTuning::default().paint_mix,
+            sky_cloud_cover: SkyTuning::default().cloud_cover,
+            sky_softness: SkyTuning::default().softness,
             garage_mode: false,
             garage_ambient: [0.0; 3],
             garage_lights: Vec::new(),
@@ -2314,6 +2329,7 @@ impl Renderer {
             self.particle_shade,
             garage_ambient,
             garage_params,
+            [self.sky_cloud_cover, self.sky_softness, 0.0, 0.0],
             spot_lights,
         )
     }
@@ -2614,6 +2630,24 @@ impl Renderer {
         TerrainTuning {
             variety: self.terrain_variety,
             paint_mix: self.terrain_paint_mix,
+        }
+    }
+
+    /// Set the painterly sky controls used by `track.wgsl`.
+    ///
+    /// The values ride in the new `camera.sky_params` slot, so a live slider
+    /// change only rewrites the camera uniform.
+    pub fn set_sky_tuning(&mut self, tuning: &SkyTuning) {
+        self.sky_cloud_cover = tuning.cloud_cover.clamp(0.0, 1.0);
+        self.sky_softness = tuning.softness.clamp(0.0, 1.0);
+        self.write_camera();
+    }
+
+    #[allow(dead_code)] // Read by the feature-gated XR sync path.
+    pub fn sky_tuning(&self) -> SkyTuning {
+        SkyTuning {
+            cloud_cover: self.sky_cloud_cover,
+            softness: self.sky_softness,
         }
     }
 
@@ -2983,6 +3017,7 @@ impl Renderer {
             self.shadow_depth_bias,
             self.particle_params,
             self.particle_shade,
+            [0.0; 4],
             [0.0; 4],
             [0.0; 4],
             [SpotLightUniform::default(); MAX_GARAGE_LIGHTS],
@@ -3753,10 +3788,13 @@ fn camera_uniform(
     particle_shade: [f32; 4],
     garage_ambient: [f32; 4],
     garage_params: [f32; 4],
+    sky_params: [f32; 4],
     spot_lights: [SpotLightUniform; MAX_GARAGE_LIGHTS],
 ) -> CameraUniform {
     let aspect = width as f32 / height as f32;
-    let view_proj = camera.view_proj(aspect).to_cols_array_2d();
+    let view_proj_matrix = camera.view_proj(aspect);
+    let view_proj = view_proj_matrix.to_cols_array_2d();
+    let inverse_view_proj = view_proj_matrix.inverse().to_cols_array_2d();
     let eye = camera.eye;
     let light = sun_direction;
     let shadow_texel = 1.0 / shadow_map_size as f32;
@@ -3799,6 +3837,8 @@ fn camera_uniform(
         particle_shade,
         garage_ambient,
         garage_params,
+        sky_params,
+        inverse_view_proj,
         spot_lights,
     }
 }
@@ -5153,10 +5193,11 @@ mod tests {
     fn camera_uniform_reserves_ten_spot_light_slots() {
         assert_eq!(super::MAX_GARAGE_LIGHTS, 10);
         assert_eq!(std::mem::size_of::<super::SpotLightUniform>(), 64);
-        // 24 shared vec4-sized slots + ambient + params + 10 spot lights.
+        // 28 shared vec4-sized slots (including the inverse view-projection
+        // matrix) + ambient + garage params + sky params + 10 spot lights.
         assert_eq!(
             std::mem::size_of::<super::CameraUniform>(),
-            16 * (24 + 2 + super::MAX_GARAGE_LIGHTS * 4)
+            16 * (28 + 3 + super::MAX_GARAGE_LIGHTS * 4)
         );
     }
 
