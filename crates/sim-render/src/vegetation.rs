@@ -94,6 +94,7 @@ impl MeshBuilder {
             is_decal: false,
             foliage,
             billboard: false,
+            racing_line: false,
             track_blend: None,
             terrain_blend: None,
         }

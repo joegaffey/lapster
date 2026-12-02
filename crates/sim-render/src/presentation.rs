@@ -416,6 +416,10 @@ impl RendererSet {
         fan_out!(self, set_grass_density, density);
     }
 
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        fan_out!(self, set_grass_distance, distance);
+    }
+
     pub fn set_lines_visible(&mut self, visible: bool) {
         fan_out!(self, set_lines_visible, visible);
     }

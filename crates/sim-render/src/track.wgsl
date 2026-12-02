@@ -341,6 +341,9 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
         // Imported dirt/grass surfaces share a runtime world-space mask. Both
         // meshes carry the same dirt base and grass secondary texture, so the
         // boundary blends the real textures instead of a flat vertex colour.
+        // Grass-only tint: a visual match to GRASS_GROUND_COLOR / the blade
+        // bottom, bringing the imported grass texture down toward the blades.
+        let grass_tint = vec3<f32>(0.82, 0.90, 0.70);
         let secondary = textureSample(secondary_texture, base_sampler, input.uv);
         let mask_uv =
             (input.world_position.xz - model.terrain.yz) / max(model.terrain.w, 0.0001);
@@ -348,11 +351,19 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
         let noise = value_noise2(input.world_position.xz * 1.1);
         grass_weight = clamp(grass_weight + (noise - 0.5) * 0.10, 0.0, 1.0);
         texel = vec4<f32>(
-            mix(base_sample.rgb, secondary.rgb, grass_weight),
+            mix(base_sample.rgb, secondary.rgb * grass_tint, grass_weight),
             base_sample.a,
         );
     }
-    let alpha = input.alpha * texel.a;
+    var alpha = input.alpha * texel.a;
+    if model.flags.y > 0.5 {
+        // Racing/rubbered line: fade the long edges with the same world-noise
+        // style as the dirt/grass boundary instead of ending on a hard cut.
+        let edge = min(input.uv.y, 1.0 - input.uv.y);
+        let noise = value_noise2(input.world_position.xz * 0.35);
+        let jitter = (noise - 0.5) * 0.06;
+        alpha *= smoothstep(0.0, 0.30, edge + jitter);
+    }
     let cutoff = select(0.01, 0.45, foliage);
     if alpha < cutoff {
         discard;
@@ -413,8 +424,9 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
     let shadow = environment_shadow * car_shadow;
     let view_dir = normalize(camera.camera_pos.xyz - input.world_position);
     let rim = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0);
+    // Only foliage gets an additive rim; all other meshes get none.
     let rim_tint = select(
-        vec3<f32>(0.55, 0.72, 0.95),
+        vec3<f32>(0.0),
         vec3<f32>(0.42, 0.62, 0.18),
         foliage,
     );

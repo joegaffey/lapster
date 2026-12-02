@@ -16,6 +16,10 @@ const BACKGROUND_TERRAIN_COLOR: [f32; 3] = [0.12, 0.16, 0.22];
 /// Default track blend mode: soft (smoothstep) at the dirt/grass edge.
 pub const DEFAULT_TRACK_BLEND: f32 = 2.0;
 
+/// Base opacity of the racing/rubbered line. Below 1.0 so it draws through the
+/// transparent pipeline and reads as a tint on the asphalt rather than paint.
+pub const RACING_LINE_ALPHA: f32 = 0.55;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct MeshVertex {
@@ -71,6 +75,8 @@ pub struct MeshData {
     pub is_decal: bool,
     pub foliage: bool,
     pub billboard: bool,
+    /// Racing/rubbered line ribbon: faded edges, lower opacity, no shadows.
+    pub racing_line: bool,
     /// Runtime-only track material blend flag. Never serialized; `None` means
     /// the mesh does not use the tarmac/shoulder/grass blend.
     pub track_blend: Option<f32>,
@@ -342,6 +348,10 @@ impl Scene {
                         material.name.to_ascii_lowercase().contains("grass")
                     }));
             let is_tree_card = mesh_ref.name.starts_with("tree_cards");
+            let is_racing_line = mesh_ref.name.to_ascii_lowercase().contains("racing_line")
+                || material.is_some_and(|material| {
+                    material.name.to_ascii_lowercase().contains("racing_line")
+                });
             let track_blend = material
                 .is_some_and(|material| material.name.to_ascii_lowercase().contains("dither"))
                 .then_some(DEFAULT_TRACK_BLEND);
@@ -420,15 +430,20 @@ impl Scene {
                 } else {
                     None
                 },
-                alpha: material
-                    .map(|material| material.base_color[3])
-                    .unwrap_or(1.0),
+                alpha: if is_racing_line {
+                    RACING_LINE_ALPHA
+                } else {
+                    material
+                        .map(|material| material.base_color[3])
+                        .unwrap_or(1.0)
+                },
                 emissive: [0.0; 3],
-                casts_static_shadow: true,
-                casts_dynamic_shadow: is_tree_card,
+                casts_static_shadow: !is_racing_line,
+                casts_dynamic_shadow: is_tree_card && !is_racing_line,
                 is_decal: false,
                 foliage: is_tree_card,
                 billboard: is_tree_card,
+                racing_line: is_racing_line,
                 track_blend,
                 terrain_blend,
             });
@@ -754,6 +769,7 @@ fn background_mountains(manifest: &AssetManifest) -> Option<MeshData> {
         is_decal: false,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
         terrain_blend: None,
     })
@@ -1171,6 +1187,7 @@ fn into_edge_mesh_data(mesh: EdgeLineMesh) -> MeshData {
         is_decal: false,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
         terrain_blend: None,
     }
@@ -2044,5 +2061,46 @@ mod tests {
             assert!(!mask.srgb);
             assert_eq!(mask.width, mask.height);
         }
+    }
+
+    #[test]
+    fn racing_line_mesh_is_translucent_and_shadowless() {
+        let mut visual = terrain_test_track(10.0, 10.0);
+        visual.meshes[0].name = String::from("racing_line");
+        visual.materials[0].name = String::from("racing_line");
+        let collision = TrackCollision {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            surface_ids: Vec::new(),
+            bounds: sim_types::Aabb {
+                min: [-10.0, -1.0, -10.0],
+                max: [10.0, 1.0, 10.0],
+            },
+        };
+        let scene = Scene::build(
+            &visual,
+            &terrain_test_metadata(),
+            &collision,
+            &terrain_test_manifest(),
+        )
+        .expect("scene builds");
+
+        let racing = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "racing_line")
+            .expect("racing line mesh");
+        assert!(racing.racing_line);
+        assert!((racing.alpha - RACING_LINE_ALPHA).abs() < f32::EPSILON);
+        assert!(!racing.casts_static_shadow);
+        assert!(!racing.casts_dynamic_shadow);
+
+        let other = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "surface_dirt")
+            .expect("other mesh");
+        assert!(!other.racing_line);
+        assert_eq!(other.alpha, 1.0);
     }
 }
