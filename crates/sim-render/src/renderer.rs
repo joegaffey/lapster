@@ -8,14 +8,20 @@ use wasm_bindgen::JsValue;
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
-use crate::grass::{GrassChunkKey, GrassField, GrassInstance, GRASS_CLUMPS_PER_FRAME};
+use crate::grass::{
+    GrassChunkKey, GrassField, GrassInstance, GRASS_CHUNK_RADIUS, GRASS_CLUMPS_PER_FRAME,
+    GRASS_DISTANCE_DEFAULT, GRASS_DISTANCE_MAX, GRASS_DISTANCE_MIN,
+};
 use crate::particles::{ParticleInstance, MAX_PARTICLES};
 use crate::scene::{LineVertex, MeshData, MeshVertex, OutlineVertex, Scene, SceneTexture};
-use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning};
+use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning, SkyTuning, TerrainTuning};
 use crate::vegetation::{MassFoliage, MassFoliageInstance};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const GRASS_CHUNK_FADE_MS: f64 = 450.0;
+const GRASS_CHUNK_FADE_MS: f64 = 650.0;
+/// Extra vertical radius for grass chunk culling spheres so terrain height and
+/// blade height cannot cull a chunk that is still on screen.
+const GRASS_CHUNK_VERTICAL_SLACK: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvironmentShadowMode {
@@ -101,8 +107,8 @@ struct GrassUniform {
     wind_freq: f32,
     brightness: f32,
     translucency: f32,
-    center_x: f32,
-    center_z: f32,
+    fade_start: f32,
+    fade_end: f32,
 }
 
 #[repr(C)]
@@ -146,8 +152,14 @@ struct CameraUniform {
     particle_params: [f32; 4],
     particle_shade: [f32; 4],
     garage_ambient: [f32; 4],
-    /// x garage mode flag, y active spot-light count, zw reserved.
+    /// x garage mode flag, y active spot-light count, z terrain variety,
+    /// w terrain paint mix.
     garage_params: [f32; 4],
+    /// x cloud cover, y cloud softness, zw reserved.
+    sky_params: [f32; 4],
+    /// Inverse of the same `view_proj` used to render the frame, for exact
+    /// world-space view rays.
+    inverse_view_proj: [[f32; 4]; 4],
     spot_lights: [SpotLightUniform; MAX_GARAGE_LIGHTS],
 }
 
@@ -233,6 +245,7 @@ struct GpuMesh {
     is_decal: bool,
     foliage: bool,
     billboard: bool,
+    racing_line: bool,
     track_blend: Option<f32>,
     model: Mat4,
 }
@@ -376,6 +389,7 @@ pub struct Renderer {
     grass_texture_enabled: bool,
     grass_shader_enabled: bool,
     grass_density: f32,
+    grass_distance: f32,
     grass_uniform_buffer: wgpu::Buffer,
     grass_bind_group: wgpu::BindGroup,
     grass_chunk_bind_group_layout: wgpu::BindGroupLayout,
@@ -406,6 +420,10 @@ pub struct Renderer {
     car_shadow_height: f32,
     particle_params: [f32; 4],
     particle_shade: [f32; 4],
+    terrain_variety: f32,
+    terrain_paint_mix: f32,
+    sky_cloud_cover: f32,
+    sky_softness: f32,
     garage_mode: bool,
     garage_ambient: [f32; 3],
     garage_lights: Vec<GarageLight>,
@@ -686,6 +704,12 @@ impl Renderer {
             [particles.shade_min, particles.shade_max, 0.0, 0.0],
             [0.0; 4],
             [0.0; 4],
+            [
+                SkyTuning::default().cloud_cover,
+                SkyTuning::default().softness,
+                0.0,
+                0.0,
+            ],
             [SpotLightUniform::default(); MAX_GARAGE_LIGHTS],
         );
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -869,7 +893,6 @@ impl Renderer {
             "car shadow bind group",
         );
 
-        let grass_center = scene.grass.center();
         let grass_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("grass uniform"),
             contents: bytemuck::bytes_of(&GrassUniform {
@@ -879,8 +902,8 @@ impl Renderer {
                 wind_freq: 0.35,
                 brightness: 1.0,
                 translucency: 0.65,
-                center_x: grass_center.x,
-                center_z: grass_center.z,
+                fade_start: GRASS_DISTANCE_DEFAULT * 0.6,
+                fade_end: GRASS_DISTANCE_DEFAULT,
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -1210,6 +1233,7 @@ impl Renderer {
             grass_texture_enabled: true,
             grass_shader_enabled: false,
             grass_density: 1.0,
+            grass_distance: GRASS_DISTANCE_DEFAULT,
             grass_uniform_buffer,
             grass_bind_group,
             grass_chunk_bind_group_layout,
@@ -1243,6 +1267,10 @@ impl Renderer {
                 particles.radial_end,
             ],
             particle_shade: [particles.shade_min, particles.shade_max, 0.0, 0.0],
+            terrain_variety: TerrainTuning::default().variety,
+            terrain_paint_mix: TerrainTuning::default().paint_mix,
+            sky_cloud_cover: SkyTuning::default().cloud_cover,
+            sky_softness: SkyTuning::default().softness,
             garage_mode: false,
             garage_ambient: [0.0; 3],
             garage_lights: Vec::new(),
@@ -1453,6 +1481,14 @@ impl Renderer {
 
     pub fn set_grass_density(&mut self, density: f32) {
         self.grass_density = density.clamp(0.0, 1.0);
+    }
+
+    /// Set the camera-relative grass draw distance in metres.
+    ///
+    /// The field keeps building out to its fixed active radius; this only
+    /// bounds how far blades fade and chunks are culled.
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.grass_distance = distance.clamp(GRASS_DISTANCE_MIN, GRASS_DISTANCE_MAX);
     }
 
     pub fn set_grass_center_xz(&mut self, x: f32, z: f32) {
@@ -1815,6 +1851,8 @@ impl Renderer {
             wgpu::LoadOp::Clear(SURFACE_CLEAR),
             wgpu::LoadOp::Clear(1.0),
             &self.camera_bind_group,
+            self.camera.view_proj(self.aspect()),
+            Vec3::from_array(self.camera.eye),
             self.grass_shader_enabled,
             None,
         );
@@ -1830,7 +1868,6 @@ impl Renderer {
     fn update_frame_uniforms(&mut self) {
         if self.grass_shader_enabled && !self.grass_chunks.is_empty() {
             let time = ((performance_now() - self.grass_start_ms).max(0.0) / 1000.0) as f32;
-            let center = self.grass_field.center();
             let uniform = GrassUniform {
                 time,
                 wind_strength: 0.16,
@@ -1838,8 +1875,8 @@ impl Renderer {
                 wind_freq: 0.35,
                 brightness: 1.0,
                 translucency: 0.65,
-                center_x: center.x,
-                center_z: center.z,
+                fade_start: self.grass_distance * 0.6,
+                fade_end: self.grass_distance,
             };
             self.queue
                 .write_buffer(&self.grass_uniform_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -1866,7 +1903,12 @@ impl Renderer {
                     mesh.emissive[2],
                     wind_time,
                 ],
-                flags: [if mesh.flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                flags: [
+                    if mesh.flat_shade { 1.0 } else { 0.0 },
+                    if mesh.racing_line { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
                 terrain: mesh.terrain,
             };
             self.queue
@@ -1931,6 +1973,8 @@ impl Renderer {
         color_load: wgpu::LoadOp<wgpu::Color>,
         depth_load: wgpu::LoadOp<f32>,
         camera_bind_group: &wgpu::BindGroup,
+        view_proj: Mat4,
+        view_eye: Vec3,
         use_grass: bool,
         viewport: Option<[f32; 4]>,
     ) -> PassStats {
@@ -2028,6 +2072,10 @@ impl Renderer {
         }
 
         if use_grass && !self.grass_chunks.is_empty() {
+            let frustum = frustum_planes(view_proj);
+            let cull_distance = self.grass_distance + GRASS_CHUNK_RADIUS;
+            let cull_distance_sq = cull_distance * cull_distance;
+            let sphere_radius = GRASS_CHUNK_RADIUS + GRASS_CHUNK_VERTICAL_SLACK;
             pass.set_pipeline(&self.grass_pipeline);
             pass.set_bind_group(0, camera_bind_group, &[]);
             pass.set_bind_group(
@@ -2042,7 +2090,7 @@ impl Renderer {
             pass.set_bind_group(2, &self.grass_bind_group, &[]);
             pass.set_vertex_buffer(0, self.grass_vertex_buffer.slice(..));
             pass.set_index_buffer(self.grass_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            for chunk in self.grass_chunks.values() {
+            for (key, chunk) in &self.grass_chunks {
                 let Some(buffer) = &chunk.buffer else {
                     continue;
                 };
@@ -2050,6 +2098,20 @@ impl Renderer {
                     continue;
                 };
                 if chunk.count == 0 || self.grass_density <= 0.0 {
+                    continue;
+                }
+                let chunk_center = key.center();
+                // Chunks fully beyond the shader fade end cannot contribute,
+                // so skip them before touching any bind groups.
+                let dx = chunk_center.x - view_eye.x;
+                let dz = chunk_center.z - view_eye.z;
+                if dx * dx + dz * dz > cull_distance_sq {
+                    continue;
+                }
+                // Centre the conservative sphere at camera height; the vertical
+                // slack covers terrain and blade height.
+                let sphere_center = Vec3::new(chunk_center.x, view_eye.y, chunk_center.z);
+                if !sphere_in_frustum(&frustum, sphere_center, sphere_radius) {
                     continue;
                 }
                 let count = ((chunk.count as f32) * self.grass_density).round() as u32;
@@ -2267,6 +2329,7 @@ impl Renderer {
             self.particle_shade,
             garage_ambient,
             garage_params,
+            [self.sky_cloud_cover, self.sky_softness, 0.0, 0.0],
             spot_lights,
         )
     }
@@ -2396,6 +2459,8 @@ impl Renderer {
                 color_load,
                 depth_load,
                 &self.external_cameras[index].bind_group,
+                Mat4::from_cols_array_2d(&view.view_proj),
+                Vec3::from_array(view.eye),
                 draw_grass,
                 Some(view.viewport),
             );
@@ -2467,6 +2532,11 @@ impl Renderer {
     #[allow(dead_code)] // Public seam for the XR page in the next packet.
     pub fn grass_density(&self) -> f32 {
         self.grass_density
+    }
+
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn grass_distance(&self) -> f32 {
+        self.grass_distance
     }
 
     pub fn backend(&self) -> &str {
@@ -2543,6 +2613,42 @@ impl Renderer {
         ];
         self.particle_shade = [tuning.shade_min, tuning.shade_max, 0.0, 0.0];
         self.write_camera();
+    }
+
+    /// Set the imported-terrain painterly controls used by `track.wgsl`.
+    ///
+    /// The two values ride in the free `camera.garage_params.z/w` slots, so a
+    /// live slider change only rewrites the camera uniform.
+    pub fn set_terrain_tuning(&mut self, tuning: &TerrainTuning) {
+        self.terrain_variety = tuning.variety.clamp(0.0, 1.5);
+        self.terrain_paint_mix = tuning.paint_mix.clamp(0.0, 1.0);
+        self.write_camera();
+    }
+
+    #[allow(dead_code)] // Read by the feature-gated XR sync path.
+    pub fn terrain_tuning(&self) -> TerrainTuning {
+        TerrainTuning {
+            variety: self.terrain_variety,
+            paint_mix: self.terrain_paint_mix,
+        }
+    }
+
+    /// Set the painterly sky controls used by `track.wgsl`.
+    ///
+    /// The values ride in the new `camera.sky_params` slot, so a live slider
+    /// change only rewrites the camera uniform.
+    pub fn set_sky_tuning(&mut self, tuning: &SkyTuning) {
+        self.sky_cloud_cover = tuning.cloud_cover.clamp(0.0, 1.0);
+        self.sky_softness = tuning.softness.clamp(0.0, 1.0);
+        self.write_camera();
+    }
+
+    #[allow(dead_code)] // Read by the feature-gated XR sync path.
+    pub fn sky_tuning(&self) -> SkyTuning {
+        SkyTuning {
+            cloud_cover: self.sky_cloud_cover,
+            softness: self.sky_softness,
+        }
     }
 
     pub fn shadow_map_size(&self) -> u32 {
@@ -2656,8 +2762,8 @@ impl Renderer {
             [
                 if self.garage_mode { 1.0 } else { 0.0 },
                 count as f32,
-                0.0,
-                0.0,
+                self.terrain_variety,
+                self.terrain_paint_mix,
             ],
             spot_lights,
         )
@@ -2913,6 +3019,7 @@ impl Renderer {
             self.particle_shade,
             [0.0; 4],
             [0.0; 4],
+            [0.0; 4],
             [SpotLightUniform::default(); MAX_GARAGE_LIGHTS],
         );
         self.queue.write_buffer(
@@ -3001,7 +3108,12 @@ impl Renderer {
                 model: model.to_cols_array_2d(),
                 alpha: model_alpha(mesh, grass_texture_enabled),
                 emissive: [mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 0.0],
-                flags: [if mesh.flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                flags: [
+                    if mesh.flat_shade { 1.0 } else { 0.0 },
+                    if mesh.racing_line { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
                 terrain: mesh.terrain,
             };
             self.queue
@@ -3320,7 +3432,12 @@ fn create_mesh(
             track_blend.unwrap_or(0.0),
         ],
         emissive: [mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 0.0],
-        flags: [if flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+        flags: [
+            if flat_shade { 1.0 } else { 0.0 },
+            if mesh.racing_line { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+        ],
         terrain,
     };
     let model_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3408,6 +3525,7 @@ fn create_mesh(
         is_decal: mesh.is_decal,
         foliage: mesh.foliage,
         billboard: mesh.billboard,
+        racing_line: mesh.racing_line,
         track_blend,
         model: mesh.model,
     }
@@ -3670,10 +3788,13 @@ fn camera_uniform(
     particle_shade: [f32; 4],
     garage_ambient: [f32; 4],
     garage_params: [f32; 4],
+    sky_params: [f32; 4],
     spot_lights: [SpotLightUniform; MAX_GARAGE_LIGHTS],
 ) -> CameraUniform {
     let aspect = width as f32 / height as f32;
-    let view_proj = camera.view_proj(aspect).to_cols_array_2d();
+    let view_proj_matrix = camera.view_proj(aspect);
+    let view_proj = view_proj_matrix.to_cols_array_2d();
+    let inverse_view_proj = view_proj_matrix.inverse().to_cols_array_2d();
     let eye = camera.eye;
     let light = sun_direction;
     let shadow_texel = 1.0 / shadow_map_size as f32;
@@ -3716,6 +3837,8 @@ fn camera_uniform(
         particle_shade,
         garage_ambient,
         garage_params,
+        sky_params,
+        inverse_view_proj,
         spot_lights,
     }
 }
@@ -3796,6 +3919,33 @@ fn shadow_decal_model(
     let local =
         Mat4::from_scale_rotation_translation(Vec3::new(width, 1.0, length), rotation, Vec3::ZERO);
     Mat4::from_translation(anchor) * stretch_matrix * local
+}
+
+/// Extracts normalized inward-facing frustum planes from a view-projection
+/// matrix. WebGPU clip space has `z` in `0..1`, so the near plane is `row2`
+/// rather than the OpenGL-style `row3 + row2`.
+fn frustum_planes(view_proj: Mat4) -> [Vec4; 6] {
+    let row0 = view_proj.row(0);
+    let row1 = view_proj.row(1);
+    let row2 = view_proj.row(2);
+    let row3 = view_proj.row(3);
+    [
+        row3 + row0, // left
+        row3 - row0, // right
+        row3 + row1, // bottom
+        row3 - row1, // top
+        row2,        // near
+        row3 - row2, // far
+    ]
+    .map(|plane| plane / plane.truncate().length().max(f32::EPSILON))
+}
+
+/// Conservative sphere/frustum overlap test for the normalized planes returned
+/// by [`frustum_planes`].
+fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    planes
+        .iter()
+        .all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
 }
 
 fn shadow_view_proj(map_size: u32, focus: Vec3, extent: f32, light: Vec3) -> Mat4 {
@@ -5043,10 +5193,11 @@ mod tests {
     fn camera_uniform_reserves_ten_spot_light_slots() {
         assert_eq!(super::MAX_GARAGE_LIGHTS, 10);
         assert_eq!(std::mem::size_of::<super::SpotLightUniform>(), 64);
-        // 24 shared vec4-sized slots + ambient + params + 10 spot lights.
+        // 28 shared vec4-sized slots (including the inverse view-projection
+        // matrix) + ambient + garage params + sky params + 10 spot lights.
         assert_eq!(
             std::mem::size_of::<super::CameraUniform>(),
-            16 * (24 + 2 + super::MAX_GARAGE_LIGHTS * 4)
+            16 * (28 + 3 + super::MAX_GARAGE_LIGHTS * 4)
         );
     }
 

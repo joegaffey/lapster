@@ -17,7 +17,7 @@ use crate::camera::Camera;
 use crate::particles::ParticleInstance;
 use crate::renderer::{CarShadowMode, ExternalView, PassStats, Renderer};
 use crate::scene::{LineVertex, SceneTexture};
-use crate::tuning::{ParticleRenderTuning, ShadowTuning};
+use crate::tuning::{ParticleRenderTuning, ShadowTuning, SkyTuning, TerrainTuning};
 use glam::Mat4;
 use wasm_bindgen::prelude::*;
 
@@ -416,6 +416,10 @@ impl RendererSet {
         fan_out!(self, set_grass_density, density);
     }
 
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        fan_out!(self, set_grass_distance, distance);
+    }
+
     pub fn set_lines_visible(&mut self, visible: bool) {
         fan_out!(self, set_lines_visible, visible);
     }
@@ -468,6 +472,18 @@ impl RendererSet {
 
     pub fn set_particle_render_tuning(&mut self, tuning: &ParticleRenderTuning) {
         fan_out!(self, set_particle_render_tuning, tuning);
+    }
+
+    pub fn set_terrain_tuning(&mut self, tuning: &TerrainTuning) {
+        fan_out!(self, set_terrain_tuning, tuning);
+    }
+
+    pub fn set_sky_tuning(&mut self, tuning: &SkyTuning) {
+        fan_out!(self, set_sky_tuning, tuning);
+    }
+
+    pub fn sky_tuning(&mut self) -> SkyTuning {
+        fan_out_value!(self, sky_tuning)
     }
 
     pub fn set_baked_region(&mut self, center: [f32; 3], half_extent: f32, ground_y: f32) {

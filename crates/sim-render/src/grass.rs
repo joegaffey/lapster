@@ -11,17 +11,32 @@ use sim_core::TrackCollider;
 use sim_types::{TrackCollision, TrackMetadata};
 
 const GRASS_CHUNK_SIZE: f32 = 16.0;
-const GRASS_ACTIVE_RADIUS: f32 = 90.0;
-const GRASS_DROP_RADIUS: f32 = 110.0;
-const GRASS_DENSITY: f32 = 40.0;
-const GRASS_BLADES_PER_CLUMP: usize = 8;
+/// Circumscribed XZ radius of a chunk, used for conservative culling in the
+/// renderer.
+pub const GRASS_CHUNK_RADIUS: f32 = GRASS_CHUNK_SIZE * std::f32::consts::SQRT_2 * 0.5;
+const GRASS_ACTIVE_RADIUS: f32 = 75.0;
+const GRASS_DROP_RADIUS: f32 = 90.0;
+const GRASS_DENSITY: f32 = 14.0;
+const GRASS_BLADES_PER_CLUMP: usize = 5;
 const GRASS_CLUMP_RADIUS: f32 = 0.28;
 const GRASS_MIN_NORMAL_Y: f32 = 0.6;
-const GRASS_MOVE_THRESHOLD: f32 = 12.0;
+const GRASS_MOVE_THRESHOLD: f32 = 8.0;
 const GRASS_GRID_RES: usize = 16;
 
 pub const GRASS_GROUND_COLOR: [f32; 3] = [0.048, 0.111, 0.006];
 pub const GRASS_CLUMPS_PER_FRAME: usize = 512;
+
+/// Default camera-relative grass draw distance in metres.
+pub const GRASS_DISTANCE_DEFAULT: f32 = 54.0;
+/// Lower clamp for the runtime grass draw distance.
+pub const GRASS_DISTANCE_MIN: f32 = 20.0;
+/// Upper clamp for the runtime grass draw distance. The field is still built
+/// out to `GRASS_ACTIVE_RADIUS`; this only bounds drawing and culling.
+pub const GRASS_DISTANCE_MAX: f32 = 75.0;
+
+const _: () = assert!(GRASS_DISTANCE_MIN < GRASS_DISTANCE_DEFAULT);
+const _: () = assert!(GRASS_DISTANCE_DEFAULT < GRASS_DISTANCE_MAX);
+const _: () = assert!(GRASS_DISTANCE_MAX <= GRASS_ACTIVE_RADIUS);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GrassChunkKey {
@@ -30,7 +45,7 @@ pub struct GrassChunkKey {
 }
 
 impl GrassChunkKey {
-    fn center(self) -> Vec3 {
+    pub(crate) fn center(self) -> Vec3 {
         Vec3::new(
             (self.x as f32 + 0.5) * GRASS_CHUNK_SIZE,
             0.0,

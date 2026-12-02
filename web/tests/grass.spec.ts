@@ -23,7 +23,7 @@ test("skidpad grows stylized grass blades", async ({ page }) => {
     debug: JSON.parse((window as any).__trackViewer.debug_info()),
   }));
   expect(info.error).toBeUndefined();
-  expect(info.debug.stats.grassBlades).toBeGreaterThan(200_000);
+  expect(info.debug.stats.grassBlades).toBeGreaterThan(50_000);
   expect(pageErrors).toEqual([]);
 });
 
@@ -57,7 +57,7 @@ test("grass renders on the WebGL2 fallback", async ({ page }) => {
   }));
   expect(info.error).toBeUndefined();
   expect(info.webgl2).toBe(true);
-  expect(info.debug.stats.grassBlades).toBeGreaterThan(200_000);
+  expect(info.debug.stats.grassBlades).toBeGreaterThan(50_000);
   expect(pageErrors).toEqual([]);
 });
 
@@ -121,6 +121,64 @@ test("grass texture and shader toggles are independent", async ({ page }) => {
   await page.locator("#grass-shader-toggle").dispatchEvent("click");
   await expect(page.locator("#grass-texture-toggle")).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("#grass-shader-toggle")).toHaveAttribute("aria-pressed", "true");
+  await page.waitForTimeout(300);
+  expect(pageErrors).toEqual([]);
+});
+
+test("grass distance and amount sliders live-update the viewer", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") pageErrors.push(message.text());
+  });
+
+  await page.goto(
+    "/web/track-viewer/?track=../../fixtures/tracks/skidpad05/pack.sima&v=grass-sliders",
+  );
+  await page.waitForFunction(
+    () => (window as any).__trackViewerReady === true || (window as any).__trackViewerError,
+    undefined,
+    { timeout: 30_000 },
+  );
+
+  const viewerApi = await page.evaluate(() => {
+    const viewer = (window as any).__trackViewer;
+    return {
+      distance: typeof viewer?.set_grass_distance,
+      density: typeof viewer?.set_grass_density,
+    };
+  });
+  expect(viewerApi).toEqual({
+    distance: "function",
+    density: "function",
+  });
+
+  await clickMenuControl(page, "#assists-open");
+  await page.click("#tab-graphics");
+
+  await expect(page.locator("#grass-distance")).toHaveValue("54");
+  await expect(page.locator("#grass-distance-value")).toHaveText("54 m");
+  await expect(page.locator("#grass-amount")).toHaveValue("100");
+  await expect(page.locator("#grass-amount-value")).toHaveText("100%");
+
+  const setRange = async (selector: string, value: string) => {
+    await page.locator(selector).evaluate((element, next) => {
+      const input = element as HTMLInputElement;
+      input.value = next;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }, value);
+  };
+
+  await setRange("#grass-distance", "30");
+  await expect(page.locator("#grass-distance-value")).toHaveText("30 m");
+
+  await setRange("#grass-amount", "40");
+  await expect(page.locator("#grass-amount-value")).toHaveText("40%");
+
+  await page.locator("#assists-reset").dispatchEvent("click");
+  await expect(page.locator("#grass-distance-value")).toHaveText("54 m");
+  await expect(page.locator("#grass-amount-value")).toHaveText("100%");
+
   await page.waitForTimeout(300);
   expect(pageErrors).toEqual([]);
 });

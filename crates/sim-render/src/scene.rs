@@ -16,6 +16,10 @@ const BACKGROUND_TERRAIN_COLOR: [f32; 3] = [0.12, 0.16, 0.22];
 /// Default track blend mode: soft (smoothstep) at the dirt/grass edge.
 pub const DEFAULT_TRACK_BLEND: f32 = 2.0;
 
+/// Base opacity of the racing/rubbered line. Below 1.0 so it draws through the
+/// transparent pipeline and reads as a tint on the asphalt rather than paint.
+pub const RACING_LINE_ALPHA: f32 = 0.55;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct MeshVertex {
@@ -71,6 +75,8 @@ pub struct MeshData {
     pub is_decal: bool,
     pub foliage: bool,
     pub billboard: bool,
+    /// Racing/rubbered line ribbon: faded edges, lower opacity, no shadows.
+    pub racing_line: bool,
     /// Runtime-only track material blend flag. Never serialized; `None` means
     /// the mesh does not use the tarmac/shoulder/grass blend.
     pub track_blend: Option<f32>,
@@ -342,6 +348,10 @@ impl Scene {
                         material.name.to_ascii_lowercase().contains("grass")
                     }));
             let is_tree_card = mesh_ref.name.starts_with("tree_cards");
+            let is_racing_line = mesh_ref.name.to_ascii_lowercase().contains("racing_line")
+                || material.is_some_and(|material| {
+                    material.name.to_ascii_lowercase().contains("racing_line")
+                });
             let track_blend = material
                 .is_some_and(|material| material.name.to_ascii_lowercase().contains("dither"))
                 .then_some(DEFAULT_TRACK_BLEND);
@@ -420,15 +430,20 @@ impl Scene {
                 } else {
                     None
                 },
-                alpha: material
-                    .map(|material| material.base_color[3])
-                    .unwrap_or(1.0),
+                alpha: if is_racing_line {
+                    RACING_LINE_ALPHA
+                } else {
+                    material
+                        .map(|material| material.base_color[3])
+                        .unwrap_or(1.0)
+                },
                 emissive: [0.0; 3],
-                casts_static_shadow: true,
-                casts_dynamic_shadow: is_tree_card,
+                casts_static_shadow: !is_racing_line,
+                casts_dynamic_shadow: is_tree_card && !is_racing_line,
                 is_decal: false,
                 foliage: is_tree_card,
                 billboard: is_tree_card,
+                racing_line: is_racing_line,
                 track_blend,
                 terrain_blend,
             });
@@ -754,6 +769,7 @@ fn background_mountains(manifest: &AssetManifest) -> Option<MeshData> {
         is_decal: false,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
         terrain_blend: None,
     })
@@ -1171,6 +1187,7 @@ fn into_edge_mesh_data(mesh: EdgeLineMesh) -> MeshData {
         is_decal: false,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
         terrain_blend: None,
     }
@@ -1303,9 +1320,18 @@ fn build_terrain_mask(visual: &TrackVisual, plan: &ImportedTerrainBlend) -> Scen
     let sigma = TERRAIN_BLEND_WIDTH_METERS / meters_per_pixel.max(1e-6);
     blur_terrain_mask(&mut mask, resolution as usize, sigma);
     let mut rgba8 = Vec::with_capacity(mask.len() * 4);
-    for value in mask {
-        let value = (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        rgba8.extend_from_slice(&[value, value, value, 255]);
+    let row = resolution as usize;
+    for (index, value) in mask.into_iter().enumerate() {
+        let px = (index % row) as f32;
+        let py = (index / row) as f32;
+        let world_x = plan.mask_min[0] + (px + 0.5) * meters_per_pixel;
+        let world_z = plan.mask_min[1] + (py + 0.5) * meters_per_pixel;
+        let [macro_noise, stroke, dry] = terrain_painterly_channels(world_x, world_z);
+        let r = to_unorm8(value);
+        let g = to_unorm8(macro_noise);
+        let b = to_unorm8(stroke);
+        let a = to_unorm8(dry);
+        rgba8.extend_from_slice(&[r, g, b, a]);
     }
     SceneTexture {
         width: resolution,
@@ -1313,6 +1339,63 @@ fn build_terrain_mask(visual: &TrackVisual, plan: &ImportedTerrainBlend) -> Scen
         rgba8,
         srgb: false,
     }
+}
+
+fn to_unorm8(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Deterministic integer hash used by the CPU value noise below. No external
+/// dependency and no randomised seed: the same world position always maps to
+/// the same painterly channels.
+fn terrain_hash(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
+        ^ (y as u32).wrapping_mul(0x1656_67b1)
+        ^ seed.wrapping_mul(0x9e37_79b9);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^= h >> 16;
+    (h & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
+/// Bilinear value noise with smoothstep interpolation in world space.
+fn terrain_value_noise(x: f32, z: f32, seed: u32) -> f32 {
+    let xi = x.floor();
+    let zi = z.floor();
+    let fx = x - xi;
+    let fz = z - zi;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uz = fz * fz * (3.0 - 2.0 * fz);
+    let x0 = xi as i32;
+    let z0 = zi as i32;
+    let a = terrain_hash(x0, z0, seed);
+    let b = terrain_hash(x0 + 1, z0, seed);
+    let c = terrain_hash(x0, z0 + 1, seed);
+    let d = terrain_hash(x0 + 1, z0 + 1, seed);
+    let top = a + (b - a) * ux;
+    let bottom = c + (d - c) * ux;
+    top + (bottom - top) * uz
+}
+
+/// Painterly channels stored next to the blurred dirt/grass weight:
+/// macro noise, an anisotropic stroke signal, and a combined dry/ochre signal.
+///
+/// The stroke frame uses a fixed rotated world-space direction, not the track
+/// direction, so the pattern reads as terrain paint rather than mowing lines.
+fn terrain_painterly_channels(world_x: f32, world_z: f32) -> [f32; 3] {
+    // Fixed unit direction ~36.9 degrees in world XZ.
+    const ALONG_X: f32 = 0.8;
+    const ALONG_Z: f32 = 0.6;
+    let along = world_x * ALONG_X + world_z * ALONG_Z;
+    let across = -world_x * ALONG_Z + world_z * ALONG_X;
+    let macro_noise = terrain_value_noise(world_x * 0.035, world_z * 0.035, 0x51ed_2701);
+    let stroke_raw = terrain_value_noise(along * 0.045, across * 0.42, 0xb529_7a4d);
+    let stroke = (0.5 + (stroke_raw - 0.5) * 1.6).clamp(0.0, 1.0);
+    let fine = terrain_value_noise(world_x * 1.1, world_z * 1.1, 0x68e3_1da4);
+    let dry = (macro_noise * 0.50 + stroke * 0.32 + fine * 0.18).clamp(0.0, 1.0);
+    [macro_noise, stroke, dry]
 }
 
 fn rasterize_terrain_surface(
@@ -1996,6 +2079,45 @@ mod tests {
     }
 
     #[test]
+    fn terrain_mask_painterly_channels_are_deterministic_and_varied() {
+        let visual = terrain_test_track(40.0, 40.0);
+        let plan = imported_terrain_blend(&visual).expect("terrain blend");
+        let mask = build_terrain_mask(&visual, &plan);
+        let repeated = build_terrain_mask(&visual, &plan);
+        assert_eq!(
+            mask.rgba8, repeated.rgba8,
+            "painterly channels are deterministic"
+        );
+
+        let mut macro_min = u8::MAX;
+        let mut macro_max = u8::MIN;
+        let mut stroke_min = u8::MAX;
+        let mut stroke_max = u8::MIN;
+        let mut dry_min = u8::MAX;
+        let mut dry_max = u8::MIN;
+        let mut channels_differ = false;
+        for pixel in mask.rgba8.as_chunks::<4>().0 {
+            let (_, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
+            macro_min = macro_min.min(g);
+            macro_max = macro_max.max(g);
+            stroke_min = stroke_min.min(b);
+            stroke_max = stroke_max.max(b);
+            dry_min = dry_min.min(a);
+            dry_max = dry_max.max(a);
+            if g != b || b != a || g != a {
+                channels_differ = true;
+            }
+        }
+        assert!(macro_min < macro_max, "macro noise should vary");
+        assert!(stroke_min < stroke_max, "stroke signal should vary");
+        assert!(dry_min < dry_max, "dry signal should vary");
+        assert!(
+            channels_differ,
+            "G/B/A must not all be identical copies of one signal"
+        );
+    }
+
+    #[test]
     fn one_sided_imported_surfaces_have_no_terrain_blend() {
         let mut visual = terrain_test_track(10.0, 10.0);
         visual.meshes.remove(0);
@@ -2044,5 +2166,46 @@ mod tests {
             assert!(!mask.srgb);
             assert_eq!(mask.width, mask.height);
         }
+    }
+
+    #[test]
+    fn racing_line_mesh_is_translucent_and_shadowless() {
+        let mut visual = terrain_test_track(10.0, 10.0);
+        visual.meshes[0].name = String::from("racing_line");
+        visual.materials[0].name = String::from("racing_line");
+        let collision = TrackCollision {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            surface_ids: Vec::new(),
+            bounds: sim_types::Aabb {
+                min: [-10.0, -1.0, -10.0],
+                max: [10.0, 1.0, 10.0],
+            },
+        };
+        let scene = Scene::build(
+            &visual,
+            &terrain_test_metadata(),
+            &collision,
+            &terrain_test_manifest(),
+        )
+        .expect("scene builds");
+
+        let racing = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "racing_line")
+            .expect("racing line mesh");
+        assert!(racing.racing_line);
+        assert!((racing.alpha - RACING_LINE_ALPHA).abs() < f32::EPSILON);
+        assert!(!racing.casts_static_shadow);
+        assert!(!racing.casts_dynamic_shadow);
+
+        let other = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "surface_dirt")
+            .expect("other mesh");
+        assert!(!other.racing_line);
+        assert_eq!(other.alpha, 1.0);
     }
 }

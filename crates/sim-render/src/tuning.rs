@@ -13,6 +13,8 @@ pub struct TuningConfig {
     pub gpu: GpuTuning,
     pub physics: PhysicsTuning,
     pub audio: AudioTuning,
+    pub terrain: TerrainTuning,
+    pub sky: SkyTuning,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -100,6 +102,20 @@ pub struct GpuTuning {
     pub car_shadow_map_size: u32,
     pub baked_resolution: u32,
     pub baked_half_extent: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TerrainTuning {
+    pub variety: f32,
+    pub paint_mix: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SkyTuning {
+    pub cloud_cover: f32,
+    pub softness: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -313,6 +329,24 @@ impl Default for ShadowTuning {
             car_extent: 8.0,
             car_max_extent: 14.0,
             car_height: 1.6,
+        }
+    }
+}
+
+impl Default for TerrainTuning {
+    fn default() -> Self {
+        Self {
+            variety: 0.9,
+            paint_mix: 0.45,
+        }
+    }
+}
+
+impl Default for SkyTuning {
+    fn default() -> Self {
+        Self {
+            cloud_cover: 0.5,
+            softness: 0.5,
         }
     }
 }
@@ -554,6 +588,10 @@ impl TuningConfig {
         self.gpu.car_shadow_map_size = self.gpu.car_shadow_map_size.min(4096);
         self.gpu.baked_resolution = self.gpu.baked_resolution.min(4096);
         self.gpu.baked_half_extent = self.gpu.baked_half_extent.clamp(0.0, 1_000.0);
+        self.terrain.variety = self.terrain.variety.clamp(0.0, 1.5);
+        self.terrain.paint_mix = self.terrain.paint_mix.clamp(0.0, 1.0);
+        self.sky.cloud_cover = self.sky.cloud_cover.clamp(0.0, 1.0);
+        self.sky.softness = self.sky.softness.clamp(0.0, 1.0);
         self.physics.sanitize();
         self.audio.master_gain = self.audio.master_gain.clamp(0.0, 1.0);
         self.audio.tire_gain = self.audio.tire_gain.clamp(0.0, 2.0);
@@ -861,6 +899,50 @@ fn schema_fields() -> Vec<Value> {
     let mut fields = Vec::new();
     fields.extend(shot_fields("camera.bonnet", "Camera / Bonnet"));
     fields.extend(shot_fields("camera.cockpit", "Camera / Cockpit"));
+    fields.extend([
+        field(
+            "terrain.variety",
+            "Variety",
+            "Terrain / Painterly",
+            "float",
+            0.0,
+            1.5,
+            0.01,
+            "",
+        ),
+        field(
+            "terrain.paintMix",
+            "Paint mix",
+            "Terrain / Painterly",
+            "float",
+            0.0,
+            1.0,
+            0.01,
+            "",
+        ),
+    ]);
+    fields.extend([
+        field(
+            "sky.cloudCover",
+            "Cloud cover",
+            "Sky / Painterly",
+            "float",
+            0.0,
+            1.0,
+            0.01,
+            "",
+        ),
+        field(
+            "sky.softness",
+            "Softness",
+            "Sky / Painterly",
+            "float",
+            0.0,
+            1.0,
+            0.01,
+            "",
+        ),
+    ]);
     fields.push(field(
         "camera.cockpitGlassAlpha",
         "Cockpit glass alpha",
@@ -2006,6 +2088,33 @@ mod tests {
                     .is_some_and(|group| !group.is_empty()),
                 "missing group for {path}"
             );
+        }
+    }
+
+    #[test]
+    fn terrain_tuning_defaults_sanitizes_and_applies_live() {
+        let mut tuning = TuningConfig::default();
+        assert!((tuning.terrain.variety - 0.9).abs() < f32::EPSILON);
+        assert!((tuning.terrain.paint_mix - 0.45).abs() < f32::EPSILON);
+
+        tuning.terrain.variety = 9.0;
+        tuning.terrain.paint_mix = -1.0;
+        tuning.sanitize();
+        assert!((tuning.terrain.variety - 1.5).abs() < f32::EPSILON);
+        assert!(tuning.terrain.paint_mix.abs() < f32::EPSILON);
+
+        let terrain: Vec<Value> = schema_fields()
+            .into_iter()
+            .filter(|field| {
+                field["path"]
+                    .as_str()
+                    .is_some_and(|path| path.starts_with("terrain."))
+            })
+            .collect();
+        assert_eq!(terrain.len(), 2, "two painterly sliders");
+        for field in terrain {
+            assert_eq!(field["group"], "Terrain / Painterly");
+            assert_eq!(field["apply"], "live");
         }
     }
 

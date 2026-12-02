@@ -22,7 +22,9 @@ use crate::presentation::{MeshSink, PresentationTarget, RendererSet};
 use crate::renderer::{CarShadowMode, EnvironmentShadowMode};
 pub use crate::renderer::{ExternalView, PassStats};
 use crate::scene::{CarRig, CockpitNeedleSource, GarageBay, LineVertex, Scene, SceneTexture};
-use crate::tuning::{CameraShot, GpuTuning, ParticleTuning, TuningConfig};
+use crate::tuning::{
+    CameraShot, GpuTuning, ParticleTuning, SkyTuning, TerrainTuning, TuningConfig,
+};
 use glam::{Mat4, Quat, Vec3};
 use sim_core::{
     CollisionBox, Controls, PhysicsTuning, RaceTracker, TrackCollider, Vehicle, VehicleState,
@@ -403,6 +405,18 @@ impl TrackViewer {
         self.renderer.set_grass_shader_enabled(enabled);
     }
 
+    pub fn set_terrain_tuning(&mut self, variety: f32, paint_mix: f32) {
+        self.renderer
+            .set_terrain_tuning(&TerrainTuning { variety, paint_mix });
+    }
+
+    pub fn set_sky_tuning(&mut self, cloud_cover: f32, softness: f32) {
+        self.renderer.set_sky_tuning(&SkyTuning {
+            cloud_cover,
+            softness,
+        });
+    }
+
     pub fn set_vegetation_tier(&mut self, tier: &str) {
         let Some(groups) = &self.vegetation else {
             return;
@@ -597,6 +611,10 @@ impl TrackViewer {
 
     pub fn set_grass_density(&mut self, density: f32) {
         self.renderer.set_grass_density(density);
+    }
+
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.renderer.set_grass_distance(distance);
     }
 
     pub fn set_msaa_samples(&mut self, requested: u32) -> Result<u32, JsValue> {
@@ -1093,6 +1111,22 @@ impl GarageViewer {
 
     pub fn set_grass_shader_enabled(&mut self, enabled: bool) {
         self.renderer.set_grass_shader_enabled(enabled);
+    }
+
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.renderer.set_grass_distance(distance);
+    }
+
+    pub fn set_terrain_tuning(&mut self, variety: f32, paint_mix: f32) {
+        self.renderer
+            .set_terrain_tuning(&TerrainTuning { variety, paint_mix });
+    }
+
+    pub fn set_sky_tuning(&mut self, cloud_cover: f32, softness: f32) {
+        self.renderer.set_sky_tuning(&SkyTuning {
+            cloud_cover,
+            softness,
+        });
     }
 
     pub fn set_msaa_samples(&mut self, requested: u32) -> Result<u32, JsValue> {
@@ -2370,6 +2404,8 @@ impl DriveViewer {
         drive
             .renderers
             .set_particle_render_tuning(&drive.tuning.particles.render);
+        drive.renderers.set_terrain_tuning(&drive.tuning.terrain);
+        drive.renderers.set_sky_tuning(&drive.tuning.sky);
         for slot in 1..=remote_slots {
             let _ = drive.set_remote_visible(slot, false);
         }
@@ -3040,6 +3076,26 @@ impl DriveViewer {
         self.renderers.set_grass_shader_enabled(enabled);
     }
 
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.renderers.set_grass_distance(distance);
+    }
+
+    pub fn set_grass_density(&mut self, density: f32) {
+        self.renderers.set_grass_density(density);
+    }
+
+    pub fn set_terrain_tuning(&mut self, variety: f32, paint_mix: f32) {
+        self.renderers
+            .set_terrain_tuning(&TerrainTuning { variety, paint_mix });
+    }
+
+    pub fn set_sky_tuning(&mut self, cloud_cover: f32, softness: f32) {
+        self.renderers.set_sky_tuning(&SkyTuning {
+            cloud_cover,
+            softness,
+        });
+    }
+
     /// T3d spike-only: pause or resume flat surface presentation.
     ///
     /// Simulation and state updates continue; only the flat draw and grass
@@ -3325,6 +3381,8 @@ impl DriveViewer {
         self.renderers.set_shadow_tuning(&self.tuning.shadows);
         self.renderers
             .set_particle_render_tuning(&self.tuning.particles.render);
+        self.renderers.set_terrain_tuning(&self.tuning.terrain);
+        self.renderers.set_sky_tuning(&self.tuning.sky);
         self.apply_cockpit_glass_alpha();
         self.refresh_particle_tuning();
         self.update_visuals();
@@ -3357,6 +3415,8 @@ impl DriveViewer {
         self.renderers.set_shadow_tuning(&self.tuning.shadows);
         self.renderers
             .set_particle_render_tuning(&self.tuning.particles.render);
+        self.renderers.set_terrain_tuning(&self.tuning.terrain);
+        self.renderers.set_sky_tuning(&self.tuning.sky);
         self.apply_cockpit_glass_alpha();
         self.refresh_particle_tuning();
         self.update_visuals();
@@ -3820,6 +3880,10 @@ impl DriveViewer {
         self.renderers.set_shadow_tuning(&self.tuning.shadows);
         self.renderers
             .set_particle_render_tuning(&self.tuning.particles.render);
+        let terrain = self.renderers.terrain_tuning();
+        self.renderers.set_terrain_tuning(&terrain);
+        let sky = self.renderers.sky_tuning();
+        self.renderers.set_sky_tuning(&sky);
 
         let shadows = self.renderers.shadows_enabled();
         self.renderers.set_shadows_enabled(shadows);
@@ -3835,6 +3899,8 @@ impl DriveViewer {
         self.renderers.set_grass_texture_enabled(grass_texture);
         let grass_density = self.renderers.grass_density();
         self.renderers.set_grass_density(grass_density);
+        let grass_distance = self.renderers.grass_distance();
+        self.renderers.set_grass_distance(grass_distance);
 
         let msaa = self.renderers.msaa_samples();
         let _ = self.renderers.set_msaa_samples(msaa);
