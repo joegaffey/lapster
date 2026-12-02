@@ -26,14 +26,17 @@ const GRASS_GRID_RES: usize = 16;
 pub const GRASS_GROUND_COLOR: [f32; 3] = [0.048, 0.111, 0.006];
 pub const GRASS_CLUMPS_PER_FRAME: usize = 512;
 
-/// Camera-relative distance where grass blades begin fading toward the ground.
-pub const GRASS_FADE_START: f32 = 32.0;
-/// Camera-relative distance where grass blades are fully faded out. Kept in
-/// sync with the `smoothstep(32.0, 54.0, camera_distance)` in `grass.wgsl`.
-pub const GRASS_FADE_END: f32 = 54.0;
+/// Default camera-relative grass draw distance in metres.
+pub const GRASS_DISTANCE_DEFAULT: f32 = 54.0;
+/// Lower clamp for the runtime grass draw distance.
+pub const GRASS_DISTANCE_MIN: f32 = 20.0;
+/// Upper clamp for the runtime grass draw distance. The field is still built
+/// out to `GRASS_ACTIVE_RADIUS`; this only bounds drawing and culling.
+pub const GRASS_DISTANCE_MAX: f32 = 75.0;
 
-// The camera fade must make progress or the shader would fade instantly.
-const _: () = assert!(GRASS_FADE_START < GRASS_FADE_END);
+const _: () = assert!(GRASS_DISTANCE_MIN < GRASS_DISTANCE_DEFAULT);
+const _: () = assert!(GRASS_DISTANCE_DEFAULT < GRASS_DISTANCE_MAX);
+const _: () = assert!(GRASS_DISTANCE_MAX <= GRASS_ACTIVE_RADIUS);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GrassChunkKey {

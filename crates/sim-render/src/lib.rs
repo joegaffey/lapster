@@ -599,6 +599,10 @@ impl TrackViewer {
         self.renderer.set_grass_density(density);
     }
 
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.renderer.set_grass_distance(distance);
+    }
+
     pub fn set_msaa_samples(&mut self, requested: u32) -> Result<u32, JsValue> {
         let actual = self.renderer.set_msaa_samples(requested);
         self.renderer.render()?;
@@ -1093,6 +1097,10 @@ impl GarageViewer {
 
     pub fn set_grass_shader_enabled(&mut self, enabled: bool) {
         self.renderer.set_grass_shader_enabled(enabled);
+    }
+
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.renderer.set_grass_distance(distance);
     }
 
     pub fn set_msaa_samples(&mut self, requested: u32) -> Result<u32, JsValue> {
@@ -3040,6 +3048,14 @@ impl DriveViewer {
         self.renderers.set_grass_shader_enabled(enabled);
     }
 
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.renderers.set_grass_distance(distance);
+    }
+
+    pub fn set_grass_density(&mut self, density: f32) {
+        self.renderers.set_grass_density(density);
+    }
+
     /// T3d spike-only: pause or resume flat surface presentation.
     ///
     /// Simulation and state updates continue; only the flat draw and grass
@@ -3835,6 +3851,8 @@ impl DriveViewer {
         self.renderers.set_grass_texture_enabled(grass_texture);
         let grass_density = self.renderers.grass_density();
         self.renderers.set_grass_density(grass_density);
+        let grass_distance = self.renderers.grass_distance();
+        self.renderers.set_grass_distance(grass_distance);
 
         let msaa = self.renderers.msaa_samples();
         let _ = self.renderers.set_msaa_samples(msaa);

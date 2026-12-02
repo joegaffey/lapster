@@ -23,8 +23,8 @@ struct Grass {
     wind_freq: f32,
     brightness: f32,
     translucency: f32,
-    center_x: f32,
-    center_z: f32,
+    fade_start: f32,
+    fade_end: f32,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -183,11 +183,10 @@ fn vs_grass(input: BladeIn) -> BladeOut {
     let base_clip = camera.view_proj * vec4<f32>(base, 1.0);
     let behind_fade = smoothstep(0.0, 8.0, base_clip.w);
     let near_fade = smoothstep(1.0, 3.0, camera_distance);
-    // Keep the fade range in sync with GRASS_FADE_START/GRASS_FADE_END in
-    // grass.rs. The fade is camera-relative so it follows the viewer instead
-    // of the recentred grass field.
+    // Camera-relative fade range supplied by the runtime grass-distance
+    // control so the fade follows the viewer instead of the recentred field.
     let fade =
-        (1.0 - smoothstep(32.0, 54.0, camera_distance)) * chunk_fade.x
+        (1.0 - smoothstep(grass.fade_start, grass.fade_end, camera_distance)) * chunk_fade.x
         * behind_fade * near_fade;
     let wide = 1.0 + smoothstep(10.0, 45.0, camera_distance) * 2.0;
     let taller = 1.0 + smoothstep(15.0, 45.0, camera_distance) * 0.6;

@@ -821,6 +821,7 @@ fn concrete_floor_mesh(y: f32) -> MeshData {
         is_decal: false,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
         terrain_blend: None,
     }
@@ -977,6 +978,7 @@ fn lamp_mesh_data(
         is_decal: false,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
         terrain_blend: None,
     }
@@ -1276,6 +1278,7 @@ fn add_car_decal(
         is_decal: true,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
         terrain_blend: None,
     });
@@ -2562,6 +2565,7 @@ fn push_car_mesh(
         is_decal: false,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
         terrain_blend: None,
     });

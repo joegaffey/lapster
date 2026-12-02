@@ -10,7 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::camera::Camera;
 use crate::grass::{
     GrassChunkKey, GrassField, GrassInstance, GRASS_CHUNK_RADIUS, GRASS_CLUMPS_PER_FRAME,
-    GRASS_FADE_END,
+    GRASS_DISTANCE_DEFAULT, GRASS_DISTANCE_MAX, GRASS_DISTANCE_MIN,
 };
 use crate::particles::{ParticleInstance, MAX_PARTICLES};
 use crate::scene::{LineVertex, MeshData, MeshVertex, OutlineVertex, Scene, SceneTexture};
@@ -107,8 +107,8 @@ struct GrassUniform {
     wind_freq: f32,
     brightness: f32,
     translucency: f32,
-    center_x: f32,
-    center_z: f32,
+    fade_start: f32,
+    fade_end: f32,
 }
 
 #[repr(C)]
@@ -239,6 +239,7 @@ struct GpuMesh {
     is_decal: bool,
     foliage: bool,
     billboard: bool,
+    racing_line: bool,
     track_blend: Option<f32>,
     model: Mat4,
 }
@@ -382,6 +383,7 @@ pub struct Renderer {
     grass_texture_enabled: bool,
     grass_shader_enabled: bool,
     grass_density: f32,
+    grass_distance: f32,
     grass_uniform_buffer: wgpu::Buffer,
     grass_bind_group: wgpu::BindGroup,
     grass_chunk_bind_group_layout: wgpu::BindGroupLayout,
@@ -875,7 +877,6 @@ impl Renderer {
             "car shadow bind group",
         );
 
-        let grass_center = scene.grass.center();
         let grass_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("grass uniform"),
             contents: bytemuck::bytes_of(&GrassUniform {
@@ -885,8 +886,8 @@ impl Renderer {
                 wind_freq: 0.35,
                 brightness: 1.0,
                 translucency: 0.65,
-                center_x: grass_center.x,
-                center_z: grass_center.z,
+                fade_start: GRASS_DISTANCE_DEFAULT * 0.6,
+                fade_end: GRASS_DISTANCE_DEFAULT,
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -1216,6 +1217,7 @@ impl Renderer {
             grass_texture_enabled: true,
             grass_shader_enabled: false,
             grass_density: 1.0,
+            grass_distance: GRASS_DISTANCE_DEFAULT,
             grass_uniform_buffer,
             grass_bind_group,
             grass_chunk_bind_group_layout,
@@ -1459,6 +1461,14 @@ impl Renderer {
 
     pub fn set_grass_density(&mut self, density: f32) {
         self.grass_density = density.clamp(0.0, 1.0);
+    }
+
+    /// Set the camera-relative grass draw distance in metres.
+    ///
+    /// The field keeps building out to its fixed active radius; this only
+    /// bounds how far blades fade and chunks are culled.
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.grass_distance = distance.clamp(GRASS_DISTANCE_MIN, GRASS_DISTANCE_MAX);
     }
 
     pub fn set_grass_center_xz(&mut self, x: f32, z: f32) {
@@ -1838,7 +1848,6 @@ impl Renderer {
     fn update_frame_uniforms(&mut self) {
         if self.grass_shader_enabled && !self.grass_chunks.is_empty() {
             let time = ((performance_now() - self.grass_start_ms).max(0.0) / 1000.0) as f32;
-            let center = self.grass_field.center();
             let uniform = GrassUniform {
                 time,
                 wind_strength: 0.16,
@@ -1846,8 +1855,8 @@ impl Renderer {
                 wind_freq: 0.35,
                 brightness: 1.0,
                 translucency: 0.65,
-                center_x: center.x,
-                center_z: center.z,
+                fade_start: self.grass_distance * 0.6,
+                fade_end: self.grass_distance,
             };
             self.queue
                 .write_buffer(&self.grass_uniform_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -1874,7 +1883,12 @@ impl Renderer {
                     mesh.emissive[2],
                     wind_time,
                 ],
-                flags: [if mesh.flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                flags: [
+                    if mesh.flat_shade { 1.0 } else { 0.0 },
+                    if mesh.racing_line { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
                 terrain: mesh.terrain,
             };
             self.queue
@@ -2039,7 +2053,7 @@ impl Renderer {
 
         if use_grass && !self.grass_chunks.is_empty() {
             let frustum = frustum_planes(view_proj);
-            let cull_distance = GRASS_FADE_END + GRASS_CHUNK_RADIUS;
+            let cull_distance = self.grass_distance + GRASS_CHUNK_RADIUS;
             let cull_distance_sq = cull_distance * cull_distance;
             let sphere_radius = GRASS_CHUNK_RADIUS + GRASS_CHUNK_VERTICAL_SLACK;
             pass.set_pipeline(&self.grass_pipeline);
@@ -2497,6 +2511,11 @@ impl Renderer {
     #[allow(dead_code)] // Public seam for the XR page in the next packet.
     pub fn grass_density(&self) -> f32 {
         self.grass_density
+    }
+
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn grass_distance(&self) -> f32 {
+        self.grass_distance
     }
 
     pub fn backend(&self) -> &str {
@@ -3031,7 +3050,12 @@ impl Renderer {
                 model: model.to_cols_array_2d(),
                 alpha: model_alpha(mesh, grass_texture_enabled),
                 emissive: [mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 0.0],
-                flags: [if mesh.flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                flags: [
+                    if mesh.flat_shade { 1.0 } else { 0.0 },
+                    if mesh.racing_line { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
                 terrain: mesh.terrain,
             };
             self.queue
@@ -3350,7 +3374,12 @@ fn create_mesh(
             track_blend.unwrap_or(0.0),
         ],
         emissive: [mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 0.0],
-        flags: [if flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+        flags: [
+            if flat_shade { 1.0 } else { 0.0 },
+            if mesh.racing_line { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+        ],
         terrain,
     };
     let model_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3438,6 +3467,7 @@ fn create_mesh(
         is_decal: mesh.is_decal,
         foliage: mesh.foliage,
         billboard: mesh.billboard,
+        racing_line: mesh.racing_line,
         track_blend,
         model: mesh.model,
     }

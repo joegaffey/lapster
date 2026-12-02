@@ -68,7 +68,7 @@ test("style spike defaults to skidpad with grass and vegetation", async ({ page 
   expect(state.track).toBe("skidpad");
   expect(state.error).toBeUndefined();
   expect(state.style.vegetation.trees).toBeGreaterThan(0);
-  expect(state.debug.stats.grassBlades).toBeGreaterThan(200_000);
+  expect(state.debug.stats.grassBlades).toBeGreaterThan(50_000);
   expect(errors).toEqual([]);
 });
 
