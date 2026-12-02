@@ -211,6 +211,29 @@ async function xrState(page: Page) {
   });
 }
 
+test("Drive XR smoke: flat boot exposes Enter VR", async ({ page }) => {
+  await requireWebgl2(page);
+  await installFakeXr(page);
+  await page.goto(DRIVE_URL);
+  await page.bringToFront();
+  await waitForReady(page);
+  await waitForEnterVr(page, "available");
+
+  // The fast CI smoke asserts only the flat boot contract: the viewer is ready,
+  // the external renderer was never built, and XR is offered from the flat
+  // presentation. It must not click Enter VR or call prepare_xr.
+  const state = await xrState(page);
+  expect(state.error).toBeUndefined();
+  expect(state.hasExternal).toBe(false);
+  expect(state.presentation).toBe("flat");
+  expect(state.status).toBe("ready");
+  expect(state.enterVr).toEqual({
+    hidden: false,
+    disabled: false,
+    text: "Enter VR",
+  });
+});
+
 test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer", async ({
   page,
 }) => {
