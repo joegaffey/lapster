@@ -1831,6 +1831,189 @@ fn dedupe_slot_keys(keys: &[(String, [u8; 32])]) -> (Vec<usize>, Vec<usize>) {
     (slot_indices, unique_source_indices)
 }
 
+/// Parsed track/car packs plus the derived configuration shared by the eager
+/// flat/dual constructor and the lazy `prepare_xr` path.
+///
+/// The track pack bytes are consumed during parsing and dropped before this
+/// value exists, so a flat-only [`DriveViewer`] never retains the large pack
+/// buffers just in case XR starts later. Both scene builders run from the same
+/// value, keeping the flat and external mesh indices identical.
+struct DrivePackData {
+    tuning: TuningConfig,
+    track_visual: sim_types::TrackVisual,
+    track_metadata: sim_types::TrackMetadata,
+    track_collision: sim_types::TrackCollision,
+    track_manifest: sim_types::AssetManifest,
+    race: Option<RaceData>,
+    surface_names: Vec<String>,
+    remote_slots: usize,
+    slot_count: usize,
+    slot_car_ids: Vec<String>,
+    slot_car_indices: Vec<usize>,
+    unique_packs: Vec<GaragePack>,
+    collision_box: CollisionBox,
+    car_bay: usize,
+    color_offset: usize,
+    paint_hints: Vec<bool>,
+}
+
+impl DrivePackData {
+    #[allow(clippy::too_many_arguments)]
+    fn parse(
+        track_pack_bytes: js_sys::Uint8Array,
+        slot_car_packs: js_sys::Array,
+        car_bay: Option<usize>,
+        tuning_json: Option<String>,
+        remote_slots: Option<usize>,
+        car_paint: Option<usize>,
+        slot_paintable: js_sys::Array,
+    ) -> Result<Self, JsValue> {
+        let mut tuning = tuning_json
+            .and_then(|json| serde_json::from_str::<TuningConfig>(&json).ok())
+            .unwrap_or_default();
+        tuning.sanitize();
+        let track_bytes = track_pack_bytes.to_vec();
+        let track_pack = sim_asset::Pack::from_bytes(&track_bytes).map_err(js_error)?;
+        if track_pack.kind() != sim_types::AssetKind::Track {
+            return Err(JsValue::from_str(
+                "expected a track pack for the first argument",
+            ));
+        }
+        let track_visual = track_pack.track_visual_owned().map_err(js_error)?;
+        let track_metadata = track_pack.track_metadata_owned().map_err(js_error)?;
+        let track_collision = track_pack.track_collision_owned().map_err(js_error)?;
+        let race = track_pack.track_race_owned().map_err(js_error)?;
+        let track_manifest = track_pack.manifest().clone();
+        drop(track_pack);
+        drop(track_bytes);
+        let surface_names = track_metadata
+            .surfaces
+            .iter()
+            .map(|surface| surface.name.clone())
+            .collect::<Vec<_>>();
+
+        let remote_slots = clamp_remote_slots(remote_slots);
+        let slot_count = 1 + remote_slots;
+        if slot_car_packs.length() as usize != slot_count {
+            return Err(JsValue::from_str(&format!(
+                "expected {slot_count} car packs for {slot_count} Drive slots (local + {remote_slots} remote), got {}",
+                slot_car_packs.length()
+            )));
+        }
+        if slot_paintable.length() as usize != slot_count {
+            return Err(JsValue::from_str(&format!(
+                "expected {slot_count} slot paintable flags, got {}",
+                slot_paintable.length()
+            )));
+        }
+        let mut parsed_packs = Vec::with_capacity(slot_count);
+        for index in 0..slot_count {
+            let value = slot_car_packs.get(index as u32);
+            if value.is_null() || value.is_undefined() {
+                return Err(JsValue::from_str(&format!(
+                    "slot {index} car pack is missing"
+                )));
+            }
+            let car_bytes = js_sys::Uint8Array::new(&value).to_vec();
+            let pack = parse_garage_pack(&car_bytes).map_err(|error| {
+                let message = error
+                    .as_string()
+                    .unwrap_or_else(|| "invalid car pack".to_string());
+                JsValue::from_str(&format!("slot {index}: {message}"))
+            })?;
+            parsed_packs.push(pack);
+        }
+        let mut slot_paintable_flags = Vec::with_capacity(slot_count);
+        for index in 0..slot_count {
+            let value = slot_paintable.get(index as u32);
+            slot_paintable_flags.push(value.as_bool().unwrap_or(false));
+        }
+        let keys = parsed_packs
+            .iter()
+            .map(|pack| (pack.manifest.id.clone(), pack.manifest.source_hash))
+            .collect::<Vec<_>>();
+        let slot_car_ids = keys.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let (slot_car_indices, unique_source_indices) = dedupe_slot_keys(&keys);
+        let mut source_packs = parsed_packs.into_iter().map(Some).collect::<Vec<_>>();
+        let unique_packs = unique_source_indices
+            .into_iter()
+            .map(|index| {
+                source_packs[index]
+                    .take()
+                    .expect("unique slot pack source is present")
+            })
+            .collect::<Vec<_>>();
+        let local_pack = &unique_packs[0];
+        let collision_box = CollisionBox::from_aabb(&local_pack.manifest.bounds);
+        if local_pack
+            .visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "body_interior")
+        {
+            tuning.camera.cockpit.eye = [-0.4, 1.10, 0.1];
+            tuning.camera.cockpit.target = [-0.4, 1.00, -20.3];
+            tuning.camera.cockpit.fov_y = 1.0;
+        }
+
+        if local_pack.physics.mass < 900.0 {
+            tuning.camera.cockpit.eye = [0.0, 0.84, 0.16];
+            tuning.camera.cockpit.target = [0.0, 0.78, -20.0];
+            tuning.camera.cockpit.fov_y = 1.0;
+        }
+
+        let car_bay = car_bay.unwrap_or(0) % garage::BAY_COLOR_NAMES.len();
+        let color_offset = car_paint
+            .map(|paint| paint % garage::BAY_COLOR_NAMES.len())
+            .unwrap_or(if remote_slots == 0 { car_bay } else { 0 });
+        let paint_hints = drive_paint_hints(&slot_paintable_flags, car_paint);
+        Ok(Self {
+            tuning,
+            track_visual,
+            track_metadata,
+            track_collision,
+            track_manifest,
+            race,
+            surface_names,
+            remote_slots,
+            slot_count,
+            slot_car_ids,
+            slot_car_indices,
+            unique_packs,
+            collision_box,
+            car_bay,
+            color_offset,
+            paint_hints,
+        })
+    }
+
+    fn build_scene(&self) -> Result<Scene, JsValue> {
+        let cars = self
+            .unique_packs
+            .iter()
+            .map(|pack| garage::GarageCar {
+                physics: &pack.physics,
+                visual: &pack.visual,
+                manifest: &pack.manifest,
+            })
+            .collect::<Vec<_>>();
+        Scene::build_garage(
+            &self.track_visual,
+            &self.track_metadata,
+            &self.track_collision,
+            &self.track_manifest,
+            &cars,
+            self.slot_count,
+            self.color_offset,
+            false,
+            true,
+            &self.paint_hints,
+            Some(&self.slot_car_indices),
+        )
+        .map_err(|error| JsValue::from_str(&error))
+    }
+}
+
 #[wasm_bindgen]
 pub struct DriveViewer {
     renderers: RendererSet,
@@ -1878,6 +2061,7 @@ pub struct DriveViewer {
     racing_line_visible: bool,
     collision_box: CollisionBox,
     collision_debug: bool,
+    body_visible: bool,
     #[cfg(feature = "xr-external")]
     xr_target: Option<crate::external::ExternalTarget>,
     /// T3e spike-only: optional car-local anchor (centre) for the XR overlay.
@@ -1971,154 +2155,44 @@ impl DriveViewer {
         external: bool,
         dual: bool,
     ) -> Result<DriveViewer, JsValue> {
-        let mut tuning = tuning_json
-            .and_then(|json| serde_json::from_str::<TuningConfig>(&json).ok())
-            .unwrap_or_default();
-        tuning.sanitize();
-        let track_bytes = track_pack_bytes.to_vec();
-        let track_pack = sim_asset::Pack::from_bytes(&track_bytes).map_err(js_error)?;
-        if track_pack.kind() != sim_types::AssetKind::Track {
-            return Err(JsValue::from_str(
-                "expected a track pack for the first argument",
-            ));
-        }
-        let track_visual = track_pack.track_visual_owned().map_err(js_error)?;
-        let track_metadata = track_pack.track_metadata_owned().map_err(js_error)?;
-        let track_collision = track_pack.track_collision_owned().map_err(js_error)?;
-        let race = track_pack.track_race_owned().map_err(js_error)?;
-        let track_manifest = track_pack.manifest().clone();
-        drop(track_pack);
-        let track_source_hash = track_manifest.source_hash;
-        let surface_names = track_metadata
-            .surfaces
-            .iter()
-            .map(|surface| surface.name.clone())
-            .collect::<Vec<_>>();
-
-        let remote_slots = clamp_remote_slots(remote_slots);
-        let slot_count = 1 + remote_slots;
-        if slot_car_packs.length() as usize != slot_count {
-            return Err(JsValue::from_str(&format!(
-                "expected {slot_count} car packs for {slot_count} Drive slots (local + {remote_slots} remote), got {}",
-                slot_car_packs.length()
-            )));
-        }
-        if slot_paintable.length() as usize != slot_count {
-            return Err(JsValue::from_str(&format!(
-                "expected {slot_count} slot paintable flags, got {}",
-                slot_paintable.length()
-            )));
-        }
-        let mut parsed_packs = Vec::with_capacity(slot_count);
-        for index in 0..slot_count {
-            let value = slot_car_packs.get(index as u32);
-            if value.is_null() || value.is_undefined() {
-                return Err(JsValue::from_str(&format!(
-                    "slot {index} car pack is missing"
-                )));
-            }
-            let car_bytes = js_sys::Uint8Array::new(&value).to_vec();
-            let pack = parse_garage_pack(&car_bytes).map_err(|error| {
-                let message = error
-                    .as_string()
-                    .unwrap_or_else(|| "invalid car pack".to_string());
-                JsValue::from_str(&format!("slot {index}: {message}"))
-            })?;
-            parsed_packs.push(pack);
-        }
-        let mut slot_paintable_flags = Vec::with_capacity(slot_count);
-        for index in 0..slot_count {
-            let value = slot_paintable.get(index as u32);
-            slot_paintable_flags.push(value.as_bool().unwrap_or(false));
-        }
-        let keys = parsed_packs
-            .iter()
-            .map(|pack| (pack.manifest.id.clone(), pack.manifest.source_hash))
-            .collect::<Vec<_>>();
-        let slot_car_ids = keys.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
-        let (slot_car_indices, unique_source_indices) = dedupe_slot_keys(&keys);
-        let mut source_packs = parsed_packs.into_iter().map(Some).collect::<Vec<_>>();
-        let unique_packs = unique_source_indices
-            .into_iter()
-            .map(|index| {
-                source_packs[index]
-                    .take()
-                    .expect("unique slot pack source is present")
-            })
-            .collect::<Vec<_>>();
-        let local_pack = &unique_packs[0];
-        let collision_box = CollisionBox::from_aabb(&local_pack.manifest.bounds);
-        if local_pack
-            .visual
-            .meshes
-            .iter()
-            .any(|mesh| mesh.name == "body_interior")
-        {
-            tuning.camera.cockpit.eye = [-0.4, 1.10, 0.1];
-            tuning.camera.cockpit.target = [-0.4, 1.00, -20.3];
-            tuning.camera.cockpit.fov_y = 1.0;
-        }
-
-        if local_pack.physics.mass < 900.0 {
-            tuning.camera.cockpit.eye = [0.0, 0.84, 0.16];
-            tuning.camera.cockpit.target = [0.0, 0.78, -20.0];
-            tuning.camera.cockpit.fov_y = 1.0;
-        }
-
-        let car_bay = car_bay.unwrap_or(0) % garage::BAY_COLOR_NAMES.len();
-        let cars = unique_packs
-            .iter()
-            .map(|pack| garage::GarageCar {
-                physics: &pack.physics,
-                visual: &pack.visual,
-                manifest: &pack.manifest,
-            })
-            .collect::<Vec<_>>();
-        let remote_particle_tuning =
-            remote_particles_tuning(&tuning.particles, ParticleQuality::High);
-        let particle_tuning = local_particles_tuning(&tuning.particles, ParticleQuality::High);
-        let color_offset = car_paint
-            .map(|paint| paint % garage::BAY_COLOR_NAMES.len())
-            .unwrap_or(if remote_slots == 0 { car_bay } else { 0 });
-        let paint_hints = drive_paint_hints(&slot_paintable_flags, car_paint);
-        let mut scene = Scene::build_garage(
-            &track_visual,
-            &track_metadata,
-            &track_collision,
-            &track_manifest,
-            &cars,
-            slot_count,
-            color_offset,
-            false,
-            true,
-            &paint_hints,
-            Some(&slot_car_indices),
-        )
-        .map_err(|error| JsValue::from_str(&error))?;
-        // T3e spike: the external backend needs its own GPU scene because
-        // `Renderer::new*` consumes `Scene`. Build a second identical scene
-        // only for the dual viewer; mesh indices match the flat scene so the
-        // shared `CarRig`s drive both backends.
+        let data = DrivePackData::parse(
+            track_pack_bytes,
+            slot_car_packs,
+            car_bay,
+            tuning_json,
+            remote_slots,
+            car_paint,
+            slot_paintable,
+        )?;
+        let mut scene = data.build_scene()?;
+        // The external backend consumes its own GPU scene, so the dual viewer
+        // builds an identical second scene from the same parsed inputs. Mesh
+        // indices match the flat scene so the shared `CarRig`s drive both.
         let mut external_scene = if dual {
-            Some(
-                Scene::build_garage(
-                    &track_visual,
-                    &track_metadata,
-                    &track_collision,
-                    &track_manifest,
-                    &cars,
-                    slot_count,
-                    color_offset,
-                    false,
-                    true,
-                    &paint_hints,
-                    Some(&slot_car_indices),
-                )
-                .map_err(|error| JsValue::from_str(&error))?,
-            )
+            Some(data.build_scene()?)
         } else {
             None
         };
+        let DrivePackData {
+            tuning,
+            track_metadata,
+            track_collision,
+            track_manifest,
+            race,
+            surface_names,
+            remote_slots,
+            slot_count,
+            slot_car_ids,
+            unique_packs,
+            collision_box,
+            car_bay,
+            color_offset,
+            ..
+        } = data;
+        let track_source_hash = track_manifest.source_hash;
+        let remote_particle_tuning =
+            remote_particles_tuning(&tuning.particles, ParticleQuality::High);
+        let particle_tuning = local_particles_tuning(&tuning.particles, ParticleQuality::High);
         let mut rigs = std::mem::take(&mut scene.car_rigs);
         if rigs.len() < slot_count {
             return Err(JsValue::from_str("scene did not build enough car rigs"));
@@ -2284,6 +2358,7 @@ impl DriveViewer {
             racing_line_visible: true,
             collision_box,
             collision_debug: false,
+            body_visible: true,
             #[cfg(feature = "xr-external")]
             xr_target: None,
             #[cfg(feature = "xr-external")]
@@ -3102,6 +3177,7 @@ impl DriveViewer {
     }
 
     pub fn set_body_visible(&mut self, visible: bool) {
+        self.body_visible = visible;
         self.renderers
             .set_mesh_visible(self.rigs[self.local_slot].body_mesh_index, visible);
         for index in &self.rigs[self.local_slot].extra_body_meshes {
@@ -3626,6 +3702,17 @@ impl DriveViewer {
     }
 }
 
+/// Externally-built XR renderer waiting to be attached to a [`DriveViewer`].
+///
+/// Produced by [`DriveViewer::prepare_xr`], which runs without borrowing an
+/// existing viewer, so the flat viewer stays safe to query while the external
+/// renderer builds. Pass it to [`DriveViewer::attach_xr`] to attach it.
+#[cfg(feature = "xr-external")]
+#[wasm_bindgen]
+pub struct XrRenderer {
+    renderer: renderer::Renderer,
+}
+
 /// T3d: external/XR presentation for the production Drive viewer.
 ///
 /// `create_external` builds the same vehicle, scene, particles and race state as
@@ -3662,6 +3749,187 @@ impl DriveViewer {
             false,
         )
         .await
+    }
+
+    /// Build only the external/XR renderer, without borrowing a viewer.
+    ///
+    /// Static and async on purpose: a viewer created with [`DriveViewer::create`]
+    /// boots flat-only, and the caller can start building the external renderer
+    /// while continuing to query the flat viewer. No `&mut DriveViewer` borrow is
+    /// held across the `Renderer::new_external` await, so wasm-bindgen never
+    /// re-enters a mutably borrowed viewer.
+    ///
+    /// Parses the same packs and builds only the external `Scene`, leaving the
+    /// flat renderer untouched. Feed the result to [`DriveViewer::attach_xr`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn prepare_xr(
+        xr_canvas: web_sys::HtmlCanvasElement,
+        track_pack_bytes: js_sys::Uint8Array,
+        slot_car_packs: js_sys::Array,
+        car_bay: Option<usize>,
+        tuning_json: Option<String>,
+        remote_slots: Option<usize>,
+        car_paint: Option<usize>,
+        slot_paintable: js_sys::Array,
+    ) -> Result<XrRenderer, JsValue> {
+        let data = DrivePackData::parse(
+            track_pack_bytes,
+            slot_car_packs,
+            car_bay,
+            tuning_json,
+            remote_slots,
+            car_paint,
+            slot_paintable,
+        )?;
+        // Same parsed inputs and order as the flat scene, so mesh indices are
+        // identical and the shared `CarRig`s drive both backends.
+        let scene = data.build_scene()?;
+        let gpu = data.tuning.gpu.clone();
+        let xr_width = xr_canvas.width().max(1);
+        let xr_height = xr_canvas.height().max(1);
+        let renderer =
+            renderer::Renderer::new_external(xr_canvas, xr_width, xr_height, scene, &gpu).await?;
+        Ok(XrRenderer { renderer })
+    }
+
+    /// Attach a previously prepared [`XrRenderer`] to this viewer.
+    ///
+    /// Synchronous: it moves the external renderer in, turns off the XR
+    /// outline/line passes and syncs the viewer's current state. Errors if an
+    /// external renderer is already attached.
+    pub fn attach_xr(&mut self, xr: XrRenderer) -> Result<(), JsValue> {
+        if self.renderers.has_external() {
+            return Err(JsValue::from_str("external renderer is already attached"));
+        }
+        self.renderers.attach_external(xr.renderer)?;
+        // Match the dual viewer's XR presentation: no outline/toon and no
+        // static debug line geometry on the external backend. The flat path
+        // keeps its own settings.
+        self.renderers.set_external_outline_enabled(false);
+        self.renderers.set_external_lines_visible(false);
+        self.sync_external_renderer();
+        Ok(())
+    }
+
+    /// Copy the current viewer state into a freshly attached external renderer
+    /// using the existing fan-out methods.
+    ///
+    /// Dial face/gear textures are page-owned and are re-uploaded by the web
+    /// layer after `attach_xr`; this only mirrors the viewer's own state.
+    fn sync_external_renderer(&mut self) {
+        self.renderers.set_shadow_tuning(&self.tuning.shadows);
+        self.renderers
+            .set_particle_render_tuning(&self.tuning.particles.render);
+
+        let shadows = self.renderers.shadows_enabled();
+        self.renderers.set_shadows_enabled(shadows);
+        let car_shadow = self.renderers.car_shadow_mode();
+        self.renderers.set_car_shadow_mode(car_shadow, true);
+        let environment_shadow = self.renderers.environment_shadow_mode();
+        self.renderers
+            .set_environment_shadow_mode(environment_shadow);
+
+        let grass_shader = self.renderers.grass_shader_enabled();
+        self.renderers.set_grass_shader_enabled(grass_shader);
+        let grass_texture = self.renderers.grass_texture_enabled();
+        self.renderers.set_grass_texture_enabled(grass_texture);
+        let grass_density = self.renderers.grass_density();
+        self.renderers.set_grass_density(grass_density);
+
+        let msaa = self.renderers.msaa_samples();
+        let _ = self.renderers.set_msaa_samples(msaa);
+
+        let hours = self.renderers.time_of_day();
+        let _ = self.renderers.set_time_of_day(hours);
+
+        let ground_y = self
+            .vehicle
+            .state
+            .wheels
+            .iter()
+            .filter(|wheel| wheel.contact)
+            .map(|wheel| wheel.contact_point.y)
+            .fold(f32::INFINITY, f32::min);
+        let ground_y = if ground_y.is_finite() {
+            ground_y
+        } else {
+            self.vehicle.state.position.y
+        };
+        let baked_half_extent = if self.tuning.gpu.baked_half_extent > 0.0 {
+            self.tuning
+                .gpu
+                .baked_half_extent
+                .clamp(10.0, self.track_shadow_half.max(10.0))
+        } else {
+            self.track_shadow_half
+        };
+        self.renderers.set_baked_region(
+            self.track_shadow_center.to_array(),
+            baked_half_extent,
+            ground_y,
+        );
+
+        set_tree_visibility(
+            &mut self.renderers,
+            &self.tree_high_meshes,
+            &self.tree_low_meshes,
+            &self.tree_card_meshes,
+            self.tree_detail,
+        );
+        if let Some(index) = self.racing_line_mesh {
+            self.renderers
+                .set_mesh_visible(index, self.racing_line_visible);
+        }
+
+        // Models, dial offsets, decals, particles and collision-debug line
+        // geometry all flow through the existing update path.
+        self.update_visuals();
+        self.renderers.set_debug_lines_visible(self.collision_debug);
+
+        // Local car body/cockpit visibility and light state.
+        let body_visible = self.body_visible;
+        self.set_body_visible(body_visible);
+        self.apply_cockpit_glass_alpha();
+        self.update_dashboard_visibility();
+        let brake_index = self.rigs[self.local_slot].brake_light_mesh_index;
+        if let Some(index) = brake_index {
+            self.renderers.set_mesh_emissive(
+                index,
+                if self.brake_lights_on {
+                    [5.0, 0.12, 0.02]
+                } else {
+                    [0.0; 3]
+                },
+            );
+        }
+        let reverse_index = self.rigs[self.local_slot].reverse_light_mesh_index;
+        if let Some(index) = reverse_index {
+            self.renderers.set_mesh_emissive(
+                index,
+                if self.reverse_lights_on {
+                    [3.5, 3.5, 3.5]
+                } else {
+                    [0.0; 3]
+                },
+            );
+        }
+
+        // Remote/AI rig visibility and the last received poses.
+        let cockpit = self.camera_mode == CameraMode::Cockpit;
+        for slot in 0..self.rigs.len() {
+            if slot == self.local_slot {
+                continue;
+            }
+            let visible = self.remote_visible.get(slot).copied().unwrap_or(false);
+            set_rig_exterior_visible(&mut self.renderers, &self.rigs[slot], visible);
+            if visible {
+                if let Some(state) = self.remote_states[slot] {
+                    update_remote_rig(&mut self.renderers, &self.rigs[slot], &state, 0.0, cockpit);
+                }
+            }
+        }
+
+        self.update_camera(None);
     }
 
     /// Render the current Drive scene into `framebuffer` for the supplied eyes.

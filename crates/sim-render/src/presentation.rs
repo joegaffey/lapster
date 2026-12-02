@@ -165,6 +165,20 @@ impl PresentationSelection {
         self.has_external
     }
 
+    /// Record that an external backend has been attached. Returns `false` when
+    /// one is already owned, so attaching is idempotent. A set that also owns a
+    /// flat backend keeps the flat presentation active.
+    fn attach_external(&mut self) -> bool {
+        if self.has_external {
+            return false;
+        }
+        self.has_external = true;
+        if !self.has_flat {
+            self.active = PresentationTarget::External;
+        }
+        true
+    }
+
     /// `render` only draws the flat surface while it is the active target; XR
     /// frames are encoded by the caller through `render_external`.
     fn renders_flat(&self) -> bool {
@@ -210,6 +224,21 @@ impl RendererSet {
             external: Some(external),
             selection: PresentationSelection::new(true, true, PresentationTarget::Flat),
         }
+    }
+
+    /// Attach an external/XR renderer after construction.
+    ///
+    /// The flat presentation stays active by default, so a viewer can boot
+    /// flat-only and only switch to XR once the caller selects it. Attaching
+    /// when an external renderer is already owned is an error; callers that
+    /// want idempotent setup should check [`Self::has_external`] first.
+    pub fn attach_external(&mut self, renderer: Renderer) -> Result<(), JsValue> {
+        if self.external.is_some() {
+            return Err(JsValue::from_str("external renderer is already attached"));
+        }
+        self.external = Some(renderer);
+        self.selection.attach_external();
+        Ok(())
     }
 
     pub fn active(&self) -> PresentationTarget {
@@ -620,5 +649,28 @@ mod tests {
         let dual = PresentationSelection::new(true, true, PresentationTarget::Flat);
         assert!(dual.has_flat());
         assert!(dual.has_external());
+    }
+
+    #[test]
+    fn attaching_external_keeps_flat_active() {
+        let mut selection = PresentationSelection::new(true, false, PresentationTarget::Flat);
+
+        assert!(selection.attach_external());
+
+        assert!(selection.has_flat());
+        assert!(selection.has_external());
+        assert_eq!(selection.active(), PresentationTarget::Flat);
+        assert!(selection.renders_flat());
+    }
+
+    #[test]
+    fn attaching_external_twice_is_a_no_op() {
+        let mut selection = PresentationSelection::new(true, false, PresentationTarget::Flat);
+
+        assert!(selection.attach_external());
+        assert!(!selection.attach_external());
+
+        assert_eq!(selection.active(), PresentationTarget::Flat);
+        assert!(selection.renders_flat());
     }
 }

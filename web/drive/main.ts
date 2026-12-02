@@ -25,7 +25,7 @@ import { setupAssistsDialog } from "../src/ui/assists.ts";
 import { cockpitRpmOffset } from "../src/ui/cockpit-offsets.ts";
 import { setupDevMenu } from "../src/ui/dev-menu.ts";
 import { recordFrame } from "../src/ui/fps.ts";
-import { hideLoading, showLoadingFailure } from "../src/ui/loading.ts";
+import { hideLoading, showLoading, showLoadingFailure } from "../src/ui/loading.ts";
 import {
   CAR_OPTIONS,
   carsInCategory,
@@ -2327,45 +2327,27 @@ async function boot() {
     soloMode,
   );
   spectatorMode = spectatorSlot !== null;
-  let viewer: DriveViewer;
-  if (xrCanvas && (navigator as any).xr) {
-    try {
-      viewer = await DriveViewer.create_dual(
-        canvas,
-        xrCanvas,
-        trackPack.bytes,
-        slotCarPacks,
-        carBay,
-        storedDevTuning ?? undefined,
-        mpMode ? REMOTE_SLOTS : aiCount,
-        carPaint,
-        slotPaintable,
-      );
-    } catch (error) {
-      console.warn("[vr] dual viewer unavailable; using flat viewer", error);
-      viewer = await DriveViewer.create(
-        canvas,
-        trackPack.bytes,
-        slotCarPacks,
-        carBay,
-        storedDevTuning ?? undefined,
-        mpMode ? REMOTE_SLOTS : aiCount,
-        carPaint,
-        slotPaintable,
-      );
-    }
-  } else {
-    viewer = await DriveViewer.create(
-      canvas,
-      trackPack.bytes,
-      slotCarPacks,
-      carBay,
-      storedDevTuning ?? undefined,
-      mpMode ? REMOTE_SLOTS : aiCount,
-      carPaint,
-      slotPaintable,
-    );
-  }
+  // Lazily attach the external/XR renderer on the first Enter VR. Keep the
+  // exact inputs `prepare_xr` needs so the page can rebuild it on demand.
+  const xrSource = {
+    trackPackBytes: trackPack.bytes,
+    slotCarPacks,
+    carBay,
+    tuningJson: storedDevTuning ?? undefined,
+    remoteSlots: mpMode ? REMOTE_SLOTS : aiCount,
+    carPaint,
+    slotPaintable,
+  };
+  let viewer: DriveViewer = await DriveViewer.create(
+    canvas,
+    xrSource.trackPackBytes,
+    xrSource.slotCarPacks,
+    xrSource.carBay,
+    xrSource.tuningJson,
+    xrSource.remoteSlots,
+    xrSource.carPaint,
+    xrSource.slotPaintable,
+  );
   const treeDetail = new URLSearchParams(window.location.search).get("trees");
   if (treeDetail === "high" || treeDetail === "low" || treeDetail === "cards") {
     viewer.set_tree_detail(treeDetail);
@@ -2590,14 +2572,18 @@ async function boot() {
   }
 
   // ---- T3e: Enter VR from the current Drive state -------------------------
-  // One dual viewer owns both backends. Entering VR switches that viewer to
-  // the external presentation and renders the same scene per eye; leaving VR
-  // switches it back to the flat canvas.
+  // The flat viewer boots alone. The first Enter VR attaches the external/XR
+  // renderer in place; leaving VR keeps it attached and switches the
+  // presentation back to the flat canvas.
   const enterVrButton = document.querySelector<HTMLButtonElement>("#enter-vr")!;
   let xrSession: any = null;
   let xrLayer: any = null;
   let xrRefSpace: any = null;
   let xrActive = false;
+  // While the external/XR renderer is being built, keep the flat loop from
+  // rendering: the build does GPU work the flat presentation must not overlap.
+  // The viewer itself is now safe to query during the async build.
+  let xrBuildInProgress = false;
   let xrFrameCount = 0;
   let xrRecenterPending = false;
   let xrOffsetUnsupported = false;
@@ -2626,6 +2612,54 @@ async function boot() {
     enterVrButton.hidden = !supported;
     enterVrButton.disabled = !supported;
     enterVrButton.textContent = supported ? "Enter VR" : "VR unavailable";
+  }
+
+  async function refreshEnterVrAvailability(): Promise<void> {
+    const xr = (navigator as any).xr;
+    if (
+      !xr ||
+      typeof xr.isSessionSupported !== "function" ||
+      !xrCanvas ||
+      !xrGl
+    ) {
+      setEnterVrAvailability(false);
+      return;
+    }
+    try {
+      const supported = await xr.isSessionSupported("immersive-vr");
+      setEnterVrAvailability(supported);
+    } catch (error) {
+      console.warn("VR support check failed", error);
+      setEnterVrAvailability(false);
+    }
+  }
+
+  type DialTextureUpload = {
+    kind: "speedometer" | "rpm" | "gear";
+    width: number;
+    height: number;
+    rgba: Uint8Array;
+  };
+  // Page-owned textures are not part of the backend's XR sync, so keep them to
+  // re-upload after the external renderer is attached.
+  const dialTextureUploads: DialTextureUpload[] = [];
+
+  function applyDialTexture(target: DriveViewer, upload: DialTextureUpload): void {
+    if (upload.kind === "speedometer") {
+      target.set_speedometer_texture(upload.width, upload.height, upload.rgba);
+    } else if (upload.kind === "rpm") {
+      target.set_rpm_texture(upload.width, upload.height, upload.rgba);
+    } else {
+      target.set_gear_texture(upload.width, upload.height, upload.rgba);
+    }
+  }
+
+  function reapplyExternalState(): void {
+    for (const upload of dialTextureUploads) {
+      applyDialTexture(viewer, upload);
+    }
+    configureRaceOverlayAnchor(viewer);
+    uploadRaceOverlayTexture();
   }
 
   function setFlatRenderPaused(paused: boolean): void {
@@ -2712,24 +2746,7 @@ async function boot() {
     return true;
   }
 
-  void (async () => {
-    const xr = (navigator as any).xr;
-    if (
-      !viewer.has_external_renderer() ||
-      !xr ||
-      typeof xr.isSessionSupported !== "function"
-    ) {
-      setEnterVrAvailability(false);
-      return;
-    }
-    try {
-      const supported = await xr.isSessionSupported("immersive-vr");
-      setEnterVrAvailability(supported && viewer.has_external_renderer());
-    } catch (error) {
-      console.warn("VR support check failed", error);
-      setEnterVrAvailability(false);
-    }
-  })();
+  void refreshEnterVrAvailability();
 
   function renderXrFrame(frame: any) {
     if (!xrLayer || !xrRefSpace) {
@@ -2781,12 +2798,13 @@ async function boot() {
 
   function onXrEnd() {
     xrActive = false;
+    xrBuildInProgress = false;
     xrSession = null;
     xrLayer = null;
     xrRefSpace = null;
     xrRecenterPending = false;
     xrOffsetUnsupported = false;
-    enterVrButton.disabled = false;
+    void refreshEnterVrAvailability();
     status.textContent = "ready";
     status.className = "status ready";
     lastFrame = performance.now() / 1000;
@@ -2822,24 +2840,41 @@ async function boot() {
     if (xrActive) {
       return;
     }
-    const xr = (navigator as any).xr;
-    if (!xr) {
-      throw new Error("WebXR is unavailable");
-    }
+    // Stop the flat loop before the first await so it does not render while
+    // the external renderer builds; the viewer stays safe to query meanwhile.
+    xrBuildInProgress = true;
     enterVrButton.disabled = true;
+    showLoading("Preparing VR…");
     status.textContent = "entering VR";
     let session: any = null;
     try {
-      if (!viewer.has_external_renderer()) {
-        throw new Error("VR renderer unavailable");
+      const xr = (navigator as any).xr;
+      if (!xr) {
+        throw new Error("WebXR is unavailable");
       }
-      // Request the session first so the browser keeps the click's transient
-      // activation while the XR GL context becomes XR-compatible.
+      if (!xrCanvas || !xrGl) {
+        throw new Error("VR needs a WebGL2 context");
+      }
+      // Session first so the browser keeps the click's transient activation.
+      // Build the external wgpu GL surface before the context is made
+      // XR-compatible, matching the eager path; making it XR-compatible first
+      // can stall adapter/surface creation.
       session = await xr.requestSession("immersive-vr", {
         requiredFeatures: ["local-floor"],
       });
-      if (!xrGl) {
-        throw new Error("VR needs a WebGL2 context");
+      if (!viewer.has_external_renderer()) {
+        const xrRenderer = await DriveViewer.prepare_xr(
+          xrCanvas,
+          xrSource.trackPackBytes,
+          xrSource.slotCarPacks,
+          xrSource.carBay,
+          xrSource.tuningJson,
+          xrSource.remoteSlots,
+          xrSource.carPaint,
+          xrSource.slotPaintable,
+        );
+        viewer.attach_xr(xrRenderer);
+        reapplyExternalState();
       }
       if (typeof (xrGl as any).makeXRCompatible === "function") {
         await (xrGl as any).makeXRCompatible();
@@ -2870,9 +2905,13 @@ async function boot() {
       saveXrPresentationState();
       setCameraMode("cockpit");
       pauseFlatPresentation();
+      // The renderer is built; hand the loop over to XR before allowing the
+      // flat path to run again.
+      xrBuildInProgress = false;
       session.requestAnimationFrame(xrFrame);
       session.addEventListener("end", onXrEnd, { once: true });
       status.textContent = "VR";
+      hideLoading();
       console.log(
         `[vr] started ${cockpitCarId} on ${info.asset.id}; cockpit only`,
       );
@@ -2890,9 +2929,11 @@ async function boot() {
           // Ignore a failed cleanup.
         }
       }
-      setEnterVrAvailability(viewer.has_external_renderer());
+      await refreshEnterVrAvailability();
+      hideLoading();
       status.textContent = "ready";
       status.className = "status ready";
+      xrBuildInProgress = false;
       restoreXrPresentationState();
       resumeFlatPresentation();
       scheduleFlatFrame();
@@ -3071,13 +3112,24 @@ async function boot() {
   setupAiAudioControl();
   await Promise.all([
     loadDialTexture("speedometer.png", (width, height, rgba) => {
-      viewer.set_speedometer_texture(width, height, rgba);
+      const upload: DialTextureUpload = {
+        kind: "speedometer",
+        width,
+        height,
+        rgba,
+      };
+      dialTextureUploads.push(upload);
+      applyDialTexture(viewer, upload);
     }),
     loadDialTexture("rpms.png", (width, height, rgba) => {
-      viewer.set_rpm_texture(width, height, rgba);
+      const upload: DialTextureUpload = { kind: "rpm", width, height, rgba };
+      dialTextureUploads.push(upload);
+      applyDialTexture(viewer, upload);
     }),
     loadDialTexture("7seg.png", (width, height, rgba) => {
-      viewer.set_gear_texture(width, height, rgba);
+      const upload: DialTextureUpload = { kind: "gear", width, height, rgba };
+      dialTextureUploads.push(upload);
+      applyDialTexture(viewer, upload);
     }),
   ]);
   if (devMode && settings) {
@@ -3369,7 +3421,7 @@ async function boot() {
 
   let flatLoopScheduled = false;
   const scheduleFlatFrame = () => {
-    if (flatLoopScheduled) {
+    if (xrBuildInProgress || flatLoopScheduled) {
       return;
     }
     flatLoopScheduled = true;
@@ -3377,7 +3429,7 @@ async function boot() {
   };
   const frame = (nowMs: number) => {
     flatLoopScheduled = false;
-    if (xrActive) {
+    if (xrBuildInProgress || xrActive) {
       return;
     }
     if (stepDrive(nowMs)) {

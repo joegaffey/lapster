@@ -211,7 +211,30 @@ async function xrState(page: Page) {
   });
 }
 
-test("Drive XR enters external presentation and restores the flat state on exit", async ({
+test("Drive XR smoke: flat boot exposes Enter VR", async ({ page }) => {
+  await requireWebgl2(page);
+  await installFakeXr(page);
+  await page.goto(DRIVE_URL);
+  await page.bringToFront();
+  await waitForReady(page);
+  await waitForEnterVr(page, "available");
+
+  // The fast CI smoke asserts only the flat boot contract: the viewer is ready,
+  // the external renderer was never built, and XR is offered from the flat
+  // presentation. It must not click Enter VR or call prepare_xr.
+  const state = await xrState(page);
+  expect(state.error).toBeUndefined();
+  expect(state.hasExternal).toBe(false);
+  expect(state.presentation).toBe("flat");
+  expect(state.status).toBe("ready");
+  expect(state.enterVr).toEqual({
+    hidden: false,
+    disabled: false,
+    text: "Enter VR",
+  });
+});
+
+test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer", async ({
   page,
 }) => {
   await requireWebgl2(page);
@@ -221,15 +244,33 @@ test("Drive XR enters external presentation and restores the flat state on exit"
   await waitForReady(page);
   await waitForEnterVr(page, "available");
 
+  // Boot creates the flat viewer only; the external renderer is absent but
+  // Enter VR is still offered because navigator.xr and a usable GL context
+  // are present.
   const initial = await xrState(page);
   expect(initial.error).toBeUndefined();
-  expect(initial.hasExternal).toBe(true);
+  expect(initial.hasExternal).toBe(false);
   expect(initial.hasRenderXr).toBe(true);
   expect(initial.hasExternalMode).toBe(true);
   expect(initial.presentation).toBe("flat");
   expect(initial.racingLine).toBe(true);
   expect(initial.cameraMode).toBe("chase");
   expect(initial.canvasVisibility).toBe("");
+  expect(await page.locator("#viewer-loading").isHidden()).toBe(true);
+
+  // Count lazy builds on the static factory so re-entry can prove the external
+  // renderer is reused. Read the class from the prototype: the page facade is a
+  // Proxy that binds function properties, so `constructor` there is a bound copy.
+  await page.evaluate(() => {
+    const DriveViewer = Object.getPrototypeOf((window as any).__driveViewer)
+      .constructor;
+    const original = DriveViewer.prepare_xr.bind(DriveViewer);
+    (window as any).__prepareXrCalls = 0;
+    DriveViewer.prepare_xr = async (...args: unknown[]) => {
+      (window as any).__prepareXrCalls += 1;
+      return original(...args);
+    };
+  });
 
   await openMenu(page);
   await expect(page.locator("#enter-vr")).toBeVisible();
@@ -248,17 +289,20 @@ test("Drive XR enters external presentation and restores the flat state on exit"
       (window as any).__driveViewer?.presentation() === "external" &&
       document.querySelector("#status")?.textContent === "VR",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const active = await xrState(page);
   expect(active.error).toBeUndefined();
+  expect(active.hasExternal).toBe(true);
   expect(active.presentation).toBe("external");
   expect(active.cameraMode).toBe("cockpit");
   expect(active.racingLine).toBe(true);
   expect(active.canvasVisibility).toBe("hidden");
   expect(active.status).toBe("VR");
   expect(active.enterVr.disabled).toBe(true);
+  expect(await page.locator("#viewer-loading").isHidden()).toBe(true);
+  expect(await page.evaluate(() => (window as any).__prepareXrCalls)).toBe(1);
   expect(await page.evaluate(() => (window as any).__xrMock.ended)).toBe(false);
   expect(
     await page.evaluate(() => ({
@@ -276,17 +320,39 @@ test("Drive XR enters external presentation and restores the flat state on exit"
       return viewer?.presentation() === "flat";
     },
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const restored = await xrState(page);
   expect(restored.error).toBeUndefined();
+  expect(restored.hasExternal).toBe(true);
   expect(restored.presentation).toBe("flat");
   expect(restored.cameraMode).toBe("bonnet");
   expect(restored.racingLine).toBe(true);
   expect(restored.canvasVisibility).toBe("");
   expect(restored.status).toBe("ready");
   expect(restored.enterVr.disabled).toBe(false);
+
+  // Re-entering reuses the attached external renderer instead of rebuilding it.
+  await clickMenuControl(page, "#enter-vr");
+  await page.waitForFunction(
+    () =>
+      (window as any).__driveViewer?.presentation() === "external" &&
+      document.querySelector("#status")?.textContent === "VR",
+    undefined,
+    { timeout: 60_000 },
+  );
+  expect((await xrState(page)).hasExternal).toBe(true);
+  expect(await page.evaluate(() => (window as any).__prepareXrCalls)).toBe(1);
+
+  await page.evaluate(async () => {
+    await (window as any).__xrMock.session.end();
+  });
+  await page.waitForFunction(
+    () => (window as any).__driveViewer?.presentation() === "flat",
+    undefined,
+    { timeout: 60_000 },
+  );
 });
 
 test("Drive XR failure after entering restores the flat presentation", async ({ page }) => {
@@ -310,7 +376,7 @@ test("Drive XR failure after entering restores the flat presentation", async ({ 
       document.querySelector("#status")?.textContent ===
       "VR: mock XR frame scheduling failed",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const failed = await xrState(page);
@@ -340,16 +406,57 @@ test("Drive XR request failure leaves the flat presentation and re-enables Enter
     () =>
       document.querySelector("#status")?.textContent === "VR: mock XR request failed",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const failed = await xrState(page);
-  expect(failed.hasExternal).toBe(true);
+  // The request fails before the external renderer is built.
+  expect(failed.hasExternal).toBe(false);
   expect(failed.hasRenderXr).toBe(true);
   expect(failed.hasExternalMode).toBe(true);
   expect(failed.presentation).toBe("flat");
   expect(failed.cameraMode).toBe("chase");
   expect(failed.canvasVisibility).toBe("");
+  expect(failed.status).toBe("VR: mock XR request failed");
+  expect(await page.locator("#viewer-loading").isHidden()).toBe(true);
+  expect(failed.enterVr.hidden).toBe(false);
+  expect(failed.enterVr.disabled).toBe(false);
+});
+
+test("Drive XR build failure leaves the flat presentation and re-enables Enter VR", async ({
+  page,
+}) => {
+  await requireWebgl2(page);
+  await installFakeXr(page);
+  await page.goto(DRIVE_URL);
+  await page.bringToFront();
+  await waitForReady(page);
+  await waitForEnterVr(page, "available");
+
+  // Force the lazy build to fail so the recovery path is exercised.
+  await page.evaluate(() => {
+    const DriveViewer = Object.getPrototypeOf((window as any).__driveViewer)
+      .constructor;
+    DriveViewer.prepare_xr = async () => {
+      throw new Error("mock XR build failed");
+    };
+  });
+
+  expect((await xrState(page)).hasExternal).toBe(false);
+  await clickMenuControl(page, "#enter-vr");
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#status")?.textContent === "VR: mock XR build failed",
+    undefined,
+    { timeout: 60_000 },
+  );
+
+  const failed = await xrState(page);
+  expect(failed.hasExternal).toBe(false);
+  expect(failed.presentation).toBe("flat");
+  expect(failed.cameraMode).toBe("chase");
+  expect(failed.canvasVisibility).toBe("");
+  expect(await page.locator("#viewer-loading").isHidden()).toBe(true);
   expect(failed.enterVr.hidden).toBe(false);
   expect(failed.enterVr.disabled).toBe(false);
 });
@@ -390,7 +497,8 @@ test("Drive XR stays flat and hides Enter VR when immersive-vr is unsupported", 
   await waitForEnterVr(page, "unavailable");
 
   const state = await xrState(page);
-  expect(state.hasExternal).toBe(true);
+  // Unsupported XR never builds the external renderer.
+  expect(state.hasExternal).toBe(false);
   expect(state.hasRenderXr).toBe(true);
   expect(state.hasExternalMode).toBe(true);
   expect(state.presentation).toBe("flat");
