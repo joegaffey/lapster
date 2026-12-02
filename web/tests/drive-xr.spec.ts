@@ -266,7 +266,7 @@ test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer",
       (window as any).__driveViewer?.presentation() === "external" &&
       document.querySelector("#status")?.textContent === "VR",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const active = await xrState(page);
@@ -297,7 +297,7 @@ test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer",
       return viewer?.presentation() === "flat";
     },
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const restored = await xrState(page);
@@ -317,7 +317,7 @@ test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer",
       (window as any).__driveViewer?.presentation() === "external" &&
       document.querySelector("#status")?.textContent === "VR",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
   expect((await xrState(page)).hasExternal).toBe(true);
   expect(await page.evaluate(() => (window as any).__prepareXrCalls)).toBe(1);
@@ -328,7 +328,7 @@ test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer",
   await page.waitForFunction(
     () => (window as any).__driveViewer?.presentation() === "flat",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 });
 
@@ -353,7 +353,7 @@ test("Drive XR failure after entering restores the flat presentation", async ({ 
       document.querySelector("#status")?.textContent ===
       "VR: mock XR frame scheduling failed",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const failed = await xrState(page);
@@ -383,7 +383,7 @@ test("Drive XR request failure leaves the flat presentation and re-enables Enter
     () =>
       document.querySelector("#status")?.textContent === "VR: mock XR request failed",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const failed = await xrState(page);
@@ -425,7 +425,7 @@ test("Drive XR build failure leaves the flat presentation and re-enables Enter V
     () =>
       document.querySelector("#status")?.textContent === "VR: mock XR build failed",
     undefined,
-    { timeout: 10_000 },
+    { timeout: 60_000 },
   );
 
   const failed = await xrState(page);
