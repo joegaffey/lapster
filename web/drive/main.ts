@@ -2855,15 +2855,13 @@ async function boot() {
       if (!xrCanvas || !xrGl) {
         throw new Error("VR needs a WebGL2 context");
       }
-      // Request the session first so the browser keeps the click's transient
-      // activation while the external renderer builds and the XR GL context
-      // becomes XR-compatible.
+      // Session first so the browser keeps the click's transient activation.
+      // Build the external wgpu GL surface before the context is made
+      // XR-compatible, matching the eager path; making it XR-compatible first
+      // can stall adapter/surface creation.
       session = await xr.requestSession("immersive-vr", {
         requiredFeatures: ["local-floor"],
       });
-      if (typeof (xrGl as any).makeXRCompatible === "function") {
-        await (xrGl as any).makeXRCompatible();
-      }
       if (!viewer.has_external_renderer()) {
         const xrRenderer = await DriveViewer.prepare_xr(
           xrCanvas,
@@ -2877,6 +2875,9 @@ async function boot() {
         );
         viewer.attach_xr(xrRenderer);
         reapplyExternalState();
+      }
+      if (typeof (xrGl as any).makeXRCompatible === "function") {
+        await (xrGl as any).makeXRCompatible();
       }
       const Layer = (window as any).XRWebGLLayer;
       if (typeof Layer !== "function") {
