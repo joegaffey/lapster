@@ -120,3 +120,15 @@ viewer suite before this branch was created.
    entirely for a softer wash?
 4. Should the dev sliders persist as part of the default tuning or reset to
    the committed look?
+
+
+## Sign-off
+
+Spike sign-off
+
+- Spike: `spike/terrain-painterly`
+- Commit: `c5af9cf`
+- Interfaces tested: runtime terrain mask channels, `track.wgsl` painterly blend, `Terrain / Painterly` tuning schema, dev-menu live sliders.
+- Decision: `test` — push the spike branch for dev preview and Chromebook evaluation. Not a merge or promotion.
+- Verification: workspace fmt/clippy/tests, wasm check, web unit tests, full viewer suite (124 passed, 1 skipped), and interactive slider checks passed.
+- Known limits: hand-tuned palette, fixed world-space stroke direction, no measured Chromebook frame time.
