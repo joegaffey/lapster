@@ -26,7 +26,8 @@ struct Camera {
     particle_params: vec4<f32>,
     particle_shade: vec4<f32>,
     garage_ambient: vec4<f32>,
-    // x garage mode flag, y active spot-light count, zw reserved.
+    // x garage mode flag, y active spot-light count, z terrain variety,
+    // w terrain paint mix.
     garage_params: vec4<f32>,
     spot_lights: array<SpotLight, 10>,
 };
@@ -347,13 +348,72 @@ fn fs_mesh(input: MeshOut) -> @location(0) vec4<f32> {
         let secondary = textureSample(secondary_texture, base_sampler, input.uv);
         let mask_uv =
             (input.world_position.xz - model.terrain.yz) / max(model.terrain.w, 0.0001);
-        var grass_weight = textureSample(terrain_mask, mask_sampler, mask_uv).r;
+        // One mask sample carries the blurred blend plus the painterly channels.
+        let mask = textureSample(terrain_mask, mask_sampler, mask_uv);
+        var grass_weight = mask.r;
         let noise = value_noise2(input.world_position.xz * 1.1);
         grass_weight = clamp(grass_weight + (noise - 0.5) * 0.10, 0.0, 1.0);
-        texel = vec4<f32>(
-            mix(base_sample.rgb, secondary.rgb * grass_tint, grass_weight),
-            base_sample.a,
+        let texture_rgb = mix(base_sample.rgb, secondary.rgb * grass_tint, grass_weight);
+        // Painterly palette: greens close to the blade/ground colours, plus a
+        // restrained dry ochre. Variety widens the macro/stroke contrast while
+        // the existing ramp still supplies the cel bands.
+        let variety = max(camera.garage_params.z, 0.0);
+        let paint_mix = clamp(camera.garage_params.w, 0.0, 1.0);
+        let macro_noise = clamp(0.5 + (mask.g - 0.5) * variety, 0.0, 1.0);
+        let stroke = clamp(0.5 + (mask.b - 0.5) * variety, 0.0, 1.0);
+        let dry = clamp(0.5 + (mask.a - 0.5) * (0.5 + variety), 0.0, 1.0);
+        // Variety widens the macro/stroke separation so the painterly bands
+        // read as stronger dark/bright patches instead of a gentle wash.
+        let painted_band = clamp(
+            ramp + (macro_noise - 0.5) * 0.46 + (stroke - 0.5) * 0.34,
+            0.0,
+            1.0,
         );
+        let deep_green = vec3<f32>(0.018, 0.054, 0.008);
+        let mid_green = vec3<f32>(0.040, 0.118, 0.015);
+        let lit_green = vec3<f32>(0.082, 0.190, 0.032);
+        let bright_green = vec3<f32>(0.170, 0.285, 0.070);
+        let dry_ochre = vec3<f32>(0.340, 0.250, 0.098);
+        var grass_palette = mix(
+            deep_green,
+            mid_green,
+            smoothstep(0.10, 0.42, painted_band),
+        );
+        grass_palette = mix(
+            grass_palette,
+            lit_green,
+            smoothstep(0.42, 0.66, painted_band),
+        );
+        grass_palette = mix(
+            grass_palette,
+            bright_green,
+            smoothstep(0.66, 0.92, painted_band),
+        );
+        let dirt_low = vec3<f32>(0.150, 0.118, 0.072);
+        let dirt_high = vec3<f32>(0.290, 0.225, 0.130);
+        var dirt_palette = mix(dirt_low, dirt_high, macro_noise);
+        dirt_palette = mix(dirt_palette, dry_ochre, dry * 0.62);
+        let dry_weight = clamp((dry - 0.50) * 2.2, 0.0, 1.0) * (0.35 + 0.65 * stroke);
+        var palette = mix(dirt_palette, grass_palette, grass_weight);
+        palette = mix(palette, dry_ochre, dry_weight * 0.52);
+        // Treat the palette as a hue and tone grade over the real texture
+        // rather than a flat replacement colour. The normalized palette tint
+        // carries the painterly hue, while the palette's luminance only scales
+        // brightness and contrast. Multiplying the texture by that tint keeps
+        // its own chroma, saturation and micro detail at full paint mix instead
+        // of collapsing it to palette-tinted luminance.
+        let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let palette_luma = max(dot(palette, luma), 0.0001);
+        let tint = palette / palette_luma;
+        // A fixed mid-tone reference keeps the texture's brightness range while
+        // the palette luminance adds broad dark/bright separation. The extra
+        // term widens the painterly bands without flattening the texture.
+        let reference_luma = 0.18;
+        let brightness = palette_luma / reference_luma;
+        let contrast = 1.0 + (palette_luma - 0.16) * 1.6;
+        let painted = texture_rgb * tint * (brightness * contrast);
+        // paintMix 0 returns the untouched texture exactly.
+        texel = vec4<f32>(mix(texture_rgb, painted, paint_mix), base_sample.a);
     }
     var alpha = input.alpha * texel.a;
     if model.flags.y > 0.5 {
