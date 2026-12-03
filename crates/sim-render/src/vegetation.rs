@@ -22,7 +22,25 @@ const MASS_TREES_PER_LAYER: usize = 300;
 const MASS_BUSHES_PER_LAYER: usize = 300;
 const MASS_JITTER: f32 = 1.0;
 
-const TREE_TINTS: [[f32; 3]; 5] = [
+/// Sparse gold accent tone. Most conifers pick a green; a deterministic hash
+/// promotes a small minority to this autumnal tone so gold stays rare.
+const TREE_GOLD: [f32; 3] = [0.75, 0.55, 0.09];
+const GOLD_CHANCE: f32 = 0.06;
+
+/// The conifer atlas is a bright neutral shade mask, so its tints are much
+/// deeper than the near-field leaf palette that multiplies the green leaf
+/// texture. These land near the demo's `#2d6a3e` / `#1d472a` greens.
+const CONIFER_GREENS: [[f32; 3]; 5] = [
+    [0.055, 0.200, 0.075],
+    [0.040, 0.155, 0.060],
+    [0.080, 0.250, 0.100],
+    [0.030, 0.120, 0.045],
+    [0.105, 0.300, 0.120],
+];
+
+/// Near-field foliage meshes still sample the leaf half of the atlas, so they
+/// keep the original brighter palette and look unchanged by the conifer spike.
+const TREE_GREENS: [[f32; 3]; 5] = [
     [0.42, 0.62, 0.22],
     [0.34, 0.58, 0.18],
     [0.50, 0.66, 0.24],
@@ -119,11 +137,23 @@ impl MeshBuilder {
         let half_w = width * 0.5;
         let half_h = height * 0.5;
         let base = self.vertices.len() as u32;
+        // The foliage atlas packs the conifer silhouette in its left half and
+        // the legacy leaf pattern in its right half. Near-field foliage meshes
+        // use the leaf half so their look is unchanged by the conifer spike.
+        const ATLAS_LEAF_U0: f32 = 0.5;
         let corners = [
-            (center - right * half_w - up * half_h, [0.0, 0.0], 0.0),
+            (
+                center - right * half_w - up * half_h,
+                [ATLAS_LEAF_U0, 0.0],
+                0.0,
+            ),
             (center + right * half_w - up * half_h, [1.0, 0.0], 0.0),
             (center + right * half_w + up * half_h, [1.0, 1.0], 1.0),
-            (center - right * half_w + up * half_h, [0.0, 1.0], 1.0),
+            (
+                center - right * half_w + up * half_h,
+                [ATLAS_LEAF_U0, 1.0],
+                1.0,
+            ),
         ];
         for (position, uv, top) in corners {
             let normal = (position - cluster_center + Vec3::Y * 0.28).normalize_or(Vec3::Y);
@@ -200,7 +230,7 @@ pub fn build(
     collision: &TrackCollision,
     seed: u64,
 ) -> BuiltVegetation {
-    let texture = leaf_texture();
+    let texture = foliage_atlas();
     let collider = TrackCollider::from_collision(collision, metadata);
     let grass_surfaces = metadata
         .surfaces
@@ -461,10 +491,13 @@ fn push_mass_card(
     });
 }
 
+/// Billboards replace the old broadleaf cluster cards with three crossed
+/// vertical alpha-cutout quads. The trunk stays as two separate kind-1 cards so
+/// the bark keeps its brown tone instead of taking the foliage tint.
 fn add_mass_tree(instances: &mut Vec<MassFoliageInstance>, base: Vec3, rng: &mut Lcg) {
     let height = 2.6 + rng.next_f32() * 1.9;
     let radius = 1.0 + rng.next_f32() * 0.9;
-    let tint = TREE_TINTS[rng.next_index(TREE_TINTS.len())];
+    let tint = tree_tint(rng, base);
     let phase = rng.next_f32() * TAU;
     let lean = Vec3::new(
         (rng.next_f32() - 0.5) * 0.55,
@@ -472,12 +505,23 @@ fn add_mass_tree(instances: &mut Vec<MassFoliageInstance>, base: Vec3, rng: &mut
         (rng.next_f32() - 0.5) * 0.55,
     );
     let trunk_tint = [0.12, 0.075, 0.04];
+
+    // Keep the legacy broadleaf draw sequence as a no-op so the RNG stream is
+    // unchanged and tree placement/layer counts stay identical to the
+    // pre-spike build. Only the instance geometry below is new.
+    burn_legacy_tree_draws(rng);
+
+    let scale = 0.90 + ((height - 2.6) / 1.9) * 0.18;
+    let card_h = 8.5 * scale;
+    let card_w = 6.4 * scale;
+    let trunk_h = (0.9 + (radius - 1.0) * 0.35).min(card_h * 0.28);
+
     for index in 0..2 {
         push_mass_card(
             instances,
-            base + lean * 0.5 + Vec3::Y * (height * 0.5),
-            0.22,
-            height,
+            base + lean * 0.5 + Vec3::Y * (trunk_h * 0.5),
+            0.20,
+            trunk_h,
             phase + index as f32 * FRAC_PI_2,
             0.0,
             base,
@@ -488,45 +532,53 @@ fn add_mass_tree(instances: &mut Vec<MassFoliageInstance>, base: Vec3, rng: &mut
         );
     }
 
+    let center = base + lean + Vec3::Y * (card_h * 0.5);
+    for index in 0..3 {
+        push_mass_card(
+            instances,
+            center,
+            card_w,
+            card_h,
+            phase + index as f32 * TAU / 3.0,
+            0.0,
+            center,
+            tint,
+            phase + index as f32 * 0.4,
+            1.0,
+            0.0,
+        );
+    }
+}
+
+/// Consume exactly the random draws that the old broadleaf tree construction
+/// used. This is intentionally a no-op: it keeps downstream placement and
+/// per-layer instance counts identical while the visible geometry changes.
+fn burn_legacy_tree_draws(rng: &mut Lcg) {
     let cluster_count = 2 + (rng.next_f32() * 2.0) as usize;
     for cluster in 0..cluster_count {
-        let offset = if cluster == 0 {
-            Vec3::ZERO
-        } else {
-            Vec3::new(
-                (rng.next_f32() - 0.5) * radius * 1.8,
-                (rng.next_f32() - 0.35) * height * 0.26,
-                (rng.next_f32() - 0.5) * radius * 1.8,
-            )
-        };
-        let cluster_center = base + lean + Vec3::Y * (height * 0.84) + offset;
-        let cluster_radius = radius * (0.85 + rng.next_f32() * 0.35);
-        let cards = 4 + (rng.next_f32() * 3.0) as usize;
-        for card in 0..cards {
-            let yaw = rng.next_f32() * TAU + card as f32 * TAU / cards as f32;
-            let tilt = (rng.next_f32() - 0.5) * 0.75;
-            let size = cluster_radius * (0.82 + rng.next_f32() * 0.45);
-            let center = cluster_center
-                + Vec3::new(
-                    (rng.next_f32() - 0.5) * cluster_radius * 0.8,
-                    (rng.next_f32() - 0.5) * cluster_radius * 0.55,
-                    (rng.next_f32() - 0.5) * cluster_radius * 0.8,
-                );
-            let jitter = 0.82 + rng.next_f32() * 0.36;
-            push_mass_card(
-                instances,
-                center,
-                size * 1.12,
-                size,
-                yaw,
-                tilt,
-                cluster_center,
-                [tint[0] * jitter, tint[1] * jitter, tint[2] * jitter],
-                phase + rng.next_f32() * 0.7,
-                0.92,
-                0.0,
-            );
+        if cluster != 0 {
+            rng.next_f32();
+            rng.next_f32();
+            rng.next_f32();
         }
+        rng.next_f32(); // cluster radius
+        let cards = 4 + (rng.next_f32() * 3.0) as usize;
+        for _ in 0..cards {
+            for _ in 0..8 {
+                rng.next_f32();
+            }
+        }
+    }
+}
+
+/// Pick a green tone, promoting a deterministic minority to gold. The hash is
+/// position based, so the same seed keeps the same gold trees.
+fn tree_tint(rng: &mut Lcg, base: Vec3) -> [f32; 3] {
+    let tone = rng.next_index(CONIFER_GREENS.len());
+    if hash2(base.x * 0.37, base.z * 0.37) < GOLD_CHANCE {
+        TREE_GOLD
+    } else {
+        CONIFER_GREENS[tone]
     }
 }
 
@@ -552,7 +604,7 @@ fn add_mass_bush(instances: &mut Vec<MassFoliageInstance>, base: Vec3, rng: &mut
             [tint[0] * jitter, tint[1] * jitter, tint[2] * jitter],
             phase + rng.next_f32() * 0.5,
             0.78,
-            0.0,
+            2.0,
         );
     }
 }
@@ -805,7 +857,7 @@ fn add_tree(builder: &mut GroupBuilder, base: Vec3, rng: &mut Lcg) {
         0.0,
         (rng.next_f32() - 0.5) * 0.55,
     );
-    let tint = TREE_TINTS[rng.next_index(TREE_TINTS.len())];
+    let tint = TREE_GREENS[rng.next_index(TREE_GREENS.len())];
     let phase = rng.next_f32() * TAU;
 
     builder.trunks.trunk(
@@ -880,6 +932,167 @@ fn add_bush(builder: &mut GroupBuilder, base: Vec3, rng: &mut Lcg) {
             0.78,
         );
     }
+}
+
+/// Single foliage atlas sampled by every vegetation draw:
+/// left half = conifer alpha silhouette (mass tree billboards),
+/// right half = legacy leaf pattern (near-field cards and mass bushes).
+/// V increases up the card because the mass quad maps `uv.y = 0` to its bottom.
+fn foliage_atlas() -> SceneTexture {
+    const CONIFER_W: usize = 1024;
+    const LEAF_W: usize = 1024;
+    const W: usize = CONIFER_W + LEAF_W;
+    const H: usize = 1024;
+
+    let mut rgba = vec![0u8; W * H * 4];
+    let conifer = conifer_texture(CONIFER_W, H);
+    for y in 0..H {
+        let dst = y * W * 4;
+        let src = y * CONIFER_W * 4;
+        rgba[dst..dst + CONIFER_W * 4].copy_from_slice(&conifer[src..src + CONIFER_W * 4]);
+    }
+
+    let leaf = leaf_texture();
+    let leaf_w = leaf.width as usize;
+    let leaf_h = leaf.height as usize;
+    for y in 0..H {
+        for x in 0..LEAF_W {
+            let sx = (x as f32 + 0.5) * leaf_w as f32 / LEAF_W as f32 - 0.5;
+            let sy = (y as f32 + 0.5) * leaf_h as f32 / H as f32 - 0.5;
+            let texel = bilinear_rgba(&leaf.rgba8, leaf_w, leaf_h, sx, sy);
+            let index = (y * W + CONIFER_W + x) * 4;
+            rgba[index..index + 4].copy_from_slice(&texel);
+        }
+    }
+
+    SceneTexture {
+        width: W as u32,
+        height: H as u32,
+        rgba8: rgba,
+        srgb: true,
+    }
+}
+
+fn bilinear_rgba(rgba8: &[u8], width: usize, height: usize, x: f32, y: f32) -> [u8; 4] {
+    let x0 = x.floor().clamp(0.0, (width - 1) as f32) as usize;
+    let y0 = y.floor().clamp(0.0, (height - 1) as f32) as usize;
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+    let fx = (x - x0 as f32).clamp(0.0, 1.0);
+    let fy = (y - y0 as f32).clamp(0.0, 1.0);
+    let mut out = [0u8; 4];
+    for (channel, slot) in out.iter_mut().enumerate() {
+        let p00 = rgba8[(y0 * width + x0) * 4 + channel] as f32;
+        let p10 = rgba8[(y0 * width + x1) * 4 + channel] as f32;
+        let p01 = rgba8[(y1 * width + x0) * 4 + channel] as f32;
+        let p11 = rgba8[(y1 * width + x1) * 4 + channel] as f32;
+        let top = p00 + (p10 - p00) * fx;
+        let bottom = p01 + (p11 - p01) * fx;
+        *slot = (top + (bottom - top) * fy).round().clamp(0.0, 255.0) as u8;
+    }
+    out
+}
+
+struct ConiferLevel {
+    y: f32,
+    half_width: f32,
+    thickness: f32,
+    jitter_left: f32,
+    jitter_right: f32,
+    droop_left: f32,
+    droop_right: f32,
+}
+
+/// Paint the cel-shaded conifer silhouette. Boughs are tapered wedges that
+/// droop toward the tips; the screen-left side is sunlit, the right shaded, and
+/// a dark band hangs under each tier. Foliage colour is left neutral here so the
+/// per-instance green/gold tint supplies the hue.
+fn conifer_texture(width: usize, height: usize) -> Vec<u8> {
+    const LEVELS: usize = 7;
+    let mut rng = Lcg::new(0x00c0_11fe);
+    let mut levels = Vec::with_capacity(LEVELS);
+    for index in 0..LEVELS {
+        let index_f = index as f32;
+        let jitter_left = 0.85 + rng.next_f32() * 0.30;
+        let jitter_right = 0.85 + rng.next_f32() * 0.30;
+        let thickness = 0.235 - index_f * 0.019;
+        levels.push(ConiferLevel {
+            y: 0.15 + index_f * 0.12,
+            half_width: 0.245 - index_f * 0.028,
+            thickness,
+            jitter_left,
+            jitter_right,
+            droop_left: thickness * (0.42 + rng.next_f32() * 0.22),
+            droop_right: thickness * (0.42 + rng.next_f32() * 0.22),
+        });
+    }
+
+    let mut rgba = vec![0u8; width * height * 4];
+    for py in 0..height {
+        // Row 0 of the buffer is the bottom of the card.
+        let v = (py as f32 + 0.5) / height as f32;
+        for px in 0..width {
+            let u = (px as f32 + 0.5) / width as f32;
+            let dx = u - 0.5;
+            let ax = dx.abs();
+            let side_left = dx < 0.0;
+
+            // Bleed a neutral bright colour into transparent texels so
+            // bilinear/mip filtering does not darken silhouette edges.
+            let mut color = [210u8, 214u8, 200u8];
+            let mut alpha = 0.0f32;
+
+            // Top tier first: lower tiers overwrite it so the boughs read as a
+            // layered, drooping skirt rather than one flat triangle.
+            for level in levels.iter().rev() {
+                let jitter = if side_left {
+                    level.jitter_left
+                } else {
+                    level.jitter_right
+                };
+                let t = ax / (level.half_width * jitter);
+                if t > 1.0 {
+                    continue;
+                }
+                let droop = if side_left {
+                    level.droop_left
+                } else {
+                    level.droop_right
+                };
+                let centerline = level.y - droop * t * t;
+                let half_thickness = level.thickness * 0.5 * (1.0 - t).powf(0.8) + 0.0015;
+                let top = centerline + half_thickness;
+                let bottom = centerline - half_thickness;
+
+                if v <= top && v >= bottom {
+                    let edge = (top - v).min(v - bottom);
+                    let coverage = (edge / 0.004).clamp(0.0, 1.0);
+                    let needle = hash2(px as f32 * 0.55, py as f32 * 0.18);
+                    let streak = hash2(px as f32 * 0.09, py as f32 * 0.70);
+                    let mut shade = if side_left { 0.94 } else { 0.58 };
+                    shade *= 0.88 + needle * 0.18 + (streak - 0.5) * 0.10;
+                    if (v - bottom) < 0.012 {
+                        shade *= 0.62;
+                    }
+                    let byte = (shade.clamp(0.0, 1.0) * 255.0) as u8;
+                    color = [byte, byte, (byte as f32 * 0.94) as u8];
+                    alpha = coverage.max(alpha);
+                } else if v < bottom && v > bottom - 0.028 && alpha <= 0.0 {
+                    let shade = 0.24 * (1.0 - (bottom - v) / 0.028).clamp(0.0, 1.0);
+                    let byte = (shade * 255.0) as u8;
+                    color = [byte, byte, byte];
+                    alpha = 0.55;
+                }
+            }
+
+            let index = (py * width + px) * 4;
+            rgba[index] = color[0];
+            rgba[index + 1] = color[1];
+            rgba[index + 2] = color[2];
+            rgba[index + 3] = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
+        }
+    }
+    rgba
 }
 
 fn leaf_texture() -> SceneTexture {
@@ -977,5 +1190,107 @@ impl Lcg {
 
     fn next_index(&mut self, len: usize) -> usize {
         ((self.next_f32() * len as f32) as usize).min(len.saturating_sub(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    #[test]
+    fn foliage_atlas_has_expected_layout() {
+        let atlas = foliage_atlas();
+        assert_eq!(atlas.width, 2048);
+        assert_eq!(atlas.height, 1024);
+        assert_eq!(atlas.rgba8.len(), 2048 * 1024 * 4);
+    }
+
+    #[test]
+    fn conifer_silhouette_is_opaque_centre_and_empty_corner() {
+        let atlas = foliage_atlas();
+        let width = atlas.width as usize;
+        // Row 0 is the card bottom; column 512 is the conifer centreline.
+        let opaque = atlas.rgba8[(100 * width + 512) * 4 + 3];
+        let corner = atlas.rgba8[(5 * width + 5) * 4 + 3];
+        assert!(opaque > 200, "expected opaque bough, got {opaque}");
+        assert!(corner < 20, "expected empty corner, got {corner}");
+    }
+
+    #[test]
+    fn foliage_atlas_is_deterministic() {
+        assert_eq!(foliage_atlas().rgba8, foliage_atlas().rgba8);
+    }
+
+    #[test]
+    fn conifer_tree_emits_three_boughs_and_two_trunks() {
+        let mut instances = Vec::new();
+        let mut rng = Lcg::new(7);
+        add_mass_tree(&mut instances, Vec3::new(1.0, 2.0, 3.0), &mut rng);
+        assert_eq!(instances.len(), 5);
+        assert_eq!(
+            instances
+                .iter()
+                .filter(|card| card.center[3] == 1.0)
+                .count(),
+            2
+        );
+        assert_eq!(
+            instances
+                .iter()
+                .filter(|card| card.center[3] == 0.0)
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn conifer_boughs_share_a_single_tint_and_stand_on_ground() {
+        let mut instances = Vec::new();
+        let mut rng = Lcg::new(11);
+        let base = Vec3::new(-4.0, 1.5, 8.0);
+        add_mass_tree(&mut instances, base, &mut rng);
+        let boughs: Vec<_> = instances
+            .iter()
+            .filter(|card| card.center[3] == 0.0)
+            .collect();
+        assert_eq!(boughs.len(), 3);
+        for card in &boughs {
+            // centre.y = base.y + half the card height.
+            let half_height = card.shape[1] * 0.5;
+            assert!((card.center[1] - half_height - base.y).abs() < 1e-4);
+            assert_eq!(card.tint[..3], boughs[0].tint[..3]);
+            assert_eq!(card.shape[..2], boughs[0].shape[..2]);
+        }
+        // Three crossed quads at 60 degree steps around the trunk.
+        let first_yaw = boughs[0].shape[2];
+        for (index, card) in boughs.iter().enumerate() {
+            let expected = first_yaw + index as f32 * TAU / 3.0;
+            let diff = (card.shape[2] - expected).rem_euclid(TAU);
+            assert!(diff < 1e-4 || (TAU - diff) < 1e-4);
+        }
+    }
+
+    #[test]
+    fn gold_accents_stay_sparse() {
+        let mut tone_rng = Lcg::new(99);
+        let mut base_rng = Lcg::new(1234);
+        let total = 4_000;
+        let mut gold = 0;
+        for _ in 0..total {
+            let base = Vec3::new(
+                (base_rng.next_f32() - 0.5) * 1600.0,
+                0.0,
+                (base_rng.next_f32() - 0.5) * 1600.0,
+            );
+            if tree_tint(&mut tone_rng, base) == TREE_GOLD {
+                gold += 1;
+            }
+        }
+        let ratio = gold as f32 / total as f32;
+        assert!(
+            (0.02..0.12).contains(&ratio),
+            "expected sparse gold, got {ratio}"
+        );
     }
 }

@@ -92,8 +92,10 @@ fn vs_mass(input: MassIn) -> MassOut {
     let behind_fade = smoothstep(0.0, 10.0, center_clip.w);
     let fade = distance_fade * near_fade * behind_fade;
     local *= fade;
+    let is_trunk = kind > 0.5 && kind < 1.5;
     var world = center + local;
-    if kind < 0.5 {
+    if !is_trunk {
+        // Sway scales with height up the quad (uv.y) and with wind strength.
         let weight = input.cluster_wind.w * (0.5 + input.uv.y * 0.5);
         let phase = input.tint_phase.w;
         let sway = sin(
@@ -111,19 +113,30 @@ fn vs_mass(input: MassIn) -> MassOut {
     output.uv = input.uv;
     output.tint = input.tint_phase.rgb;
     output.world = world;
-    output.normal = select(leaf_normal, trunk_normal, kind > 0.5);
+    output.normal = select(leaf_normal, trunk_normal, is_trunk);
     output.kind = kind;
     return output;
 }
 
 @fragment
 fn fs_mass(input: MassOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(leaf_texture, leaf_sampler, input.uv);
-    if input.kind < 0.5 && texel.a < 0.45 {
+    let kind = input.kind;
+    let is_trunk = kind > 0.5 && kind < 1.5;
+    let is_bush = kind > 1.5;
+    // Single foliage atlas: conifer silhouette in the left half, the legacy
+    // leaf pattern in the right half (near-field meshes and mass bushes).
+    var uv = input.uv;
+    if is_bush {
+        uv.x = 0.5 + uv.x * 0.5;
+    } else if !is_trunk {
+        uv.x = uv.x * 0.5;
+    }
+    let texel = textureSample(leaf_texture, leaf_sampler, uv);
+    if !is_trunk && texel.a < 0.45 {
         discard;
     }
     var base = input.tint;
-    if input.kind < 0.5 {
+    if !is_trunk {
         base = input.tint * texel.rgb;
     }
     let normal = normalize(input.normal);
@@ -133,7 +146,7 @@ fn fs_mass(input: MassOut) -> @location(0) vec4<f32> {
     let view_dir = normalize(camera.camera_pos.xyz - input.world);
     let rim = pow(1.0 - max(dot(normal, view_dir), 0.0), 3.0);
     var color = base * (0.30 + 0.70 * ramp);
-    if input.kind < 0.5 {
+    if !is_trunk {
         let back = pow(max(dot(view_dir, -light), 0.0), 2.0);
         let edge = 1.0 - abs(dot(normal, view_dir));
         color += vec3<f32>(0.10, 0.20, 0.035) * back * edge * 0.85;
