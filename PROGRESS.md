@@ -53,14 +53,17 @@ Deployment:
 
 ## Current focus
 
-- Conifer billboard spike: `spike/conifer-billboards` (`7448e8b`) is a literal
+- Conifer billboard spike: `spike/conifer-billboards` (`a13ed49`) is a literal
   port of the supplied demo: four 512x512 variant textures from the exact
   canvas painter (variant 3 gold, ~25%), three crossed 6.4x8.5 m alpha-cutout
   cards with a baked trunk, unlit alpha-test-0.2 material, the exact sway
   formula in the tree-local frame, and demo-style 0.5..1.2 per-tree scale.
   Placement/counts are unchanged; bushes and near-field foliage keep the leaf
   look. Scoped checks pass: 98 `sim-render` tests, clippy, wasm, and the LAN/dev
-  browser look. Signed off as `test`; dev preview deployed from
+  browser look. The Tint uniform-flow fix (`a13ed49`: flat `kind`, one
+  unconditional texture sample) is deployed; WebGPU/Tint validates and the
+  shader no longer blanks the preview. Signed off as `test`; dev preview
+  deployed from
   `ref=spike/conifer-billboards`. Not merged. Remaining deltas: 512 variant
   cells, no separate 3D cylinder trunk, no per-instance tilt, engine distance
   fade, and the unlicensed-demo permission/attribution question. Promotion must
