@@ -366,3 +366,13 @@ separate 3D cylinder trunk, per-instance tilt, and the engine's distance fade.
 Promotion still requires the product owner's licensing/attribution decision, the
 stale `mass.trees.instances > 100_000` assertion update, and a decision on the
 remaining look deltas.
+
+### Follow-up fix (Tint uniform flow)
+
+`a13ed49` declares `MassOut.kind` flat and moves the single `textureSample`
+into uniform control flow (select the conifer/bush UV before sampling). The
+architect re-ran `cargo fmt -p sim-render -- --check`, `cargo test -p
+sim-render` (98 passed), `cargo clippy -p sim-render -- -D warnings`, and the
+wasm check; the spike also validated the WebGPU/Tint pipeline in the browser
+with zero shader/pipeline errors.
+
