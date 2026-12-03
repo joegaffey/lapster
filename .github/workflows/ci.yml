@@ -123,12 +123,13 @@ jobs:
         working-directory: web
         env:
           CI: "true"
-        # WebGL2 fallback tests are excluded from CI because hosted runners
-        # cannot provide a reliable WebGL context. Run them locally before
-        # pushing (see .githooks/pre-push).
+        # WebGL2 fallback and the full Drive XR suite are local/pre-push
+        # prerequisites because hosted runners cannot provide a reliable
+        # WebGL/XR context for them. CI keeps one lazy Drive XR smoke in
+        # web-smoke and runs it on pull requests only.
         run: >-
           npm run test:viewer -- --project=default
-          --grep-invert "WebGL2 fallback"
+          --grep-invert "WebGL2 fallback|Drive XR"
           --shard=${{ matrix.shard }}/3
 
   web-smoke:
