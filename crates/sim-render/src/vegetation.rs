@@ -507,8 +507,14 @@ fn add_mass_tree(
 ) {
     // Consume exactly the old per-tree draw sequence so shared-RNG candidate
     // selection, jitter, raycasts, and per-layer tree counts are unchanged.
-    let _height = 2.6 + rng.next_f32() * 1.9;
-    let _radius = 1.0 + rng.next_f32() * 0.9;
+    // The same values also drive the demo's per-instance size variation: the
+    // old height/radius draws are normalized into the demo's 0.5..1.2 range.
+    let height = 2.6 + rng.next_f32() * 1.9;
+    let radius = 1.0 + rng.next_f32() * 0.9;
+    let height_norm = (height - 2.6) / 1.9;
+    let radius_norm = (radius - 1.0) / 0.9;
+    let scale_x = 0.5 + radius_norm * 0.7;
+    let scale_y = 0.5 + height_norm * 0.7;
     let _legacy_tone = rng.next_index(5);
     let phase = rng.next_f32() * TAU;
     let _lean = Vec3::new(
@@ -518,17 +524,22 @@ fn add_mass_tree(
     );
     burn_legacy_tree_draws(rng);
 
-    let center = base + Vec3::Y * (CONIFER_CARD_H * 0.5);
+    let card_w = CONIFER_CARD_W * scale_x;
+    let card_h = CONIFER_CARD_H * scale_y;
+    let center = base + Vec3::Y * (card_h * 0.5);
     for index in 0..3 {
         push_mass_card(
             instances,
             center,
-            CONIFER_CARD_W,
-            CONIFER_CARD_H,
+            card_w,
+            card_h,
             phase + index as f32 * TAU / 6.0,
             0.0,
             center,
-            [1.0, 1.0, 1.0],
+            // Unlit conifers ignore the colour channels; r carries the tree
+            // yaw so every card of this tree sways in the same tree-local
+            // frame. The variant rides in the phase channel (tint_phase.w).
+            [phase, 0.0, 0.0],
             variant as f32,
             CONIFER_WIND_SPEED,
             0.0,
@@ -1429,14 +1440,41 @@ mod tests {
         let mut rng = Lcg::new(7);
         add_mass_tree(&mut instances, Vec3::new(1.0, 2.0, 3.0), 2, &mut rng);
         assert_eq!(instances.len(), 3);
+        let tree_yaw = instances[0].tint[0];
         for card in &instances {
             assert_eq!(card.center[3], 0.0);
+            // tint_phase.rgb is otherwise unused for unlit conifers; r carries
+            // the shared tree yaw, w keeps the variant.
+            assert_eq!(card.tint[0], tree_yaw);
+            assert_eq!(card.tint[1], 0.0);
+            assert_eq!(card.tint[2], 0.0);
             assert_eq!(card.tint[3], 2.0);
-            assert_eq!(card.shape[0], CONIFER_CARD_W);
-            assert_eq!(card.shape[1], CONIFER_CARD_H);
+            // Demo per-instance size variation: 0.5..1.2 of the base card.
+            assert!(card.shape[0] >= CONIFER_CARD_W * 0.5);
+            assert!(card.shape[0] <= CONIFER_CARD_W * 1.2 + 1e-4);
+            assert!(card.shape[1] >= CONIFER_CARD_H * 0.5);
+            assert!(card.shape[1] <= CONIFER_CARD_H * 1.2 + 1e-4);
             assert_eq!(card.shape[3], 0.0);
             assert_eq!(card.cluster[3], CONIFER_WIND_SPEED);
         }
+    }
+
+    #[test]
+    fn conifer_sway_frame_uses_tree_yaw_not_card_yaw() {
+        let mut instances = Vec::new();
+        let mut rng = Lcg::new(21);
+        add_mass_tree(&mut instances, Vec3::ZERO, 0, &mut rng);
+        let tree_yaw = instances[0].tint[0];
+        // The three cards face different directions...
+        assert_ne!(instances[0].shape[2], instances[1].shape[2]);
+        // ...but all carry the same tree yaw, so the shader sways them as one.
+        for card in &instances {
+            assert_eq!(card.tint[0], tree_yaw);
+        }
+        // Another tree gets its own yaw from the next RNG draw.
+        let mut other = Vec::new();
+        add_mass_tree(&mut other, Vec3::ZERO, 0, &mut rng);
+        assert_ne!(other[0].tint[0], tree_yaw);
     }
 
     #[test]

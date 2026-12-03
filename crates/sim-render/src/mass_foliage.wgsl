@@ -101,13 +101,17 @@ fn vs_mass(input: MassIn) -> MassOut {
         // instance yaw. `position.y` is the local geometry height (0..8.5).
         // mass_params.wind_strength is the engine scale; the per-instance
         // weight carries the demo's 0.4 default uWindSpeed.
+        // The sway frame is the *tree* yaw, carried in tint_phase.r, not the
+        // per-card yaw (`shape.z`). All three bough cards of one tree thus
+        // lean together; using shape.z would shear them apart.
         let wind_speed = mass_params.wind_strength * input.cluster_wind.w;
         let local_height = (input.position.y + 0.5) * input.shape.y;
         let sway = sin(
             mass_params.time * 2.3 * (wind_speed + 0.15) + local_height * 0.4
         ) * 0.14 * local_height * wind_speed;
-        let local_x = vec3<f32>(cos(yaw), 0.0, -sin(yaw));
-        let local_z = vec3<f32>(sin(yaw), 0.0, cos(yaw));
+        let tree_yaw = input.tint_phase.r;
+        let local_x = vec3<f32>(cos(tree_yaw), 0.0, -sin(tree_yaw));
+        let local_z = vec3<f32>(sin(tree_yaw), 0.0, cos(tree_yaw));
         world += (local_x * sway + local_z * (sway * 0.4)) * fade;
     } else if is_bush {
         // Bushes keep the original mass-foliage wind and leaf look.
