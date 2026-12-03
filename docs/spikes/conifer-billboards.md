@@ -189,3 +189,25 @@ count assertion (prefer asserting tree count or a threshold below 96,000).
    to the demo's `#2d6a3e` / `#1d472a`?
 6. Follow-up: reconcile the editor-exported GLB prop conifers
    (`prop_tree_*`) with the runtime billboard conifers so both paths match.
+
+## Architect sign-off
+
+Date: 2026-12-03. Reviewed `32a394d` against `dev` @ `abb5288`; the diff is
+limited to `crates/sim-render/src/vegetation.rs` and
+`crates/sim-render/src/mass_foliage.wgsl` plus this report. No contract,
+renderer, scene, CI, or agent files changed.
+
+Re-run by the architect:
+
+| Command | Result |
+|---|---|
+| `cargo test -p sim-render` | PASS — 95 passed, 0 failed |
+| `cargo clippy -p sim-render -- -D warnings` | PASS (exit 0; pre-existing `workspace.package.rust-version` warning) |
+| `cargo check -p sim-render --target wasm32-unknown-unknown` | PASS |
+
+Decision: **test**. Accepted for a dev-preview look test only. This is not a
+promotion or merge. On promotion, re-implement through the strict workflow,
+update the stale `mass.trees.instances > 100_000` browser assertion, and settle
+the scale, baked-light, atlas-size, and prop-conifer reconciliation questions
+above. The no-op legacy RNG burn must be replaced with deliberate placement
+seeding before promotion.
