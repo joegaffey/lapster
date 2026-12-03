@@ -291,6 +291,26 @@ otherwise.
 
 ## Architect sign-off
 
-Pending re-review of this exact port plus the tree-frame wind and per-instance
-scale fixes. The previous sign-off applied to the rejected approximation at
-`f80f7a9`; it does not cover this change.
+Date: 2026-12-03. Reviewed `8ad2ea8` and `be8cd32` against `dev` @ `abb5288`.
+The diff is limited to `crates/sim-render/src/vegetation.rs`,
+`crates/sim-render/src/mass_foliage.wgsl`, and this report. No contract, scene,
+renderer, CI, or agent-config edits.
+
+Re-run by the architect:
+
+| Command | Result |
+|---|---|
+| `cargo fmt -p sim-render -- --check` | PASS |
+| `cargo test -p sim-render` | PASS — 98 passed, 0 failed |
+| `cargo clippy -p sim-render -- -D warnings` | PASS (exit 0; pre-existing `workspace.package.rust-version` warning) |
+| `cargo check -p sim-render --target wasm32-unknown-unknown` | PASS |
+| LAN Vite browser at `?quality=high&treeMass=12&bushMass=0&grass=0` | PASS — exact painter visible, varied heights, ~25% gold, tree-frame sway, no page errors |
+
+Decision: **test**. Accepted for a dev-preview look test only; not a promotion
+or merge. The literal painter, four variants, unlit alpha-test material, exact
+sway formula, tree-local sway frame, and demo-style scale variation are in
+place. Remaining deltas are documented above: 512x512 variant cells, the
+separate 3D cylinder trunk, per-instance tilt, and the engine's distance fade.
+Promotion still requires the product owner's licensing/attribution decision, the
+stale `mass.trees.instances > 100_000` assertion update, and a decision on the
+remaining look deltas.
