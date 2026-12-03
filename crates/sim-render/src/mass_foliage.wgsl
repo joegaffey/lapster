@@ -64,6 +64,7 @@ struct MassOut {
     @location(2) world: vec3<f32>,
     @location(3) normal: vec3<f32>,
     @location(4) kind: f32,
+    @location(5) @interpolate(flat) variant: f32,
 };
 
 @vertex
@@ -93,9 +94,23 @@ fn vs_mass(input: MassIn) -> MassOut {
     let fade = distance_fade * near_fade * behind_fade;
     local *= fade;
     let is_trunk = kind > 0.5 && kind < 1.5;
+    let is_bush = kind >= 1.5;
     var world = center + local;
-    if !is_trunk {
-        // Sway scales with height up the quad (uv.y) and with wind strength.
+    if !is_trunk && !is_bush {
+        // Exact demo `applySway`: tree-local x/z displacement, then the
+        // instance yaw. `position.y` is the local geometry height (0..8.5).
+        // mass_params.wind_strength is the engine scale; the per-instance
+        // weight carries the demo's 0.4 default uWindSpeed.
+        let wind_speed = mass_params.wind_strength * input.cluster_wind.w;
+        let local_height = (input.position.y + 0.5) * input.shape.y;
+        let sway = sin(
+            mass_params.time * 2.3 * (wind_speed + 0.15) + local_height * 0.4
+        ) * 0.14 * local_height * wind_speed;
+        let local_x = vec3<f32>(cos(yaw), 0.0, -sin(yaw));
+        let local_z = vec3<f32>(sin(yaw), 0.0, cos(yaw));
+        world += (local_x * sway + local_z * (sway * 0.4)) * fade;
+    } else if is_bush {
+        // Bushes keep the original mass-foliage wind and leaf look.
         let weight = input.cluster_wind.w * (0.5 + input.uv.y * 0.5);
         let phase = input.tint_phase.w;
         let sway = sin(
@@ -115,6 +130,7 @@ fn vs_mass(input: MassIn) -> MassOut {
     output.world = world;
     output.normal = select(leaf_normal, trunk_normal, is_trunk);
     output.kind = kind;
+    output.variant = input.tint_phase.w;
     return output;
 }
 
@@ -122,19 +138,29 @@ fn vs_mass(input: MassIn) -> MassOut {
 fn fs_mass(input: MassOut) -> @location(0) vec4<f32> {
     let kind = input.kind;
     let is_trunk = kind > 0.5 && kind < 1.5;
-    let is_bush = kind > 1.5;
-    // Single foliage atlas: conifer silhouette in the left half, the legacy
-    // leaf pattern in the right half (near-field meshes and mass bushes).
+    let is_bush = kind >= 1.5;
+
+    if !is_trunk && !is_bush {
+        // Unlit MeshBasicMaterial equivalent: output the painted conifer
+        // texture with alphaTest 0.2. No tint, toon ramp, or rim.
+        // Variant 3 is the gold accent. Four variants live in the left
+        // 1024x1024 of the atlas as a 2x2 grid of 512x512 cells.
+        let variant = i32(input.variant + 0.5);
+        let cell = vec2<f32>(f32(variant % 2), f32(variant / 2));
+        let uv = cell * vec2<f32>(0.25, 0.5) + input.uv * vec2<f32>(0.25, 0.5);
+        let texel = textureSample(leaf_texture, leaf_sampler, uv);
+        if texel.a < 0.2 {
+            discard;
+        }
+        return vec4<f32>(linear_to_srgb(texel.rgb), 1.0);
+    }
+
+    // Bushes (and legacy trunk instances, if any) keep the old leaf path.
     var uv = input.uv;
     if is_bush {
         uv.x = 0.5 + uv.x * 0.5;
-    } else if !is_trunk {
-        uv.x = uv.x * 0.5;
     }
     let texel = textureSample(leaf_texture, leaf_sampler, uv);
-    if !is_trunk && texel.a < 0.45 {
-        discard;
-    }
     var base = input.tint;
     if !is_trunk {
         base = input.tint * texel.rgb;
