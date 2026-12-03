@@ -3,7 +3,8 @@
 - **Branch:** `spike/conifer-billboards`
 - **Base:** `dev` @ `abb5288`
 - **Status:** exact port + tree-frame wind + per-instance scale implemented and
-  visually validated; awaiting architect re-review
+  visually validated; WGSL/Tint uniformity blocker fixed and WebGPU-validated;
+  awaiting architect re-review
 - **Recommendation:** `test` (dev-preview look test), not promote yet
 
 ## Objective
@@ -149,6 +150,12 @@ baked billboard trunk is retained and scales with the per-tree card scale.
   - Unlit conifer branch with variant-atlas UVs and `alphaTest 0.2`.
   - Exact demo sway built from `tint_phase.r` (tree yaw), not `shape.z`.
   - Bushes keep the old branch; the bush colour/phase channel use is untouched.
+  - `MassOut.kind` is now `@interpolate(flat)`, matching the per-instance
+    constant it carries (`variant` was already flat).
+  - `fs_mass` samples `leaf_texture` exactly once, unconditionally, and selects
+    the conifer atlas UV vs. the legacy/bush UV before sampling; the branch only
+    selects/returns the result. This removes `textureSample` from any branch or
+    post-conditional-return path (see the WebGPU uniformity section).
 - No `scene.rs`, `lib.rs`, `renderer.rs`, `web/style-spike/main.ts`, contract, or
   public-API changes.
 
@@ -165,6 +172,7 @@ Run in `/tmp/opencode/lapster-spike-conifer` on `spike/conifer-billboards`.
 | `cargo build -p sim-render --release --target wasm32-unknown-unknown --features xr-external` | **PASS** |
 | `wasm-bindgen --target web --out-dir web/pkg ...` + `npx esbuild web/style-spike/main.ts` | **PASS** |
 | Browser: `http://127.0.0.1:3000/web/style-spike/?quality=high&treeMass=12&bushMass=0&grass=0` | **PASS** — viewer ready, 0 page errors |
+| WebGPU/Tint: same URL with `&v=uniformity`, Chrome 158 headless + Vulkan (`--enable-unsafe-webgpu`), HUD `backend=BrowserWebGpu` | **PASS** — shader module and `mass foliage pipeline` validate; 0 WGSL/WebGPU errors, 261 trees / 10,638 cards render |
 
 New coverage: `conifer_tree_emits_three_crossed_cards` asserts the shared tree
 yaw, zeroed unused colour channels, the variant in `tint_phase.w`, and card
@@ -200,6 +208,42 @@ At the requested URL (`treeMass=12`, `bushMass=0`, high quality):
 - Canvas average colour and silhouette match the demo design rather than the
   previous neutral-mask/tinted approximation.
 
+### WebGPU uniformity fix
+
+The dev preview was blank on WebGPU with Tint reporting:
+
+```text
+error: 'textureSample' must only be called from uniform control flow
+  let texel = textureSample(leaf_texture, leaf_sampler, uv);
+note: control flow depends on possibly non-uniform value
+  if !is_trunk && !is_bush {
+note: parameter 'input' of 'fs_mass' may be non-uniform
+```
+
+Two Tint-specific behaviours caused this; both are now fixed:
+
+1. `MassOut.kind` was a normally interpolated varying even though it is a
+   per-instance constant. It is now `@interpolate(flat)` (like `variant`), so a
+   branch on `is_trunk`/`is_bush` is uniform across the primitive.
+2. Flat `kind` alone was not enough: Tint also treats code **after a conditional
+   `return`** as potentially non-uniform, so the second `textureSample` (the bush
+   / legacy path) was still rejected. `fs_mass` now takes a single
+   `textureSample` in top-level uniform control flow and uses
+   `select(legacy_uv, conifer_uv, is_conifer)` to choose the UV. The branch then
+   only discards/returns the sampled conifer texel or runs the unchanged
+   bush/leaf shading on the legacy sample.
+
+The painter, conifer material (unlit, `alphaTest 0.2`, sRGB encode), four atlas
+variants, tree-frame wind, and bush/leaf path are unchanged.
+
+Note: the workspace's naga-based `Validator` (the existing shader unit-test
+pattern) accepts both the broken and fixed modules, so it does not catch this
+class of uniformity error. Verification must use a Tint-backed WebGPU device
+(here: headless Chrome with `--enable-unsafe-webgpu --enable-features=Vulkan`).
+The fix is semantics-preserving for the legacy UV: bushes still sample
+`0.5 + 0.5 * uv.x`, trunks still sample `uv`, and conifers still sample their
+variant cell.
+
 ## Deltas from the demo
 
 1. **Texture resolution (retained):** variants are 512 x 512 in a shared
@@ -234,6 +278,10 @@ At the requested URL (`treeMass=12`, `bushMass=0`, high quality):
   tree translate by the same sway vector before their own rotation.
 - Per-instance scale from the recycled placement draws restores the demo's
   height variety with no change to placement, counts, or RNG consumption.
+- Tint requires both flat interpolation for a branch-guarding value *and* no
+  derivative sampling after a conditional early return. Sampling once up front
+  and selecting the UV is the minimal structure that satisfies both while
+  preserving the exact conifer and bush looks.
 - One instanced tree draw and one instanced bush draw remain; no per-tree meshes
   and no per-frame allocations were added.
 - Placement parity is structural: the old per-tree draw sequence is still
@@ -259,6 +307,10 @@ At the requested URL (`treeMass=12`, `bushMass=0`, high quality):
   `style.mass.trees.instances > 100_000`, which encodes the old ~5-cards/tree
   model. With 3 cards/tree the maximum is `64 * 300 * 3 = 57,600`. Update that
   assertion on promotion (assert tree count or `>= 55_000`).
+- The naga validator used by unit tests does not enforce Tint's uniformity
+  rules, so a green `cargo test -p sim-render` is not sufficient for shader
+  uniformity. WebGPU browser validation is required for changes to
+  `mass_foliage.wgsl` control flow.
 - The manual build skipped wasm-opt; re-run the normal build path before sharing.
 - The no-op legacy RNG burn remains intentionally odd and must be replaced with
   deliberate placement seeding before promotion.

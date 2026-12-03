@@ -63,7 +63,7 @@ struct MassOut {
     @location(1) tint: vec3<f32>,
     @location(2) world: vec3<f32>,
     @location(3) normal: vec3<f32>,
-    @location(4) kind: f32,
+    @location(4) @interpolate(flat) kind: f32,
     @location(5) @interpolate(flat) variant: f32,
 };
 
@@ -143,16 +143,32 @@ fn fs_mass(input: MassOut) -> @location(0) vec4<f32> {
     let kind = input.kind;
     let is_trunk = kind > 0.5 && kind < 1.5;
     let is_bush = kind >= 1.5;
+    let is_conifer = !is_trunk && !is_bush;
 
-    if !is_trunk && !is_bush {
+    // Implicit-derivative sampling requires uniform control flow, and Tint
+    // treats code after a conditional `return` (and any branch on interpolated
+    // inputs) as potentially non-uniform. Sample exactly once, unconditionally,
+    // then let the branch below only select/return the result. Conifers use a
+    // variant atlas cell; bushes sample the right half of the leaf uv; legacy
+    // trunk instances keep the plain leaf uv.
+    // Variant 3 is the gold accent. Four variants live in the left 1024x1024
+    // of the atlas as a 2x2 grid of 512x512 cells.
+    let variant = i32(input.variant + 0.5);
+    let cell = vec2<f32>(f32(variant % 2), f32(variant / 2));
+    let conifer_uv = cell * vec2<f32>(0.25, 0.5) + input.uv * vec2<f32>(0.25, 0.5);
+    let legacy_uv = vec2<f32>(
+        select(input.uv.x, 0.5 + input.uv.x * 0.5, is_bush),
+        input.uv.y,
+    );
+    let texel = textureSample(
+        leaf_texture,
+        leaf_sampler,
+        select(legacy_uv, conifer_uv, is_conifer),
+    );
+
+    if is_conifer {
         // Unlit MeshBasicMaterial equivalent: output the painted conifer
         // texture with alphaTest 0.2. No tint, toon ramp, or rim.
-        // Variant 3 is the gold accent. Four variants live in the left
-        // 1024x1024 of the atlas as a 2x2 grid of 512x512 cells.
-        let variant = i32(input.variant + 0.5);
-        let cell = vec2<f32>(f32(variant % 2), f32(variant / 2));
-        let uv = cell * vec2<f32>(0.25, 0.5) + input.uv * vec2<f32>(0.25, 0.5);
-        let texel = textureSample(leaf_texture, leaf_sampler, uv);
         if texel.a < 0.2 {
             discard;
         }
@@ -160,11 +176,6 @@ fn fs_mass(input: MassOut) -> @location(0) vec4<f32> {
     }
 
     // Bushes (and legacy trunk instances, if any) keep the old leaf path.
-    var uv = input.uv;
-    if is_bush {
-        uv.x = 0.5 + uv.x * 0.5;
-    }
-    let texel = textureSample(leaf_texture, leaf_sampler, uv);
     var base = input.tint;
     if !is_trunk {
         base = input.tint * texel.rgb;
