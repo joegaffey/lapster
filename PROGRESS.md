@@ -53,6 +53,15 @@ Deployment:
 
 ## Current focus
 
+- Conifer billboard spike: `spike/conifer-billboards` (`f80f7a9`) replaces the
+  style-spike's runtime mass-foliage trees with demo-style cel-shaded conifer
+  billboards (3 crossed alpha-cutout cards plus 2 trunk cards, 5 greens and
+  sparse gold). Scoped checks pass: 95 `sim-render` tests, clippy, and the wasm
+  check. Signed off as `test`; dev preview deployed from
+  `ref=spike/conifer-billboards`. Not merged. Promotion must update the stale
+  `mass.trees.instances > 100_000` viewer assertion and settle the scale,
+  baked-light, atlas-size, and prop-conifer questions in
+  `docs/spikes/conifer-billboards.md` on the spike branch.
 - The legacy procedural track editor was removed under ADR-0025: page, tests,
   Rust bake module, editor-only wasm APIs, dev menu, build/Pages entries,
   Playwright project, and CI smoke job. The hosted track-ed editor remains the
