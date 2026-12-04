@@ -4,6 +4,21 @@ function loadingElement(): HTMLElement | null {
   return document.querySelector<HTMLElement>(`#${LOADING_ID}`);
 }
 
+export function showLoading(message?: string): void {
+  const element = loadingElement();
+  if (!element) {
+    return;
+  }
+  element.hidden = false;
+  delete element.dataset.state;
+  if (message !== undefined) {
+    const label = element.querySelector<HTMLElement>("[data-loading-label]");
+    if (label) {
+      label.textContent = message;
+    }
+  }
+}
+
 export function hideLoading(): void {
   const element = loadingElement();
   if (element) {

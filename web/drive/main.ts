@@ -11,7 +11,10 @@ import { setupHud } from "../src/ui/hud.ts";
 import { setupMenu } from "../src/ui/menu.ts";
 import { isRaceStateView, type RaceStateView } from "../src/contracts/race-state.ts";
 import { RaceDirector, raceLayoutLength, type RaceView } from "../src/race/race-director.ts";
-import { buildRaceResultRows } from "../src/race/race-results.ts";
+import {
+  buildRaceResultRows,
+  type RaceResultRow,
+} from "../src/race/race-results.ts";
 import { resolveSpectatorSlot } from "../src/race/spectator.ts";
 import { APP_VERSION, BUILD_CHANNEL } from "../src/version.generated.ts";
 import { checkForUpdate } from "../src/update.ts";
@@ -22,7 +25,7 @@ import { setupAssistsDialog } from "../src/ui/assists.ts";
 import { cockpitRpmOffset } from "../src/ui/cockpit-offsets.ts";
 import { setupDevMenu } from "../src/ui/dev-menu.ts";
 import { recordFrame } from "../src/ui/fps.ts";
-import { hideLoading, showLoadingFailure } from "../src/ui/loading.ts";
+import { hideLoading, showLoading, showLoadingFailure } from "../src/ui/loading.ts";
 import {
   CAR_OPTIONS,
   carsInCategory,
@@ -88,18 +91,41 @@ import type { PlayerInfo, StateMessage } from "../src/net/protocol.ts";
 import { SNAPSHOT_STATE } from "../src/types/asset-layout.ts";
 import { versionedWasmUrl } from "../src/wasm-init.ts";
 
+interface CockpitShot {
+  eye: [number, number, number];
+  target: [number, number, number];
+  fovY: number;
+}
+
+interface DriveCockpitApi {
+  beginCockpitCalibration: () => string;
+  endCockpitCalibration: () => string;
+  cockpitCamera: () => string;
+  setCockpitCamera: (shot: unknown) => string;
+  dialOffsets: () => string;
+  setDialOffset: (source: string, x: number, y: number, z: number) => string;
+  recenter: () => string;
+}
+
 declare global {
   interface Window {
     __driveViewerReady?: boolean;
     __driveViewerError?: string;
     __driveViewer?: DriveViewer;
+    __driveCockpit?: DriveCockpitApi;
     __driveAudio?: EngineSimAudio;
     __remoteAudio?: RemoteEngineAudio;
     __wheelFfb?: WheelFfb;
     __relay?: RelayClient;
     __driveContactEvents?: number;
     __aiDebug?: AiDebugHistory;
+    __driveRaceOverlay?: DriveRaceOverlayApi;
   }
+}
+
+interface DriveRaceOverlayApi {
+  showResults: () => boolean;
+  state: () => string;
 }
 
 const AUDIO_STORAGE_KEY =
@@ -111,6 +137,7 @@ checkForUpdate();
 const params = new URLSearchParams(window.location.search);
 const devMode = params.has("dev") && params.get("dev") !== "0";
 const aiDebug = params.get("aiDebug") === "1";
+const overlayTestMode = params.get("overlayTest") === "1";
 // Temporary `?aiNoWheels=1` diagnostic: freeze AI suspension travel and wheel
 // steer/spin before rendering to isolate the AI-only visual stutter.
 const aiNoWheels = params.get("aiNoWheels") === "1";
@@ -270,7 +297,7 @@ function resolveAiPace(): number {
 
 const DEFAULT_RACE_LAPS = 3;
 const MIN_RACE_LAPS = 1;
-const MAX_RACE_LAPS = 5;
+const MAX_RACE_LAPS = 10;
 
 function resolveRaceLaps(): number {
   const raw = params.get("laps");
@@ -323,6 +350,8 @@ const raceCountdown = document.querySelector<HTMLElement>("#race-countdown")!;
 const raceResults = document.querySelector<HTMLElement>("#race-results")!;
 const raceResultsRows = document.querySelector<HTMLElement>("#race-results-rows")!;
 const raceRestartButton = document.querySelector<HTMLButtonElement>("#race-results-restart")!;
+const raceOverlay = document.querySelector<HTMLCanvasElement>("#race-overlay")!;
+const raceOverlayCtx = raceOverlay.getContext("2d", { willReadFrequently: true });
 
 const CAMERA_STORAGE_KEY = BUILD_CHANNEL === "dev" ? "lapster.camera.dev.v1" : "lapster.camera.v1";
 const keys = new Set<string>();
@@ -395,6 +424,9 @@ const storedAudioPreference = loadAudioPreference();
 let audioEnabled = storedAudioPreference.enabled;
 let audioMuted = storedAudioPreference.muted;
 let audioGestureCleanup: (() => void) | null = null;
+// Dedicated start-light beeper. It owns its own tiny AudioContext so the
+// engine/remote voices are untouched.
+let startBeepAudioContext: AudioContext | null = null;
 let lastRpm = 900;
 let redlineRpm = 8_000;
 let raceSectorCount = 0;
@@ -408,6 +440,32 @@ let inputLocked = false;
 let spectatorMode = false;
 let countdownTimers: ReturnType<typeof setTimeout>[] = [];
 let resultsShown = false;
+
+type RaceOverlayCountdownStep = "1" | "2" | "3" | "4" | "5" | "GO";
+
+type RaceOverlayContent =
+  | { kind: "none" }
+  | { kind: "countdown"; step: RaceOverlayCountdownStep }
+  | { kind: "results"; rows: RaceResultRow[] };
+
+interface XrOverlayApi {
+  set_xr_overlay_texture?: (
+    width: number,
+    height: number,
+    rgba: Uint8Array,
+  ) => void;
+  set_xr_overlay_visible?: (visible: boolean) => void;
+  set_xr_overlay_anchor?: (
+    x: number,
+    y: number,
+    z: number,
+    width: number,
+    height: number,
+  ) => void;
+}
+
+let raceOverlayContent: RaceOverlayContent = { kind: "none" };
+let lastRaceOverlayKey = "none";
 let gearRatios: number[] = [3.48, 2.02, 1.39, 1.0, 0.72, 0.6];
 let maxGear = gearRatios.length;
 let autoShiftCooldown = 0;
@@ -633,6 +691,121 @@ function toggleCameraMode() {
           ? "isometric"
           : "chase",
   );
+}
+
+// T3d: per-car cockpit calibration. The console helpers write this key so the
+// chosen eye/target survives reloads without any menu UI. Mazda RX-7 first; the
+// key always uses the car pack id returned by the viewer.
+const COCKPIT_STORAGE_PREFIX = "lapster.cockpit.v1.";
+const COCKPIT_FIRST_CAR_ID = "mazda-rx7";
+
+function cockpitStorageKey(carId: string): string {
+  return `${COCKPIT_STORAGE_PREFIX}${carId}`;
+}
+
+function finiteTriple(value: unknown): [number, number, number] | null {
+  if (!Array.isArray(value) || value.length < 3) {
+    return null;
+  }
+  const triple = [Number(value[0]), Number(value[1]), Number(value[2])];
+  return triple.every((item) => Number.isFinite(item))
+    ? (triple as [number, number, number])
+    : null;
+}
+
+function parseCockpitShot(value: unknown): CockpitShot | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  const eye = finiteTriple(record.eye);
+  const target = finiteTriple(record.target);
+  const fovY = Number(record.fovY);
+  if (!eye || !target || !Number.isFinite(fovY)) {
+    return null;
+  }
+  return { eye, target, fovY };
+}
+
+function loadCockpitShot(carId: string): CockpitShot | null {
+  try {
+    const raw = localStorage.getItem(cockpitStorageKey(carId));
+    return raw ? parseCockpitShot(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCockpitShot(carId: string, shot: CockpitShot): void {
+  try {
+    localStorage.setItem(cockpitStorageKey(carId), JSON.stringify(shot));
+  } catch {
+    // Storage may be unavailable in private or embedded contexts.
+  }
+}
+
+function applyCockpitShot(target: DriveViewer, shot: CockpitShot): boolean {
+  try {
+    target.set_cockpit_camera(shot.eye, shot.target, shot.fovY);
+    return true;
+  } catch (error) {
+    console.warn("cockpit camera update failed", error);
+    return false;
+  }
+}
+
+function sub3(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+}
+
+function cross3(a: ArrayLike<number>, b: ArrayLike<number>): number[] {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function normalize3(value: ArrayLike<number>): number[] {
+  const length = Math.hypot(value[0], value[1], value[2]) || 1;
+  return [value[0] / length, value[1] / length, value[2] / length];
+}
+
+function mat4Multiply(a: ArrayLike<number>, b: ArrayLike<number>): Float32Array {
+  const out = new Float32Array(16);
+  for (let column = 0; column < 4; column += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      out[column * 4 + row] =
+        a[row] * b[column * 4] +
+        a[4 + row] * b[column * 4 + 1] +
+        a[8 + row] * b[column * 4 + 2] +
+        a[12 + row] * b[column * 4 + 3];
+    }
+  }
+  return out;
+}
+
+// Rigid scene-world -> XR local-floor transform with the cockpit eye at the
+// local-floor origin and the car's forward on local -Z. Per-eye XR view
+// matrices multiply by this so the headset pose is the cockpit camera.
+function cockpitWorldToLocal(reference: any): Float32Array {
+  const world = reference?.world ?? {};
+  const eye = (world.eye ?? [0, 0, 0]) as ArrayLike<number>;
+  const target = (world.target ?? [0, 0, -1]) as ArrayLike<number>;
+  const upIn = (world.up ?? [0, 1, 0]) as ArrayLike<number>;
+  const forward = normalize3(sub3(target, eye));
+  const right = normalize3(cross3(forward, upIn));
+  const up = cross3(right, forward);
+  const back = [-forward[0], -forward[1], -forward[2]];
+  const tx = -(right[0] * eye[0] + right[1] * eye[1] + right[2] * eye[2]);
+  const ty = -(up[0] * eye[0] + up[1] * eye[1] + up[2] * eye[2]);
+  const tz = -(back[0] * eye[0] + back[1] * eye[1] + back[2] * eye[2]);
+  return new Float32Array([
+    right[0], up[0], back[0], 0,
+    right[1], up[1], back[1], 0,
+    right[2], up[2], back[2], 0,
+    tx, ty, tz, 1,
+  ]);
 }
 
 function setNetBadge(message: string, error = false): void {
@@ -975,10 +1148,278 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
   }
 }
 
+function xrOverlayApi(): XrOverlayApi | null {
+  return (window.__driveViewer as unknown as XrOverlayApi | undefined) ?? null;
+}
+
+function setXrOverlayVisible(visible: boolean): void {
+  try {
+    xrOverlayApi()?.set_xr_overlay_visible?.(visible);
+  } catch (error) {
+    console.warn("race overlay visibility failed", error);
+  }
+}
+
+function uploadRaceOverlayTexture(): void {
+  const ctx = raceOverlayCtx;
+  const api = xrOverlayApi();
+  if (!ctx || typeof api?.set_xr_overlay_texture !== "function") {
+    return;
+  }
+  try {
+    const image = ctx.getImageData(0, 0, raceOverlay.width, raceOverlay.height);
+    api.set_xr_overlay_texture(
+      raceOverlay.width,
+      raceOverlay.height,
+      new Uint8Array(
+        image.data.buffer,
+        image.data.byteOffset,
+        image.data.byteLength,
+      ),
+    );
+  } catch (error) {
+    console.warn("race overlay texture upload failed", error);
+  }
+}
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  const rounded = ctx as CanvasRenderingContext2D & {
+    roundRect?: (
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      radii: number,
+    ) => void;
+  };
+  ctx.beginPath();
+  if (typeof rounded.roundRect === "function") {
+    rounded.roundRect(x, y, width, height, r);
+    return;
+  }
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawRaceOverlayCountdown(step: RaceOverlayCountdownStep): void {
+  const ctx = raceOverlayCtx;
+  if (!ctx) {
+    return;
+  }
+  const width = raceOverlay.width;
+  const height = raceOverlay.height;
+  ctx.clearRect(0, 0, width, height);
+
+  const green = step === "GO";
+  // Red lamps accumulate as the sequence advances: 1 -> 1 ... 5 -> 5.
+  // GO lights all five lamps green.
+  const litCount = green ? 5 : Number(step);
+  const litColor = green ? "#22c55e" : "#ef4444";
+  const housingColor = green ? "#052e16" : "#450a0a";
+  const offColor = green ? "#0b2a18" : "#2a1212";
+  const radius = 22;
+  const gap = 60;
+  const count = 5;
+  const centerX = width / 2;
+  const lampY = height / 2;
+  const span = (count - 1) * gap + radius * 2;
+  const paddingX = radius + 10;
+  const paddingY = radius + 2;
+  const boxWidth = span + paddingX * 2;
+  const boxHeight = radius * 2 + paddingY * 2;
+  const boxX = centerX - boxWidth / 2;
+  const boxY = lampY - boxHeight / 2;
+  // Fully rounded ends keep the housing a tight pill around the lamps.
+  const boxRadius = boxHeight / 2;
+
+  ctx.fillStyle = "rgba(8, 10, 13, 0.78)";
+  traceRoundedRect(ctx, boxX, boxY, boxWidth, boxHeight, boxRadius);
+  ctx.fill();
+  ctx.strokeStyle = "#3a4350";
+  ctx.lineWidth = 2;
+  traceRoundedRect(
+    ctx,
+    boxX + 1,
+    boxY + 1,
+    boxWidth - 2,
+    boxHeight - 2,
+    boxRadius - 1,
+  );
+  ctx.stroke();
+
+  for (let index = 0; index < count; index += 1) {
+    const x = centerX + (index - (count - 1) / 2) * gap;
+    ctx.beginPath();
+    ctx.arc(x, lampY, radius, 0, Math.PI * 2);
+    ctx.fillStyle = housingColor;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, lampY, radius - 5, 0, Math.PI * 2);
+    ctx.fillStyle = index < litCount ? litColor : offColor;
+    ctx.fill();
+  }
+}
+
+function drawRaceOverlayResults(rows: RaceResultRow[]): void {
+  const ctx = raceOverlayCtx;
+  if (!ctx) {
+    return;
+  }
+  const width = raceOverlay.width;
+  const height = raceOverlay.height;
+  ctx.clearRect(0, 0, width, height);
+  ctx.fillStyle = "rgba(8, 10, 13, 0.94)";
+  traceRoundedRect(ctx, 20, 12, width - 40, height - 24, 18);
+  ctx.fill();
+  ctx.strokeStyle = "#3a4350";
+  ctx.lineWidth = 2;
+  traceRoundedRect(ctx, 21, 13, width - 42, height - 26, 17);
+  ctx.stroke();
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "700 30px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText("RACE OVER", 44, 44);
+  ctx.strokeStyle = "#2a303a";
+  ctx.beginPath();
+  ctx.moveTo(44, 64);
+  ctx.lineTo(width - 44, 64);
+  ctx.stroke();
+
+  const visibleRows = rows.slice(0, 5);
+  visibleRows.forEach((row, index) => {
+    const y = 86 + index * 30;
+    if (row.name === "You") {
+      ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+      ctx.fillRect(36, y - 13, width - 72, 26);
+    }
+    ctx.font = "18px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#8f9bab";
+    ctx.textAlign = "left";
+    ctx.fillText(`P${row.position}`, 48, y);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillText(row.name, 100, y);
+    ctx.fillStyle = "#cbd5e1";
+    ctx.textAlign = "right";
+    ctx.fillText(`${row.laps} ${row.laps === 1 ? "lap" : "laps"}`, 372, y);
+    ctx.fillText(row.timeText, 468, y);
+  });
+
+  if (rows.length > visibleRows.length) {
+    ctx.fillStyle = "#8f9bab";
+    ctx.font = "14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`+${rows.length - visibleRows.length} more`, width - 48, height - 24);
+  }
+}
+
+function raceOverlayKey(content: RaceOverlayContent): string {
+  if (content.kind === "countdown") {
+    return `countdown:${content.step}`;
+  }
+  if (content.kind === "results") {
+    return `results:${content.rows
+      .map((row) => `${row.position}:${row.name}:${row.laps}:${row.timeText}`)
+      .join("|")}`;
+  }
+  return "none";
+}
+
+function applyRaceOverlay(content: RaceOverlayContent): void {
+  raceOverlayContent = content;
+  const key = raceOverlayKey(content);
+  if (key === lastRaceOverlayKey && content.kind !== "none") {
+    return;
+  }
+  lastRaceOverlayKey = key;
+
+  if (content.kind === "none") {
+    raceOverlay.hidden = true;
+    raceOverlay.dataset.state = "none";
+    raceOverlayCtx?.clearRect(0, 0, raceOverlay.width, raceOverlay.height);
+    setXrOverlayVisible(false);
+    return;
+  }
+
+  if (content.kind === "countdown") {
+    drawRaceOverlayCountdown(content.step);
+    raceOverlay.hidden = false;
+    raceOverlay.dataset.state = content.step;
+  } else {
+    drawRaceOverlayResults(content.rows);
+    // Flat race results stay in #race-results; the canvas feeds the XR quad.
+    raceOverlay.hidden = true;
+    raceOverlay.dataset.state = "results";
+  }
+  setXrOverlayVisible(true);
+  uploadRaceOverlayTexture();
+}
+
+function configureRaceOverlayAnchor(target: DriveViewer): void {
+  const api = target as unknown as XrOverlayApi & {
+    cockpit_camera?: () => string;
+  };
+  if (typeof api.set_xr_overlay_anchor !== "function") {
+    return;
+  }
+  let eye: [number, number, number] = [0, 0.55, 0];
+  let point: [number, number, number] = [0, 0.5, -1];
+  try {
+    const shot = JSON.parse(api.cockpit_camera?.() ?? "null") as {
+      eye?: number[];
+      target?: number[];
+    } | null;
+    if (shot && Array.isArray(shot.eye) && Array.isArray(shot.target)) {
+      eye = [shot.eye[0], shot.eye[1], shot.eye[2]];
+      point = [shot.target[0], shot.target[1], shot.target[2]];
+    }
+  } catch (error) {
+    console.warn("cockpit overlay anchor fallback", error);
+  }
+  const dx = point[0] - eye[0];
+  const dy = point[1] - eye[1];
+  const dz = point[2] - eye[2];
+  const length = Math.hypot(dx, dy, dz);
+  const fx = length > 1e-6 ? dx / length : 0;
+  const fy = length > 1e-6 ? dy / length : 0;
+  const fz = length > 1e-6 ? dz / length : -1;
+  try {
+    api.set_xr_overlay_anchor(
+      eye[0] + fx * 0.85,
+      eye[1] + fy * 0.85 - 0.18,
+      eye[2] + fz * 0.85,
+      0.5,
+      0.25,
+    );
+  } catch (error) {
+    console.warn("cockpit overlay anchor unavailable", error);
+  }
+}
+
 function clearRaceResults(): void {
   resultsShown = false;
   raceResults.hidden = true;
   raceResultsRows.replaceChildren();
+  applyRaceOverlay({ kind: "none" });
 }
 
 function showRaceResults(view: RaceView): void {
@@ -1013,6 +1454,7 @@ function showRaceResults(view: RaceView): void {
   }
   raceResults.hidden = false;
   resultsShown = true;
+  applyRaceOverlay({ kind: "results", rows });
 }
 
 function clearCountdownTimers(): void {
@@ -1022,30 +1464,93 @@ function clearCountdownTimers(): void {
   countdownTimers = [];
 }
 
+function ensureStartBeepAudioContext(): AudioContext | null {
+  if (!audioEnabled || audioMuted) {
+    return null;
+  }
+  try {
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctor) {
+      return null;
+    }
+    if (!startBeepAudioContext) {
+      startBeepAudioContext = new Ctor();
+    }
+    if (startBeepAudioContext.state === "suspended") {
+      // Without a gesture the browser may refuse to resume. Best effort only.
+      void startBeepAudioContext.resume().catch(() => {
+        // The beep is optional; leave the context for a later gesture.
+      });
+    }
+    return startBeepAudioContext;
+  } catch (error) {
+    console.warn("start beep audio unavailable", error);
+    return null;
+  }
+}
+
+function playStartLightBeep(green: boolean): void {
+  if (!audioEnabled || audioMuted) {
+    return;
+  }
+  const ctx = ensureStartBeepAudioContext();
+  if (!ctx) {
+    return;
+  }
+  try {
+    const now = ctx.currentTime;
+    const duration = green ? 0.45 : 0.12;
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(green ? 990 : 660, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(green ? 0.2 : 0.12, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    oscillator.connect(gain).connect(ctx.destination);
+    oscillator.start(now);
+    oscillator.stop(now + duration + 0.02);
+  } catch (error) {
+    console.warn("start light beep failed", error);
+  }
+}
+
 function runRaceCountdown(generation: number): void {
   clearCountdownTimers();
-  raceCountdown.hidden = false;
-  raceCountdown.textContent = "3";
-  const step = (delay: number, text: string) => {
+  const setStep = (step: RaceOverlayCountdownStep) => {
+    // The canvas is the visible start-light presentation; keep the DOM label
+    // in sync as hidden text for assistive tech and legacy assertions.
+    raceCountdown.hidden = true;
+    raceCountdown.textContent = step;
+    applyRaceOverlay({ kind: "countdown", step });
+    playStartLightBeep(step === "GO");
+  };
+  setStep("1");
+  const step = (delay: number, text: RaceOverlayCountdownStep) => {
     countdownTimers.push(
       setTimeout(() => {
         if (generation !== raceGeneration) {
           return;
         }
-        raceCountdown.textContent = text;
+        setStep(text);
       }, delay),
     );
   };
   step(1_000, "2");
-  step(2_000, "1");
+  step(2_000, "3");
+  step(3_000, "4");
+  step(4_000, "5");
   countdownTimers.push(
     setTimeout(() => {
       if (generation !== raceGeneration) {
         return;
       }
-      raceCountdown.textContent = "GO";
+      setStep("GO");
       void startRace(generation);
-    }, 3_000),
+    }, 5_000),
   );
   countdownTimers.push(
     setTimeout(() => {
@@ -1054,7 +1559,10 @@ function runRaceCountdown(generation: number): void {
       }
       raceCountdown.hidden = true;
       raceCountdown.textContent = "";
-    }, 3_800),
+      if (raceOverlayContent.kind === "countdown") {
+        applyRaceOverlay({ kind: "none" });
+      }
+    }, 5_800),
   );
 }
 
@@ -1737,6 +2245,29 @@ async function boot() {
   ]);
 
   resizeCanvas();
+  // T3e: build the hidden WebGL2 XR context up front. The dual viewer uses it
+  // for the external renderer, and the XRWebGLLayer wraps the same context.
+  let xrCanvas: HTMLCanvasElement | null = null;
+  let xrGl: WebGL2RenderingContext | null = null;
+  try {
+    const candidate = document.createElement("canvas");
+    candidate.width = 1024;
+    candidate.height = 768;
+    candidate.style.display = "none";
+    const gl = candidate.getContext("webgl2", {
+      xrCompatible: true,
+      alpha: false,
+      antialias: false,
+      depth: true,
+      stencil: false,
+    }) as WebGL2RenderingContext | null;
+    if (gl) {
+      xrCanvas = candidate;
+      xrGl = gl;
+    }
+  } catch (error) {
+    console.warn("[vr] WebGL2 XR canvas unavailable", error);
+  }
   status.textContent = "creating physics";
   const hasRace = trackPack.manifest.entrypoints.race != null;
   const aiCount = resolveAiCount(hasRace);
@@ -1796,15 +2327,26 @@ async function boot() {
     soloMode,
   );
   spectatorMode = spectatorSlot !== null;
-  const viewer = await DriveViewer.create(
-    canvas,
-    trackPack.bytes,
+  // Lazily attach the external/XR renderer on the first Enter VR. Keep the
+  // exact inputs `prepare_xr` needs so the page can rebuild it on demand.
+  const xrSource = {
+    trackPackBytes: trackPack.bytes,
     slotCarPacks,
     carBay,
-    storedDevTuning ?? undefined,
-    mpMode ? REMOTE_SLOTS : aiCount,
+    tuningJson: storedDevTuning ?? undefined,
+    remoteSlots: mpMode ? REMOTE_SLOTS : aiCount,
     carPaint,
     slotPaintable,
+  };
+  let viewer: DriveViewer = await DriveViewer.create(
+    canvas,
+    xrSource.trackPackBytes,
+    xrSource.slotCarPacks,
+    xrSource.carBay,
+    xrSource.tuningJson,
+    xrSource.remoteSlots,
+    xrSource.carPaint,
+    xrSource.slotPaintable,
   );
   const treeDetail = new URLSearchParams(window.location.search).get("trees");
   if (treeDetail === "high" || treeDetail === "low" || treeDetail === "cards") {
@@ -1816,6 +2358,12 @@ async function boot() {
   saveSelectedBay(carBay, categoryCars.length);
 
   const info = JSON.parse(viewer.info());
+  const cockpitCarId = info.car.id;
+  const storedCockpitShot = loadCockpitShot(cockpitCarId);
+  if (storedCockpitShot) {
+    applyCockpitShot(viewer, storedCockpitShot);
+  }
+  configureRaceOverlayAnchor(viewer);
   const initial = JSON.parse(viewer.telemetry());
   const raceView = JSON.parse(viewer.race());
   raceSectorCount =
@@ -2005,6 +2553,456 @@ async function boot() {
     localRace = true;
   }
   window.__driveViewer = driver;
+  if (overlayTestMode) {
+    // Test-only hook: exercise the real showRaceResults/overlay path without
+    // waiting for a full race distance.
+    window.__driveRaceOverlay = {
+      showResults: () => {
+        if (!raceDirector) {
+          return false;
+        }
+        showRaceResults(raceDirector.view());
+        return true;
+      },
+      state: () =>
+        raceOverlayContent.kind === "countdown"
+          ? raceOverlayContent.step
+          : raceOverlayContent.kind,
+    };
+  }
+
+  // ---- T3e: Enter VR from the current Drive state -------------------------
+  // The flat viewer boots alone. The first Enter VR attaches the external/XR
+  // renderer in place; leaving VR keeps it attached and switches the
+  // presentation back to the flat canvas.
+  const enterVrButton = document.querySelector<HTMLButtonElement>("#enter-vr")!;
+  let xrSession: any = null;
+  let xrLayer: any = null;
+  let xrRefSpace: any = null;
+  let xrActive = false;
+  // While the external/XR renderer is being built, keep the flat loop from
+  // rendering: the build does GPU work the flat presentation must not overlap.
+  // The viewer itself is now safe to query during the async build.
+  let xrBuildInProgress = false;
+  let xrFrameCount = 0;
+  let xrRecenterPending = false;
+  let xrOffsetUnsupported = false;
+  // Snapshot the flat user's presentation so XR can force the cockpit view,
+  // then restore it exactly when XR ends or fails.
+  let xrPresentationRestore: {
+    cameraMode: CameraMode;
+  } | null = null;
+
+  function saveXrPresentationState(): void {
+    xrPresentationRestore = {
+      cameraMode,
+    };
+  }
+
+  function restoreXrPresentationState(): void {
+    const restore = xrPresentationRestore;
+    if (!restore) {
+      return;
+    }
+    xrPresentationRestore = null;
+    setCameraMode(restore.cameraMode);
+  }
+
+  function setEnterVrAvailability(supported: boolean) {
+    enterVrButton.hidden = !supported;
+    enterVrButton.disabled = !supported;
+    enterVrButton.textContent = supported ? "Enter VR" : "VR unavailable";
+  }
+
+  async function refreshEnterVrAvailability(): Promise<void> {
+    const xr = (navigator as any).xr;
+    if (
+      !xr ||
+      typeof xr.isSessionSupported !== "function" ||
+      !xrCanvas ||
+      !xrGl
+    ) {
+      setEnterVrAvailability(false);
+      return;
+    }
+    try {
+      const supported = await xr.isSessionSupported("immersive-vr");
+      setEnterVrAvailability(supported);
+    } catch (error) {
+      console.warn("VR support check failed", error);
+      setEnterVrAvailability(false);
+    }
+  }
+
+  type DialTextureUpload = {
+    kind: "speedometer" | "rpm" | "gear";
+    width: number;
+    height: number;
+    rgba: Uint8Array;
+  };
+  // Page-owned textures are not part of the backend's XR sync, so keep them to
+  // re-upload after the external renderer is attached.
+  const dialTextureUploads: DialTextureUpload[] = [];
+
+  function applyDialTexture(target: DriveViewer, upload: DialTextureUpload): void {
+    if (upload.kind === "speedometer") {
+      target.set_speedometer_texture(upload.width, upload.height, upload.rgba);
+    } else if (upload.kind === "rpm") {
+      target.set_rpm_texture(upload.width, upload.height, upload.rgba);
+    } else {
+      target.set_gear_texture(upload.width, upload.height, upload.rgba);
+    }
+  }
+
+  function reapplyExternalState(): void {
+    for (const upload of dialTextureUploads) {
+      applyDialTexture(viewer, upload);
+    }
+    configureRaceOverlayAnchor(viewer);
+    uploadRaceOverlayTexture();
+  }
+
+  function setFlatRenderPaused(paused: boolean): void {
+    const target = viewer as DriveViewer & {
+      set_render_paused?: (paused: boolean) => void;
+    };
+    target.set_render_paused?.(paused);
+  }
+
+  function pauseFlatPresentation(): void {
+    setFlatRenderPaused(true);
+    viewer.set_presentation("external");
+    canvas.style.visibility = "hidden";
+    console.log(`[vr] presentation ${viewer.presentation()}`);
+  }
+
+  function resumeFlatPresentation(): void {
+    viewer.set_presentation("flat");
+    setFlatRenderPaused(false);
+    canvas.style.visibility = "";
+    console.log(`[vr] presentation ${viewer.presentation()}`);
+  }
+
+  // Shift the XR reference space so the cockpit eye sits at the current headset
+  // pose. The next frame's viewer pose is then near identity, which maps the
+  // cockpit camera to the viewer without changing the scene-world transform.
+  function applyPendingXrRecenter(frame: any): void {
+    if (!xrRecenterPending || !xrActive || !xrSession || !xrRefSpace) {
+      return;
+    }
+    if (typeof xrRefSpace.getOffsetReferenceSpace !== "function") {
+      xrRecenterPending = false;
+      if (!xrOffsetUnsupported) {
+        xrOffsetUnsupported = true;
+        console.warn(
+          "[vr] recenter unavailable: getOffsetReferenceSpace is unsupported",
+        );
+      }
+      return;
+    }
+    let pose: any = null;
+    try {
+      pose = frame.getViewerPose(xrRefSpace);
+    } catch (error) {
+      console.warn("[vr] recenter pose unavailable", error);
+    }
+    // XRViewerPose has no viewer transform; the per-view transforms carry the
+    // headset pose. Use the first view (left eye) as the recenter anchor.
+    const view =
+      Array.isArray(pose?.views) && pose.views.length > 0 ? pose.views[0] : null;
+    // getOffsetReferenceSpace takes the pose of the new origin relative to the
+    // current reference-space origin, so the viewer's current pose is the
+    // offset. Passing its inverse would move the origin the opposite way.
+    const transform = view?.transform;
+    if (!transform || !transform.matrix) {
+      // Tracking may not be ready yet; retry on the next XR frame.
+      return;
+    }
+    try {
+      xrRefSpace = xrRefSpace.getOffsetReferenceSpace(transform);
+      xrRecenterPending = false;
+      xrOffsetUnsupported = false;
+      console.log("[vr] recentered");
+    } catch (error) {
+      xrRecenterPending = false;
+      console.warn("[vr] recenter failed", error);
+    }
+  }
+
+  function requestXrRecenter(): boolean {
+    if (!xrActive || !xrSession || !xrRefSpace) {
+      return false;
+    }
+    if (typeof xrRefSpace.getOffsetReferenceSpace !== "function") {
+      if (!xrOffsetUnsupported) {
+        xrOffsetUnsupported = true;
+        console.warn(
+          "[vr] recenter unavailable: getOffsetReferenceSpace is unsupported",
+        );
+      }
+      return false;
+    }
+    xrRecenterPending = true;
+    return true;
+  }
+
+  void refreshEnterVrAvailability();
+
+  function renderXrFrame(frame: any) {
+    if (!xrLayer || !xrRefSpace) {
+      return;
+    }
+    const pose = frame.getViewerPose(xrRefSpace);
+    if (!pose || !Array.isArray(pose.views) || pose.views.length === 0) {
+      return;
+    }
+    const views = pose.views;
+    const count = Math.min(views.length, 2);
+    const reference = JSON.parse(viewer.xr_reference());
+    const worldToLocal = cockpitWorldToLocal(reference);
+    const viewports = new Float32Array(count * 4);
+    const projections = new Float32Array(count * 16);
+    const viewMatrices = new Float32Array(count * 16);
+    for (let index = 0; index < count; index += 1) {
+      const view = views[index];
+      const viewport = xrLayer.getViewport(view);
+      viewports.set(
+        [viewport.x, viewport.y, viewport.width, viewport.height],
+        index * 4,
+      );
+      projections.set(view.projectionMatrix, index * 16);
+      viewMatrices.set(
+        mat4Multiply(view.transform.inverse.matrix, worldToLocal),
+        index * 16,
+      );
+    }
+    const width = xrLayer.framebufferWidth;
+    const height = xrLayer.framebufferHeight;
+    try {
+      const state = viewer.render_xr(
+        xrLayer.framebuffer,
+        width,
+        height,
+        viewports,
+        projections,
+        viewMatrices,
+      );
+      if (xrFrameCount === 0) {
+        console.log(`[vr] layer ${width}x${height} ${state}`);
+      }
+      xrFrameCount += 1;
+    } catch (error) {
+      console.error("[vr] render failed", error);
+    }
+  }
+
+  function onXrEnd() {
+    xrActive = false;
+    xrBuildInProgress = false;
+    xrSession = null;
+    xrLayer = null;
+    xrRefSpace = null;
+    xrRecenterPending = false;
+    xrOffsetUnsupported = false;
+    void refreshEnterVrAvailability();
+    status.textContent = "ready";
+    status.className = "status ready";
+    lastFrame = performance.now() / 1000;
+    console.log("[vr] session ended");
+    restoreXrPresentationState();
+    resumeFlatPresentation();
+    scheduleFlatFrame();
+  }
+
+  const xrFrame = (time: number, frame: any) => {
+    if (!xrActive || !xrSession) {
+      return;
+    }
+    let ok = true;
+    try {
+      applyPendingXrRecenter(frame);
+      ok = stepDrive(time);
+      if (ok) {
+        renderXrFrame(frame);
+      }
+    } catch (error) {
+      fail(error);
+      ok = false;
+    }
+    if (ok && xrActive && xrSession) {
+      xrSession.requestAnimationFrame(xrFrame);
+    } else if (xrSession) {
+      void xrSession.end().catch(() => {});
+    }
+  };
+
+  async function enterVr() {
+    if (xrActive) {
+      return;
+    }
+    // Stop the flat loop before the first await so it does not render while
+    // the external renderer builds; the viewer stays safe to query meanwhile.
+    xrBuildInProgress = true;
+    enterVrButton.disabled = true;
+    showLoading("Preparing VR…");
+    status.textContent = "entering VR";
+    let session: any = null;
+    try {
+      const xr = (navigator as any).xr;
+      if (!xr) {
+        throw new Error("WebXR is unavailable");
+      }
+      if (!xrCanvas || !xrGl) {
+        throw new Error("VR needs a WebGL2 context");
+      }
+      // Session first so the browser keeps the click's transient activation.
+      // Build the external wgpu GL surface before the context is made
+      // XR-compatible, matching the eager path; making it XR-compatible first
+      // can stall adapter/surface creation.
+      session = await xr.requestSession("immersive-vr", {
+        requiredFeatures: ["local-floor"],
+      });
+      if (!viewer.has_external_renderer()) {
+        const xrRenderer = await DriveViewer.prepare_xr(
+          xrCanvas,
+          xrSource.trackPackBytes,
+          xrSource.slotCarPacks,
+          xrSource.carBay,
+          xrSource.tuningJson,
+          xrSource.remoteSlots,
+          xrSource.carPaint,
+          xrSource.slotPaintable,
+        );
+        viewer.attach_xr(xrRenderer);
+        reapplyExternalState();
+      }
+      if (typeof (xrGl as any).makeXRCompatible === "function") {
+        await (xrGl as any).makeXRCompatible();
+      }
+      const Layer = (window as any).XRWebGLLayer;
+      if (typeof Layer !== "function") {
+        throw new Error("XRWebGLLayer is unavailable");
+      }
+      const layer = new Layer(session, xrGl, {
+        alpha: false,
+        antialias: false,
+        depth: true,
+        stencil: false,
+      });
+      if ("fixedFoveation" in layer) {
+        layer.fixedFoveation = 1.0;
+      }
+      session.updateRenderState({ baseLayer: layer });
+      const refSpace = await session.requestReferenceSpace("local-floor");
+      xrSession = session;
+      xrLayer = layer;
+      xrRefSpace = refSpace;
+      xrActive = true;
+      xrFrameCount = 0;
+      xrRecenterPending = true;
+      xrOffsetUnsupported = false;
+      lastFrame = performance.now() / 1000;
+      saveXrPresentationState();
+      setCameraMode("cockpit");
+      pauseFlatPresentation();
+      // The renderer is built; hand the loop over to XR before allowing the
+      // flat path to run again.
+      xrBuildInProgress = false;
+      session.requestAnimationFrame(xrFrame);
+      session.addEventListener("end", onXrEnd, { once: true });
+      status.textContent = "VR";
+      hideLoading();
+      console.log(
+        `[vr] started ${cockpitCarId} on ${info.asset.id}; cockpit only`,
+      );
+    } catch (error) {
+      xrActive = false;
+      xrSession = null;
+      xrLayer = null;
+      xrRefSpace = null;
+      xrRecenterPending = false;
+      xrOffsetUnsupported = false;
+      if (session) {
+        try {
+          await session.end();
+        } catch {
+          // Ignore a failed cleanup.
+        }
+      }
+      await refreshEnterVrAvailability();
+      hideLoading();
+      status.textContent = "ready";
+      status.className = "status ready";
+      xrBuildInProgress = false;
+      restoreXrPresentationState();
+      resumeFlatPresentation();
+      scheduleFlatFrame();
+      throw error;
+    }
+  }
+
+  enterVrButton.addEventListener("click", () => {
+    void enterVr().catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      status.textContent = `VR: ${message}`;
+      status.className = "status error";
+      console.error("[vr] enter failed", error);
+    });
+  });
+
+  if (devMode || BUILD_CHANNEL === "dev") {
+    window.__driveCockpit = {
+      beginCockpitCalibration() {
+        setCameraMode("cockpit");
+        const current = viewer.cockpit_camera();
+        console.log(
+          `[cockpit] calibrating ${cockpitCarId} (first car: ${COCKPIT_FIRST_CAR_ID})`,
+        );
+        console.log(
+          "[cockpit] adjust with __driveCockpit.setCockpitCamera({ eye:[x,y,z], target:[x,y,z], fovY:1 })",
+        );
+        console.log(`[cockpit] current ${current}`);
+        return current;
+      },
+      endCockpitCalibration() {
+        const current = viewer.cockpit_camera();
+        console.log(`[cockpit] final ${cockpitCarId} ${current}`);
+        return current;
+      },
+      cockpitCamera() {
+        return viewer.cockpit_camera();
+      },
+      setCockpitCamera(shot: unknown) {
+        const parsed = parseCockpitShot(shot);
+        if (!parsed) {
+          throw new Error(
+            "setCockpitCamera expects { eye: [x, y, z], target: [x, y, z], fovY: number }",
+          );
+        }
+        applyCockpitShot(viewer, parsed);
+        saveCockpitShot(cockpitCarId, parsed);
+        const line = JSON.stringify(parsed);
+        console.log(`[cockpit] ${cockpitCarId} ${line}`);
+        return line;
+      },
+      dialOffsets() {
+        return viewer.cockpit_dial_offsets();
+      },
+      setDialOffset(source: string, x: number, y: number, z: number) {
+        viewer.set_cockpit_dial_offset(source, x, y, z);
+        const offsets = viewer.cockpit_dial_offsets();
+        console.log(`[cockpit] dial ${source} ${x} ${y} ${z} ${offsets}`);
+        return offsets;
+      },
+      recenter() {
+        if (!requestXrRecenter()) {
+          return xrActive ? "recenter unavailable" : "not in VR";
+        }
+        console.log("[vr] recenter requested");
+        return "recenter requested";
+      },
+    };
+  }
 
   if (spectatorSlot !== null) {
     // Follow an AI car and hide the local body; input stays locked neutral so
@@ -2060,7 +3058,15 @@ async function boot() {
       if (key === "z") queuedReverse = true;
     }
     if (key === "r") {
-      reset();
+      if (xrActive) {
+        if (event.shiftKey) {
+          reset();
+        } else {
+          requestXrRecenter();
+        }
+      } else {
+        reset();
+      }
     }
     if (key === "c") {
       toggleCameraMode();
@@ -2105,15 +3111,26 @@ async function boot() {
   });
   setupAiAudioControl();
   await Promise.all([
-    loadDialTexture("speedometer.png", (width, height, rgba) =>
-      viewer.set_speedometer_texture(width, height, rgba),
-    ),
-    loadDialTexture("rpms.png", (width, height, rgba) =>
-      viewer.set_rpm_texture(width, height, rgba),
-    ),
-    loadDialTexture("7seg.png", (width, height, rgba) =>
-      viewer.set_gear_texture(width, height, rgba),
-    ),
+    loadDialTexture("speedometer.png", (width, height, rgba) => {
+      const upload: DialTextureUpload = {
+        kind: "speedometer",
+        width,
+        height,
+        rgba,
+      };
+      dialTextureUploads.push(upload);
+      applyDialTexture(viewer, upload);
+    }),
+    loadDialTexture("rpms.png", (width, height, rgba) => {
+      const upload: DialTextureUpload = { kind: "rpm", width, height, rgba };
+      dialTextureUploads.push(upload);
+      applyDialTexture(viewer, upload);
+    }),
+    loadDialTexture("7seg.png", (width, height, rgba) => {
+      const upload: DialTextureUpload = { kind: "gear", width, height, rgba };
+      dialTextureUploads.push(upload);
+      applyDialTexture(viewer, upload);
+    }),
   ]);
   if (devMode && settings) {
     setupDevMenu(driver, {
@@ -2174,7 +3191,7 @@ async function boot() {
   status.className = "status ready";
   window.__driveViewerReady = true;
 
-  const frame = (nowMs: number) => {
+  const stepDrive = (nowMs: number): boolean => {
     const now = nowMs / 1000;
     const delta = Math.min(Math.max(now - lastFrame, 0), 0.05);
     lastFrame = now;
@@ -2395,13 +3412,32 @@ async function boot() {
         frames = 0;
         accumulated = 0;
       }
-      requestAnimationFrame(frame);
+      return true;
     } catch (error) {
       fail(error);
+      return false;
     }
   };
 
-  requestAnimationFrame(frame);
+  let flatLoopScheduled = false;
+  const scheduleFlatFrame = () => {
+    if (xrBuildInProgress || flatLoopScheduled) {
+      return;
+    }
+    flatLoopScheduled = true;
+    requestAnimationFrame(frame);
+  };
+  const frame = (nowMs: number) => {
+    flatLoopScheduled = false;
+    if (xrBuildInProgress || xrActive) {
+      return;
+    }
+    if (stepDrive(nowMs)) {
+      scheduleFlatFrame();
+    }
+  };
+
+  scheduleFlatFrame();
   requestAnimationFrame(hideLoading);
 }
 

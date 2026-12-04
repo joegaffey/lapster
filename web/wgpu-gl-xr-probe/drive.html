@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+    <meta name="color-scheme" content="dark" />
+    <title>Lapster sim-render → XRWebGLLayer full scene (T3c)</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0e14;
+        --panel: #141a24;
+        --line: #263041;
+        --text: #d7deea;
+        --muted: #8b98ab;
+        --bad: #ef6b6b;
+        --accent: #7aa2ff;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: radial-gradient(circle at 30% 0%, #16203300, var(--bg));
+        color: var(--text);
+        font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      }
+      main { max-width: 1120px; margin: 0 auto; padding: 24px; }
+      h1 { font-size: 20px; margin: 0 0 4px; }
+      p.lede { color: var(--muted); margin: 0 0 18px; max-width: 82ch; }
+      .row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+      button {
+        appearance: none;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        padding: 10px 16px;
+        border-radius: 8px;
+        font: inherit;
+        cursor: pointer;
+      }
+      button.primary { border-color: #3b5bd0; background: #1c2a52; color: #dbe4ff; }
+      button:disabled { opacity: 0.45; cursor: not-allowed; }
+      .controls { align-items: center; gap: 8px; }
+      .control-label { color: var(--muted); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; }
+      .seg { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+      .seg button { padding: 8px 12px; }
+      .seg button.active, button.active { border-color: #3b5bd0; background: #1c2a52; color: #dbe4ff; }
+      select {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        padding: 9px 12px;
+        border-radius: 8px;
+        font: inherit;
+      }
+      #mode { margin-left: auto; }
+      .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+      @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+      section {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 14px 16px;
+        min-width: 0;
+      }
+      h2 { font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+      pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .status { color: var(--muted); }
+      #error { color: var(--bad); min-height: 1.4em; margin-top: 12px; white-space: pre-wrap; }
+      .pill { display: inline-block; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+      canvas#gl { width: 100%; max-width: 480px; aspect-ratio: 2 / 1; border: 1px solid var(--line); border-radius: 8px; background: #000; }
+      canvas#preview { width: 100%; aspect-ratio: 2 / 1; border: 1px solid var(--line); border-radius: 8px; background: #000; image-rendering: pixelated; margin-top: 10px; }
+      ol { margin: 0; padding-left: 20px; color: var(--muted); }
+      li { margin-bottom: 5px; }
+      a { color: var(--accent); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Lapster <code>sim-render</code> → <code>XRWebGLLayer</code> <span class="pill">T3c</span></h1>
+      <p class="lede">
+        Full production-scene probe for the <strong>single-renderer, no-flags</strong> path.
+        It builds the production Drive scene with <code>Scene::build_garage</code> (a real
+        car pack at the loop-spline track spawn; default Mango MS7, Mazda RX-7
+        selectable), creates
+        <code>Renderer::new_external</code> (WebGL2, RGBA8, no MSAA), and renders both eye
+        viewports directly into <code>XRWebGLLayer.framebuffer</code> with grass disabled.
+        The XR local-floor origin is placed relative to the production car, so the car is
+        visible in the headset and in the flat preview. The default is <strong>Side</strong>
+        with the brighter <strong>Mango MS7</strong>; the camera buttons switch presets and
+        the car selector swaps packs. No WebGPU, no <code>XRGPUBinding</code>, no browser
+        flags. <code>?selftest=1</code> runs the headless-friendly offscreen readback check;
+        <code>?camera=</code> and <code>?car=</code> preselect the mode and car.
+        <a href="./index.html">T3b probe</a> is unchanged.
+      </p>
+      <div class="row controls">
+        <span class="control-label">Camera</span>
+        <div class="seg" role="group" aria-label="Camera mode">
+          <button class="cam" data-camera="chase" disabled>Chase</button>
+          <button class="cam active" data-camera="side" aria-pressed="true" disabled>Side</button>
+          <button class="cam" data-camera="cockpit" disabled>Cockpit</button>
+          <button class="cam" data-camera="bonnet" disabled>Bonnet</button>
+        </div>
+        <label class="control-label" for="car">Car</label>
+        <select id="car" disabled>
+          <option value="mango" selected>Mango MS7 (bright)</option>
+          <option value="mazda">Mazda RX-7</option>
+        </select>
+        <span class="pill" id="mode">camera: side · car: mango · toon=off</span>
+      </div>
+      <div class="row">
+        <button id="scenetest" class="primary" disabled>Run full-scene FBO test</button>
+        <button id="enter" disabled>Enter VR</button>
+        <button id="exit" disabled>Exit VR</button>
+      </div>
+      <div class="grid">
+        <section>
+          <h2>Capability / seam</h2>
+          <pre id="panel" class="status">Loading…</pre>
+        </section>
+        <section>
+          <h2>External frame / stats</h2>
+          <pre id="stats" class="status">Not in a session.</pre>
+          <div id="error" role="alert"></div>
+          <canvas id="gl" width="1024" height="512"></canvas>
+          <canvas id="preview" width="1024" height="512"></canvas>
+        </section>
+      </div>
+      <section style="margin-top: 16px">
+        <h2>What this proves</h2>
+        <ol>
+          <li>The page renders the production Drive <code>sim-render</code> scene (real car at the track spawn; car/track materials, textures, shadows, sky, car shader), not the style-spike scene or the T3b flat shader.</li>
+          <li>The production car is placed ahead of the XR local-floor origin; the flat self-test uses the same framing and asserts the car and absence of style-spike vegetation.</li>
+          <li>Grass is disabled at creation and reported as <code>grass=off</code> in the renderer state.</li>
+          <li>Both eyes render through the T3a no-copy external-FBO seam with zero <code>blitFramebuffer</code> calls.</li>
+          <li>The flat self-test reads back both eye viewports and requires both non-empty and different.</li>
+          <li>The XR path passes <code>layer.framebuffer</code>, per-eye viewport, <code>projectionMatrix</code>, and <code>transform.inverse.matrix</code> to the same wasm call.</li>
+        </ol>
+      </section>
+    </main>
+    <script type="module" src="./drive.js"></script>
+  </body>
+</html>

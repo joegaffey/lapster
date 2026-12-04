@@ -35,6 +35,7 @@ test("default demos use skidpad and the rx7 without url params", async ({ page }
   await expect(page.locator("#race-panel")).toBeHidden();
   await expect(page.getByTestId("race-ai")).toBeHidden();
   await expect(page.locator("#race-countdown")).toBeHidden();
+  await expect(page.locator("#race-overlay")).toBeHidden();
   await expect(page.locator("#race-results")).toBeHidden();
 
   await page.goto("/web/garage/");
@@ -83,6 +84,6 @@ test("default demos use skidpad and the rx7 without url params", async ({ page }
   }));
   expect(track.error).toBeUndefined();
   expect(track.asset).toContain("skidpad05");
-  expect(track.stats).toContain("draw calls30");
+  expect(track.stats).toContain("draw calls32");
   expect(pageErrors).toEqual([]);
 });

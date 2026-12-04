@@ -5,12 +5,20 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::json;
 use sim_types::{
-    AssetManifest, CarVisual, MeshBuffers, TextureRef, TrackCollision, TrackMetadata, TrackVisual,
+    AssetManifest, CarVisual, MeshBuffers, MeshRef, TextureRef, TrackCollision, TrackMetadata,
+    TrackVisual,
 };
 
 use crate::camera::Camera;
 
 const BACKGROUND_TERRAIN_COLOR: [f32; 3] = [0.12, 0.16, 0.22];
+
+/// Default track blend mode: soft (smoothstep) at the dirt/grass edge.
+pub const DEFAULT_TRACK_BLEND: f32 = 2.0;
+
+/// Base opacity of the racing/rubbered line. Below 1.0 so it draws through the
+/// transparent pipeline and reads as a tint on the asphalt rather than paint.
+pub const RACING_LINE_ALPHA: f32 = 0.55;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -40,6 +48,9 @@ pub struct SceneTexture {
     pub width: u32,
     pub height: u32,
     pub rgba8: Vec<u8>,
+    /// Whether the texels are sRGB-encoded colour data. Masks and other raw
+    /// data set this to false so they upload as linear `Rgba8Unorm`.
+    pub srgb: bool,
 }
 
 #[repr(C)]
@@ -64,9 +75,26 @@ pub struct MeshData {
     pub is_decal: bool,
     pub foliage: bool,
     pub billboard: bool,
+    /// Racing/rubbered line ribbon: faded edges, lower opacity, no shadows.
+    pub racing_line: bool,
     /// Runtime-only track material blend flag. Never serialized; `None` means
     /// the mesh does not use the tarmac/shoulder/grass blend.
     pub track_blend: Option<f32>,
+    /// Runtime-only imported terrain splat blend. Both the dirt and grass
+    /// meshes carry the same mask so either can sample both textures.
+    pub terrain_blend: Option<TerrainBlend>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TerrainBlend {
+    /// Texture sampled together with the mesh's base (dirt) texture.
+    pub secondary_texture: usize,
+    /// Linear world-space mask texture: 1 = grass, 0 = dirt.
+    pub mask_texture: usize,
+    /// World XZ origin of the mask.
+    pub mask_min: [f32; 2],
+    /// World-space length of one mask edge.
+    pub mask_size: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -287,6 +315,12 @@ impl Scene {
             .iter()
             .map(scene_texture)
             .collect::<Result<Vec<_>, _>>()?;
+        let terrain_plan = imported_terrain_blend(visual);
+        let terrain_mask_texture = terrain_plan.as_ref().map(|plan| {
+            let index = textures.len();
+            textures.push(build_terrain_mask(visual, plan));
+            index
+        });
         let mut meshes = Vec::with_capacity(visual.meshes.len());
         let mut stats = SceneStats {
             vertices: 0,
@@ -296,7 +330,12 @@ impl Scene {
             collision_triangles: (collision.indices.len() / 3) as u32,
         };
 
-        for (mesh_ref, buffers) in visual.meshes.iter().zip(visual.mesh_buffers.iter()) {
+        for (mesh_index, (mesh_ref, buffers)) in visual
+            .meshes
+            .iter()
+            .zip(visual.mesh_buffers.iter())
+            .enumerate()
+        {
             if buffers.positions.is_empty() || buffers.indices.is_empty() {
                 continue;
             }
@@ -309,9 +348,13 @@ impl Scene {
                         material.name.to_ascii_lowercase().contains("grass")
                     }));
             let is_tree_card = mesh_ref.name.starts_with("tree_cards");
+            let is_racing_line = mesh_ref.name.to_ascii_lowercase().contains("racing_line")
+                || material.is_some_and(|material| {
+                    material.name.to_ascii_lowercase().contains("racing_line")
+                });
             let track_blend = material
                 .is_some_and(|material| material.name.to_ascii_lowercase().contains("dither"))
-                .then_some(1.0);
+                .then_some(DEFAULT_TRACK_BLEND);
             let material_texture = material
                 .and_then(|material| material.base_color_texture)
                 .map(|index| index as usize);
@@ -323,17 +366,43 @@ impl Scene {
                     ));
                 }
             }
-            let texture = if is_grass { None } else { material_texture };
-            let grass_texture = if is_grass { material_texture } else { None };
+            let terrain_member = terrain_plan
+                .as_ref()
+                .is_some_and(|plan| plan.contains(mesh_index));
+            let (texture, grass_texture, terrain_blend) = if terrain_member {
+                let plan = terrain_plan.as_ref().expect("terrain plan");
+                (
+                    Some(plan.dirt_texture),
+                    None,
+                    Some(TerrainBlend {
+                        secondary_texture: plan.grass_texture,
+                        mask_texture: terrain_mask_texture.expect("terrain mask texture"),
+                        mask_min: plan.mask_min,
+                        mask_size: plan.mask_size,
+                    }),
+                )
+            } else {
+                (
+                    if is_grass { None } else { material_texture },
+                    if is_grass { material_texture } else { None },
+                    None,
+                )
+            };
             let outline = material.map(|material| material.outline).unwrap_or(false);
             let mut vertices = build_vertices(buffers, color);
             if is_background_terrain {
                 for vertex in &mut vertices {
                     vertex.color = BACKGROUND_TERRAIN_COLOR;
                 }
-            } else if is_grass {
+            } else if is_grass && !terrain_member {
                 for vertex in &mut vertices {
                     vertex.color = crate::grass::GRASS_GROUND_COLOR;
+                }
+            } else if terrain_member {
+                // The splat shader mixes the actual dirt/grass textures, so
+                // keep the vertex colour neutral instead of tinting one side.
+                for vertex in &mut vertices {
+                    vertex.color = [1.0, 1.0, 1.0];
                 }
             }
             for index in &buffers.indices {
@@ -361,16 +430,22 @@ impl Scene {
                 } else {
                     None
                 },
-                alpha: material
-                    .map(|material| material.base_color[3])
-                    .unwrap_or(1.0),
+                alpha: if is_racing_line {
+                    RACING_LINE_ALPHA
+                } else {
+                    material
+                        .map(|material| material.base_color[3])
+                        .unwrap_or(1.0)
+                },
                 emissive: [0.0; 3],
-                casts_static_shadow: true,
-                casts_dynamic_shadow: is_tree_card,
+                casts_static_shadow: !is_racing_line,
+                casts_dynamic_shadow: is_tree_card && !is_racing_line,
                 is_decal: false,
                 foliage: is_tree_card,
                 billboard: is_tree_card,
+                racing_line: is_racing_line,
                 track_blend,
+                terrain_blend,
             });
         }
 
@@ -387,43 +462,21 @@ impl Scene {
             }
         }
 
-        if !visual
-            .materials
+        // Imported tracks (GLB/pack) have no procedural edge markings. Derive
+        // white/yellow lines from the asphalt boundary unless the visual
+        // already carries edge-line meshes (the procedural track editor).
+        let has_edge_lines = visual
+            .meshes
             .iter()
-            .any(|material| material.name.to_ascii_lowercase().contains("dither"))
-        {
-            let fringes = edge_dither_fringes(visual);
-            for fringe in fringes {
-                let texture_index = textures.len();
-                if let Some(color) = fringe.texture_color {
-                    textures.push(SceneTexture {
-                        width: 1,
-                        height: 1,
-                        rgba8: vec![color[0], color[1], color[2], 255],
-                    });
-                } else {
-                    textures.push(dither_texture(fringe.color));
+            .any(|mesh| mesh.name.to_ascii_lowercase().starts_with("edge_line_"));
+        if !has_edge_lines {
+            if let Some((white, yellow)) = imported_asphalt_edge_meshes(visual) {
+                for mesh in [white, yellow] {
+                    stats.vertices += mesh.vertices.len() as u32;
+                    stats.triangles += (mesh.indices.len() / 3) as u32;
+                    stats.draw_calls += 1;
+                    meshes.push(mesh);
                 }
-                stats.vertices += fringe.vertices.len() as u32;
-                stats.triangles += (fringe.indices.len() / 3) as u32;
-                stats.draw_calls += 1;
-                meshes.push(MeshData {
-                    name: fringe.name,
-                    vertices: fringe.vertices,
-                    indices: fringe.indices,
-                    model: Mat4::IDENTITY,
-                    texture: Some(texture_index),
-                    grass_texture: None,
-                    outline: None,
-                    alpha: 1.0,
-                    emissive: [0.0; 3],
-                    casts_static_shadow: false,
-                    casts_dynamic_shadow: false,
-                    is_decal: false,
-                    foliage: false,
-                    billboard: false,
-                    track_blend: fringe.track_blend,
-                });
             }
         }
 
@@ -716,307 +769,10 @@ fn background_mountains(manifest: &AssetManifest) -> Option<MeshData> {
         is_decal: false,
         foliage: false,
         billboard: false,
+        racing_line: false,
         track_blend: None,
+        terrain_blend: None,
     })
-}
-
-fn surface_priority(name: &str) -> Option<u8> {
-    match name.strip_prefix("surface_").unwrap_or(name) {
-        "asphalt" => Some(3),
-        "dirt" => Some(2),
-        "grass" => Some(1),
-        _ => None,
-    }
-}
-
-fn position_key(position: [f32; 3]) -> [i64; 3] {
-    [
-        (position[0] * 1000.0).round() as i64,
-        (position[1] * 1000.0).round() as i64,
-        (position[2] * 1000.0).round() as i64,
-    ]
-}
-
-type EdgeKey = (i64, i64, i64, i64, i64, i64);
-
-fn edge_key(a: [f32; 3], b: [f32; 3]) -> EdgeKey {
-    let first = position_key(a);
-    let second = position_key(b);
-    if first <= second {
-        (
-            first[0], first[1], first[2], second[0], second[1], second[2],
-        )
-    } else {
-        (
-            second[0], second[1], second[2], first[0], first[1], first[2],
-        )
-    }
-}
-
-struct EdgeSides {
-    a: [f32; 3],
-    b: [f32; 3],
-    thirds: HashMap<usize, [f32; 3]>,
-}
-
-fn linear_to_srgb(value: f32) -> f32 {
-    let clamped = value.clamp(0.0, 1.0);
-    if clamped <= 0.003_130_8 {
-        clamped * 12.92
-    } else {
-        1.055 * clamped.powf(1.0 / 2.4) - 0.055
-    }
-}
-
-#[allow(clippy::chunks_exact_to_as_chunks)]
-fn material_average_color(visual: &TrackVisual, material_index: usize) -> [u8; 3] {
-    let Some(material) = visual.materials.get(material_index) else {
-        return [255, 255, 255];
-    };
-    if let Some(texture) = material
-        .base_color_texture
-        .and_then(|index| visual.textures.get(index as usize))
-    {
-        if !texture.rgba8.is_empty() {
-            let mut sum = [0u64; 3];
-            let pixels = texture.rgba8.len() / 4;
-            for pixel in texture.rgba8.chunks_exact(4) {
-                sum[0] += pixel[0] as u64;
-                sum[1] += pixel[1] as u64;
-                sum[2] += pixel[2] as u64;
-            }
-            let pixels = pixels.max(1) as u64;
-            return [
-                (sum[0] / pixels) as u8,
-                (sum[1] / pixels) as u8,
-                (sum[2] / pixels) as u8,
-            ];
-        }
-    }
-    let color = material_color(visual, material_index);
-    [
-        (linear_to_srgb(color[0]) * 255.0).round() as u8,
-        (linear_to_srgb(color[1]) * 255.0).round() as u8,
-        (linear_to_srgb(color[2]) * 255.0).round() as u8,
-    ]
-}
-
-struct DitherFringe {
-    name: String,
-    vertices: Vec<MeshVertex>,
-    indices: Vec<u32>,
-    color: [u8; 3],
-    texture_color: Option<[u8; 3]>,
-    track_blend: Option<f32>,
-}
-
-const DITHER_STRIP_HALF_WIDTH: f32 = 0.3;
-const DITHER_FALLBACK_WIDTH: f32 = 0.45;
-const DITHER_LIFT: f32 = 0.02;
-const DITHER_ASPHALT_DIRT_UV: [f32; 2] = [2.96, 3.04];
-const DITHER_DIRT_GRASS_UV: [f32; 2] = [3.81, 3.91];
-
-fn srgb_byte_to_linear(value: u8) -> f32 {
-    let value = f32::from(value) / 255.0;
-    if value <= 0.04045 {
-        value / 12.92
-    } else {
-        ((value + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-#[allow(clippy::chunks_exact_to_as_chunks)]
-fn edge_dither_fringes(visual: &TrackVisual) -> Vec<DitherFringe> {
-    let mut surfaces = Vec::new();
-    for (mesh_ref, buffers) in visual.meshes.iter().zip(visual.mesh_buffers.iter()) {
-        let Some(priority) = surface_priority(&mesh_ref.name) else {
-            continue;
-        };
-        if buffers.positions.is_empty() || buffers.indices.is_empty() {
-            continue;
-        }
-        surfaces.push((
-            mesh_ref.name.clone(),
-            buffers,
-            priority,
-            material_average_color(visual, mesh_ref.material as usize),
-        ));
-    }
-    if surfaces.len() < 2 {
-        return Vec::new();
-    }
-    let mut edges: HashMap<EdgeKey, EdgeSides> = HashMap::new();
-    for (surface_index, (_, buffers, _, _)) in surfaces.iter().enumerate() {
-        for triangle in buffers.indices.chunks_exact(3) {
-            let indices = [
-                triangle[0] as usize,
-                triangle[1] as usize,
-                triangle[2] as usize,
-            ];
-            for edge in 0..3 {
-                let a = indices[edge];
-                let b = indices[(edge + 1) % 3];
-                let c = indices[(edge + 2) % 3];
-                let a_position = buffers.positions[a];
-                let b_position = buffers.positions[b];
-                let key = edge_key(a_position, b_position);
-                let entry = edges.entry(key).or_insert_with(|| EdgeSides {
-                    a: a_position,
-                    b: b_position,
-                    thirds: HashMap::new(),
-                });
-                entry
-                    .thirds
-                    .entry(surface_index)
-                    .or_insert(buffers.positions[c]);
-            }
-        }
-    }
-
-    let mut groups: HashMap<(usize, usize), DitherFringe> = HashMap::new();
-    for sides in edges.values() {
-        let candidates = sides.thirds.iter().collect::<Vec<_>>();
-        for first in 0..candidates.len() {
-            for second in (first + 1)..candidates.len() {
-                let (first_index, first_third) = candidates[first];
-                let (second_index, second_third) = candidates[second];
-                let first_priority = surfaces[*first_index].2;
-                let second_priority = surfaces[*second_index].2;
-                let (source, target, target_third) = if first_priority > second_priority {
-                    (*first_index, *second_index, *second_third)
-                } else if second_priority > first_priority {
-                    (*second_index, *first_index, *first_third)
-                } else {
-                    continue;
-                };
-                let a = Vec3::from_array(sides.a);
-                let b = Vec3::from_array(sides.b);
-                let midpoint = (a + b) * 0.5;
-                let edge = Vec3::new(b.x - a.x, 0.0, b.z - a.z);
-                let toward = Vec3::from_array(target_third) - midpoint;
-                let toward = Vec3::new(toward.x, 0.0, toward.z);
-                if edge.length_squared() < 1e-8 || toward.length_squared() < 1e-8 {
-                    continue;
-                }
-                let mut direction = Vec3::new(-edge.z, 0.0, edge.x);
-                if direction.dot(toward) < 0.0 {
-                    direction = -direction;
-                }
-                let direction = direction.normalize();
-                let lift = Vec3::Y * DITHER_LIFT;
-                let supported_band = match (surfaces[source].2, surfaces[target].2) {
-                    (3, 2) => Some((DITHER_ASPHALT_DIRT_UV, target)),
-                    (2, 1) => Some((DITHER_DIRT_GRASS_UV, source)),
-                    _ => None,
-                };
-                let (
-                    dirt_surface,
-                    uv_inner,
-                    uv_outer,
-                    texture_color,
-                    vertex_color,
-                    track_blend,
-                    centered,
-                ) = if let Some((uv, dirt_surface)) = supported_band {
-                    let dirt = surfaces[dirt_surface].3.map(srgb_byte_to_linear);
-                    let texel = surfaces[source].3.map(srgb_byte_to_linear);
-                    let vertex_color = [
-                        (dirt[0] / (0.75 + 0.25 * texel[0])).clamp(0.0, 1.0),
-                        (dirt[1] / (0.75 + 0.25 * texel[1])).clamp(0.0, 1.0),
-                        (dirt[2] / (0.75 + 0.25 * texel[2])).clamp(0.0, 1.0),
-                    ];
-                    (
-                        dirt_surface,
-                        uv[0],
-                        uv[1],
-                        Some(surfaces[source].3),
-                        vertex_color,
-                        Some(1.0),
-                        true,
-                    )
-                } else {
-                    (source, 0.0, 0.0, None, [1.0, 1.0, 1.0], None, false)
-                };
-                let points = if centered {
-                    let inner_side = -direction * DITHER_STRIP_HALF_WIDTH;
-                    let outer_side = direction * DITHER_STRIP_HALF_WIDTH;
-                    [
-                        a + inner_side + lift,
-                        b + inner_side + lift,
-                        b + outer_side + lift,
-                        a + outer_side + lift,
-                    ]
-                } else {
-                    [
-                        a + lift,
-                        b + lift,
-                        b + direction * DITHER_FALLBACK_WIDTH + lift,
-                        a + direction * DITHER_FALLBACK_WIDTH + lift,
-                    ]
-                };
-                let face_normal = (points[1] - points[0]).cross(points[2] - points[0]);
-                let order = if face_normal.y >= 0.0 {
-                    [0u32, 1, 2, 0, 2, 3]
-                } else {
-                    [0u32, 2, 1, 0, 3, 2]
-                };
-                let key = (source, target);
-                let group_color = if centered {
-                    surfaces[dirt_surface].3
-                } else {
-                    surfaces[source].3
-                };
-                let fringe = groups.entry(key).or_insert_with(|| DitherFringe {
-                    name: format!("dither_{}_to_{}", surfaces[source].0, surfaces[target].0),
-                    vertices: Vec::new(),
-                    indices: Vec::new(),
-                    color: group_color,
-                    texture_color,
-                    track_blend,
-                });
-                let base = fringe.vertices.len() as u32;
-                for (index, point) in points.into_iter().enumerate() {
-                    let uv = if centered {
-                        let uv_y = if index < 2 { uv_inner } else { uv_outer };
-                        [point.x / 7.0, uv_y]
-                    } else {
-                        [point.x / 1.5, point.z / 1.5]
-                    };
-                    fringe.vertices.push(MeshVertex {
-                        position: point.to_array(),
-                        normal: [0.0, 1.0, 0.0],
-                        color: vertex_color,
-                        uv,
-                        wind: [0.0, 0.0],
-                    });
-                }
-                fringe
-                    .indices
-                    .extend(order.into_iter().map(|index| base + index));
-            }
-        }
-    }
-    groups.into_values().collect()
-}
-
-fn dither_texture(color: [u8; 3]) -> SceneTexture {
-    let size = 64u32;
-    let mut rgba8 = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let hash = (x / 2)
-                .wrapping_mul(0x9e37_79b1)
-                .wrapping_add((y / 2).wrapping_mul(0x85eb_ca77))
-                ^ 0x27d4_eb2f;
-            let alpha = if hash % 5 < 2 { 0 } else { 255 };
-            rgba8.extend_from_slice(&[color[0], color[1], color[2], alpha]);
-        }
-    }
-    SceneTexture {
-        width: size,
-        height: size,
-        rgba8,
-    }
 }
 
 pub(crate) fn build_vertices(buffers: &MeshBuffers, color: [f32; 3]) -> Vec<MeshVertex> {
@@ -1057,6 +813,7 @@ pub(crate) fn scene_texture(texture: &TextureRef) -> Result<SceneTexture, String
         width: texture.width,
         height: texture.height,
         rgba8: texture.rgba8.clone(),
+        srgb: true,
     })
 }
 
@@ -1110,6 +867,647 @@ pub(crate) fn build_outline(buffers: &MeshBuffers) -> Option<OutlineMesh> {
         vertices: welded,
         indices,
     })
+}
+
+const IMPORTED_EDGE_LINE_LIFT: f32 = 0.025;
+// Same tight inset/width as the procedural track-editor lines.
+const IMPORTED_EDGE_LINE_INSET: f32 = 0.05;
+const IMPORTED_EDGE_LINE_WIDTH: f32 = 0.14;
+const IMPORTED_EDGE_LINE_WHITE_COLOR: [f32; 3] = [0.92, 0.92, 0.92];
+const IMPORTED_EDGE_LINE_YELLOW_COLOR: [f32; 3] = [0.95, 0.78, 0.12];
+
+struct EdgeLineMesh {
+    name: &'static str,
+    vertices: Vec<MeshVertex>,
+    indices: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AsphaltEdge {
+    centroid: Vec3,
+    normal: Vec3,
+    count: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BoundaryEdge {
+    a_index: u32,
+    b_index: u32,
+    a: Vec3,
+    b: Vec3,
+    inward: Vec3,
+    normal: Vec3,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EdgeBand {
+    inner: f32,
+    outer: f32,
+    color: [f32; 3],
+}
+
+fn is_asphalt_surface(visual: &TrackVisual, mesh: &MeshRef) -> bool {
+    if mesh.name.to_ascii_lowercase().contains("asphalt") {
+        return true;
+    }
+    visual
+        .materials
+        .get(mesh.material as usize)
+        .is_some_and(|material| material.name.to_ascii_lowercase().contains("asphalt"))
+}
+
+fn welded_position_key(position: [f32; 3]) -> [i64; 3] {
+    [
+        (position[0] * 1000.0).round() as i64,
+        (position[1] * 1000.0).round() as i64,
+        (position[2] * 1000.0).round() as i64,
+    ]
+}
+
+/// Build one thin line per imported asphalt boundary side: white on the left,
+/// yellow on the right. Boundary edges are welded across every asphalt mesh so
+/// seams between adjacent asphalt meshes do not produce interior lines.
+///
+/// Boundary edges are traced into loops. Each loop is oriented so the asphalt
+/// lies to the left of travel; its signed area in XZ then distinguishes the
+/// two sides. The convention is negative (clockwise, outer/left boundary) ->
+/// white, positive (counter-clockwise, inner/right boundary) -> yellow, which
+/// yields white-left/yellow-right for a standard counter-clockwise circuit.
+/// Open loops use the same signed-area fallback with an implicit closing edge,
+/// so every boundary edge still yields exactly one colour instead of a
+/// white+yellow pair.
+#[allow(clippy::chunks_exact_to_as_chunks)]
+fn imported_asphalt_edge_meshes(visual: &TrackVisual) -> Option<(MeshData, MeshData)> {
+    let mut welded: Vec<Vec3> = Vec::new();
+    let mut weld_map: HashMap<[i64; 3], u32> = HashMap::new();
+    let mut edges: HashMap<(u32, u32), AsphaltEdge> = HashMap::new();
+
+    for (mesh, buffers) in visual.meshes.iter().zip(visual.mesh_buffers.iter()) {
+        if !is_asphalt_surface(visual, mesh) || buffers.indices.len() < 3 {
+            continue;
+        }
+        let mut remap = Vec::with_capacity(buffers.positions.len());
+        for position in &buffers.positions {
+            let key = welded_position_key(*position);
+            let index = *weld_map.entry(key).or_insert_with(|| {
+                welded.push(Vec3::from_array(*position));
+                (welded.len() - 1) as u32
+            });
+            remap.push(index);
+        }
+        for triangle in buffers.indices.chunks_exact(3) {
+            let (Some(&ia), Some(&ib), Some(&ic)) = (
+                remap.get(triangle[0] as usize),
+                remap.get(triangle[1] as usize),
+                remap.get(triangle[2] as usize),
+            ) else {
+                continue;
+            };
+            if ia == ib || ib == ic || ia == ic {
+                continue;
+            }
+            let a = welded[ia as usize];
+            let b = welded[ib as usize];
+            let c = welded[ic as usize];
+            let normal = (b - a).cross(c - a);
+            if normal.length_squared() < 1e-12 {
+                continue;
+            }
+            let normal = normal.normalize();
+            let centroid = (a + b + c) / 3.0;
+            for (from, to) in [(ia, ib), (ib, ic), (ic, ia)] {
+                let key = if from < to { (from, to) } else { (to, from) };
+                edges
+                    .entry(key)
+                    .and_modify(|edge| edge.count += 1)
+                    .or_insert(AsphaltEdge {
+                        centroid,
+                        normal,
+                        count: 1,
+                    });
+            }
+        }
+    }
+
+    // Deterministic boundary ordering: HashMap iteration order must not leak
+    // into loop tracing or open-loop fallback decisions.
+    let mut boundary_keys: Vec<(u32, u32)> = edges
+        .iter()
+        .filter(|(_, edge)| edge.count == 1)
+        .map(|(key, _)| *key)
+        .collect();
+    boundary_keys.sort_unstable();
+
+    let mut boundary: Vec<BoundaryEdge> = Vec::new();
+    let mut adjacency: HashMap<u32, Vec<usize>> = HashMap::new();
+    for key in boundary_keys {
+        let edge = &edges[&key];
+        let a = welded[key.0 as usize];
+        let b = welded[key.1 as usize];
+        let along = b - a;
+        let length = along.length();
+        if length < 1e-4 {
+            continue;
+        }
+        let along = along / length;
+        let midpoint = (a + b) * 0.5;
+        let toward_center = edge.centroid - midpoint;
+        let inward = toward_center - along * toward_center.dot(along);
+        if inward.length_squared() < 1e-8 {
+            continue;
+        }
+        let inward = inward.normalize();
+        // The raw triangle normal may face down; point it up for shading.
+        let normal = if edge.normal.y < 0.0 {
+            -edge.normal
+        } else {
+            edge.normal
+        };
+        let id = boundary.len();
+        boundary.push(BoundaryEdge {
+            a_index: key.0,
+            b_index: key.1,
+            a,
+            b,
+            inward,
+            normal,
+        });
+        adjacency.entry(key.0).or_default().push(id);
+        adjacency.entry(key.1).or_default().push(id);
+    }
+
+    if boundary.is_empty() {
+        return None;
+    }
+
+    let mut white = EdgeLineMesh {
+        name: "edge_line_white",
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    let mut yellow = EdgeLineMesh {
+        name: "edge_line_yellow",
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+
+    let mut visited = vec![false; boundary.len()];
+    for start in 0..boundary.len() {
+        if visited[start] {
+            continue;
+        }
+
+        let mut loop_edges: Vec<(usize, Vec3, Vec3)> = Vec::new();
+        let mut current_edge = start;
+        let mut current_vertex = boundary[start].a_index;
+        let start_vertex = current_vertex;
+        let mut closed = false;
+        loop {
+            if visited[current_edge] || loop_edges.len() > boundary.len() {
+                break;
+            }
+            visited[current_edge] = true;
+            let edge = &boundary[current_edge];
+            let (to, from_pos, to_pos) = if edge.a_index == current_vertex {
+                (edge.b_index, edge.a, edge.b)
+            } else {
+                (edge.a_index, edge.b, edge.a)
+            };
+            loop_edges.push((current_edge, from_pos, to_pos));
+            if to == start_vertex {
+                closed = true;
+                break;
+            }
+            let next = adjacency
+                .get(&to)
+                .and_then(|incident| incident.iter().copied().filter(|id| !visited[*id]).min());
+            let Some(next) = next else {
+                break;
+            };
+            current_edge = next;
+            current_vertex = to;
+        }
+
+        // Orient the loop so the asphalt is on the left of travel. This makes
+        // the signed area independent of the arbitrary trace start/direction.
+        let mut score = 0.0;
+        for (id, from, to) in &loop_edges {
+            let direction = (*to - *from).normalize_or_zero();
+            let left = Vec3::new(direction.z, 0.0, -direction.x);
+            score += boundary[*id].inward.dot(left);
+        }
+        if score < 0.0 {
+            loop_edges.reverse();
+            for edge in &mut loop_edges {
+                std::mem::swap(&mut edge.1, &mut edge.2);
+            }
+        }
+
+        let mut points: Vec<Vec3> = loop_edges.iter().map(|(_, from, _)| *from).collect();
+        if !closed {
+            if let Some((_, _, last)) = loop_edges.last() {
+                points.push(*last);
+            }
+        }
+        let mut area = 0.0;
+        for index in 0..points.len() {
+            let a = points[index];
+            let b = points[(index + 1) % points.len()];
+            area += a.x * b.z - b.x * a.z;
+        }
+
+        let (target, color) = if area >= 0.0 {
+            (&mut yellow, IMPORTED_EDGE_LINE_YELLOW_COLOR)
+        } else {
+            (&mut white, IMPORTED_EDGE_LINE_WHITE_COLOR)
+        };
+        for (id, _, _) in &loop_edges {
+            let edge = &boundary[*id];
+            append_edge_band(
+                target,
+                edge.a,
+                edge.b,
+                edge.inward,
+                edge.normal,
+                EdgeBand {
+                    inner: IMPORTED_EDGE_LINE_INSET,
+                    outer: IMPORTED_EDGE_LINE_INSET + IMPORTED_EDGE_LINE_WIDTH,
+                    color,
+                },
+            );
+        }
+    }
+
+    Some((into_edge_mesh_data(white), into_edge_mesh_data(yellow)))
+}
+
+fn append_edge_band(
+    mesh: &mut EdgeLineMesh,
+    a: Vec3,
+    b: Vec3,
+    inward: Vec3,
+    normal: Vec3,
+    band: EdgeBand,
+) {
+    let lift = Vec3::Y * IMPORTED_EDGE_LINE_LIFT;
+    let normal = normal.to_array();
+    let base = mesh.vertices.len() as u32;
+    for (point, offset) in [
+        (a, band.inner),
+        (b, band.inner),
+        (a, band.outer),
+        (b, band.outer),
+    ] {
+        let position = point + inward * offset + lift;
+        mesh.vertices.push(MeshVertex {
+            position: position.to_array(),
+            normal,
+            color: band.color,
+            uv: [0.0, 0.0],
+            wind: [0.0, 0.0],
+        });
+    }
+    mesh.indices
+        .extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+}
+
+fn into_edge_mesh_data(mesh: EdgeLineMesh) -> MeshData {
+    MeshData {
+        name: mesh.name.to_string(),
+        vertices: mesh.vertices,
+        indices: mesh.indices,
+        model: Mat4::IDENTITY,
+        texture: None,
+        grass_texture: None,
+        outline: None,
+        alpha: 1.0,
+        emissive: [0.0; 3],
+        casts_static_shadow: false,
+        casts_dynamic_shadow: false,
+        is_decal: false,
+        foliage: false,
+        billboard: false,
+        racing_line: false,
+        track_blend: None,
+        terrain_blend: None,
+    }
+}
+
+/// Imported terrain mask resolution target in world metres per texel.
+const TERRAIN_MASK_METERS_PER_PIXEL: f32 = 0.25;
+const TERRAIN_MASK_MIN_SIZE: u32 = 512;
+const TERRAIN_MASK_MAX_SIZE: u32 = 2048;
+/// Blur sigma for the dirt/grass transition, matching the lab's default.
+const TERRAIN_BLEND_WIDTH_METERS: f32 = 0.7;
+
+#[derive(Debug, Clone)]
+struct ImportedTerrainBlend {
+    dirt_texture: usize,
+    grass_texture: usize,
+    dirt_meshes: Vec<usize>,
+    grass_meshes: Vec<usize>,
+    mask_min: [f32; 2],
+    mask_size: f32,
+}
+
+impl ImportedTerrainBlend {
+    fn contains(&self, mesh_index: usize) -> bool {
+        self.dirt_meshes.contains(&mesh_index) || self.grass_meshes.contains(&mesh_index)
+    }
+}
+
+fn surface_matches(visual: &TrackVisual, mesh: &MeshRef, needle: &str) -> bool {
+    if mesh.name.to_ascii_lowercase().contains(needle) {
+        return true;
+    }
+    visual
+        .materials
+        .get(mesh.material as usize)
+        .is_some_and(|material| material.name.to_ascii_lowercase().contains(needle))
+}
+
+/// Find imported dirt/grass surface pairs and their bounds. Returns `None`
+/// unless both surfaces exist and each carries a base-colour texture to blend.
+fn imported_terrain_blend(visual: &TrackVisual) -> Option<ImportedTerrainBlend> {
+    let mut dirt_texture = None;
+    let mut grass_texture = None;
+    let mut dirt_meshes = Vec::new();
+    let mut grass_meshes = Vec::new();
+    let mut min_x = f32::INFINITY;
+    let mut min_z = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+
+    for (mesh_index, (mesh, buffers)) in visual
+        .meshes
+        .iter()
+        .zip(visual.mesh_buffers.iter())
+        .enumerate()
+    {
+        if buffers.positions.is_empty() {
+            continue;
+        }
+        let is_background_terrain = mesh.name.to_ascii_lowercase().contains("0grassext");
+        let is_dirt = surface_matches(visual, mesh, "dirt");
+        let is_grass = !is_background_terrain && surface_matches(visual, mesh, "grass");
+        if is_dirt == is_grass {
+            continue;
+        }
+        let Some(texture) = visual
+            .materials
+            .get(mesh.material as usize)
+            .and_then(|material| material.base_color_texture)
+            .map(|index| index as usize)
+        else {
+            continue;
+        };
+        if texture >= visual.textures.len() {
+            continue;
+        }
+        if is_dirt {
+            dirt_texture.get_or_insert(texture);
+            dirt_meshes.push(mesh_index);
+        } else {
+            grass_texture.get_or_insert(texture);
+            grass_meshes.push(mesh_index);
+        }
+        for position in &buffers.positions {
+            min_x = min_x.min(position[0]);
+            min_z = min_z.min(position[2]);
+            max_x = max_x.max(position[0]);
+            max_z = max_z.max(position[2]);
+        }
+    }
+
+    let dirt_texture = dirt_texture?;
+    let grass_texture = grass_texture?;
+    if dirt_meshes.is_empty()
+        || grass_meshes.is_empty()
+        || !min_x.is_finite()
+        || !min_z.is_finite()
+        || !max_x.is_finite()
+        || !max_z.is_finite()
+    {
+        return None;
+    }
+    let mask_size = (max_x - min_x).max(max_z - min_z).max(1e-3);
+    Some(ImportedTerrainBlend {
+        dirt_texture,
+        grass_texture,
+        dirt_meshes,
+        grass_meshes,
+        mask_min: [min_x, min_z],
+        mask_size,
+    })
+}
+
+/// Rasterise the dirt/grass split into a linear world-space mask and blur the
+/// seam. Deterministic: mesh order, pixel order and the mask are fixed.
+fn build_terrain_mask(visual: &TrackVisual, plan: &ImportedTerrainBlend) -> SceneTexture {
+    let resolution = ((plan.mask_size / TERRAIN_MASK_METERS_PER_PIXEL).round() as u32)
+        .clamp(TERRAIN_MASK_MIN_SIZE, TERRAIN_MASK_MAX_SIZE);
+    let mut mask = vec![0.0f32; (resolution * resolution) as usize];
+    // Grass first, then dirt so a shared boundary resolves to the dirt side,
+    // mirroring the lab's paint order before the blur.
+    for (value, meshes) in [(1.0, &plan.grass_meshes), (0.0, &plan.dirt_meshes)] {
+        for &mesh_index in meshes {
+            if let Some(buffers) = visual.mesh_buffers.get(mesh_index) {
+                rasterize_terrain_surface(&mut mask, resolution, plan, buffers, value);
+            }
+        }
+    }
+    let meters_per_pixel = plan.mask_size / resolution as f32;
+    let sigma = TERRAIN_BLEND_WIDTH_METERS / meters_per_pixel.max(1e-6);
+    blur_terrain_mask(&mut mask, resolution as usize, sigma);
+    let mut rgba8 = Vec::with_capacity(mask.len() * 4);
+    let row = resolution as usize;
+    for (index, value) in mask.into_iter().enumerate() {
+        let px = (index % row) as f32;
+        let py = (index / row) as f32;
+        let world_x = plan.mask_min[0] + (px + 0.5) * meters_per_pixel;
+        let world_z = plan.mask_min[1] + (py + 0.5) * meters_per_pixel;
+        let [macro_noise, stroke, dry] = terrain_painterly_channels(world_x, world_z);
+        let r = to_unorm8(value);
+        let g = to_unorm8(macro_noise);
+        let b = to_unorm8(stroke);
+        let a = to_unorm8(dry);
+        rgba8.extend_from_slice(&[r, g, b, a]);
+    }
+    SceneTexture {
+        width: resolution,
+        height: resolution,
+        rgba8,
+        srgb: false,
+    }
+}
+
+fn to_unorm8(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Deterministic integer hash used by the CPU value noise below. No external
+/// dependency and no randomised seed: the same world position always maps to
+/// the same painterly channels.
+fn terrain_hash(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
+        ^ (y as u32).wrapping_mul(0x1656_67b1)
+        ^ seed.wrapping_mul(0x9e37_79b9);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^= h >> 16;
+    (h & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
+/// Bilinear value noise with smoothstep interpolation in world space.
+fn terrain_value_noise(x: f32, z: f32, seed: u32) -> f32 {
+    let xi = x.floor();
+    let zi = z.floor();
+    let fx = x - xi;
+    let fz = z - zi;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uz = fz * fz * (3.0 - 2.0 * fz);
+    let x0 = xi as i32;
+    let z0 = zi as i32;
+    let a = terrain_hash(x0, z0, seed);
+    let b = terrain_hash(x0 + 1, z0, seed);
+    let c = terrain_hash(x0, z0 + 1, seed);
+    let d = terrain_hash(x0 + 1, z0 + 1, seed);
+    let top = a + (b - a) * ux;
+    let bottom = c + (d - c) * ux;
+    top + (bottom - top) * uz
+}
+
+/// Painterly channels stored next to the blurred dirt/grass weight:
+/// macro noise, an anisotropic stroke signal, and a combined dry/ochre signal.
+///
+/// The stroke frame uses a fixed rotated world-space direction, not the track
+/// direction, so the pattern reads as terrain paint rather than mowing lines.
+fn terrain_painterly_channels(world_x: f32, world_z: f32) -> [f32; 3] {
+    // Fixed unit direction ~36.9 degrees in world XZ.
+    const ALONG_X: f32 = 0.8;
+    const ALONG_Z: f32 = 0.6;
+    let along = world_x * ALONG_X + world_z * ALONG_Z;
+    let across = -world_x * ALONG_Z + world_z * ALONG_X;
+    let macro_noise = terrain_value_noise(world_x * 0.035, world_z * 0.035, 0x51ed_2701);
+    let stroke_raw = terrain_value_noise(along * 0.045, across * 0.42, 0xb529_7a4d);
+    let stroke = (0.5 + (stroke_raw - 0.5) * 1.6).clamp(0.0, 1.0);
+    let fine = terrain_value_noise(world_x * 1.1, world_z * 1.1, 0x68e3_1da4);
+    let dry = (macro_noise * 0.50 + stroke * 0.32 + fine * 0.18).clamp(0.0, 1.0);
+    [macro_noise, stroke, dry]
+}
+
+fn rasterize_terrain_surface(
+    mask: &mut [f32],
+    resolution: u32,
+    plan: &ImportedTerrainBlend,
+    buffers: &MeshBuffers,
+    value: f32,
+) {
+    let resolution_f = resolution as f32;
+    let size = plan.mask_size.max(1e-6);
+    let to_pixel = |position: [f32; 3]| {
+        (
+            (position[0] - plan.mask_min[0]) / size * resolution_f,
+            (position[2] - plan.mask_min[1]) / size * resolution_f,
+        )
+    };
+    let last = resolution as i32 - 1;
+    for triangle in buffers.indices.as_chunks::<3>().0 {
+        let (Some(a), Some(b), Some(c)) = (
+            buffers.positions.get(triangle[0] as usize),
+            buffers.positions.get(triangle[1] as usize),
+            buffers.positions.get(triangle[2] as usize),
+        ) else {
+            continue;
+        };
+        let a = to_pixel(*a);
+        let b = to_pixel(*b);
+        let c = to_pixel(*c);
+        let area = edge_function(a, b, c);
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+        let max_x = a.0.max(b.0).max(c.0).ceil().min(last as f32) as i32;
+        let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+        let max_y = a.1.max(b.1).max(c.1).ceil().min(last as f32) as i32;
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let point = (x as f32 + 0.5, y as f32 + 0.5);
+                let d0 = edge_function(b, c, point);
+                let d1 = edge_function(c, a, point);
+                let d2 = edge_function(a, b, point);
+                let inside =
+                    (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0);
+                if inside {
+                    mask[(y as usize) * resolution as usize + x as usize] = value;
+                }
+            }
+        }
+    }
+}
+
+fn edge_function(a: (f32, f32), b: (f32, f32), point: (f32, f32)) -> f32 {
+    (b.0 - a.0) * (point.1 - a.1) - (b.1 - a.1) * (point.0 - a.0)
+}
+
+/// Three separable box passes approximate a Gaussian without a large kernel.
+fn blur_terrain_mask(mask: &mut [f32], size: usize, sigma_pixels: f32) {
+    if size == 0 || sigma_pixels <= 0.01 {
+        return;
+    }
+    let radius = (((4.0 * sigma_pixels * sigma_pixels + 1.0).sqrt() - 1.0) * 0.5)
+        .round()
+        .max(1.0) as usize;
+    let radius = radius.min(size.saturating_sub(1));
+    if radius == 0 {
+        return;
+    }
+    let mut scratch = vec![0.0f32; mask.len()];
+    for _ in 0..3 {
+        box_blur_horizontal(mask, &mut scratch, size, radius);
+        box_blur_vertical(&scratch, mask, size, radius);
+    }
+}
+
+fn box_blur_horizontal(src: &[f32], dst: &mut [f32], size: usize, radius: usize) {
+    let window = (radius * 2 + 1) as f32;
+    let last = size as isize - 1;
+    for y in 0..size {
+        let row = y * size;
+        let mut sum = 0.0f32;
+        for offset in -(radius as isize)..=(radius as isize) {
+            sum += src[row + offset.clamp(0, last) as usize];
+        }
+        for x in 0..size {
+            dst[row + x] = sum / window;
+            let remove = (x as isize - radius as isize).clamp(0, last) as usize;
+            let add = (x as isize + radius as isize + 1).clamp(0, last) as usize;
+            sum += src[row + add] - src[row + remove];
+        }
+    }
+}
+
+fn box_blur_vertical(src: &[f32], dst: &mut [f32], size: usize, radius: usize) {
+    let window = (radius * 2 + 1) as f32;
+    let last = size as isize - 1;
+    for x in 0..size {
+        let mut sum = 0.0f32;
+        for offset in -(radius as isize)..=(radius as isize) {
+            sum += src[offset.clamp(0, last) as usize * size + x];
+        }
+        for y in 0..size {
+            dst[y * size + x] = sum / window;
+            let remove = (y as isize - radius as isize).clamp(0, last) as usize;
+            let add = (y as isize + radius as isize + 1).clamp(0, last) as usize;
+            sum += src[add * size + x] - src[remove * size + x];
+        }
+    }
 }
 
 pub(crate) fn material_color(visual: &TrackVisual, index: usize) -> [f32; 3] {
@@ -1307,7 +1705,6 @@ pub(crate) fn push_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_types::MeshRef;
 
     #[test]
     fn outline_welds_duplicate_positions() {
@@ -1331,184 +1728,6 @@ mod tests {
         assert_eq!(outline.vertices[0].normal, [0.0, 0.0, 1.0]);
     }
 
-    fn test_material(name: &str, base_color: [f32; 4]) -> sim_types::MaterialRef {
-        sim_types::MaterialRef {
-            name: String::from(name),
-            base_color,
-            metallic: 0.0,
-            roughness: 0.9,
-            base_color_texture: None,
-            outline: false,
-        }
-    }
-
-    fn test_visual(surfaces: Vec<(&str, MeshBuffers, sim_types::MaterialRef)>) -> TrackVisual {
-        let mut meshes = Vec::new();
-        let mut materials = Vec::new();
-        let mut mesh_buffers = Vec::new();
-        for (name, buffers, material) in surfaces {
-            let mut min = [f32::INFINITY; 3];
-            let mut max = [f32::NEG_INFINITY; 3];
-            for position in &buffers.positions {
-                for axis in 0..3 {
-                    min[axis] = min[axis].min(position[axis]);
-                    max[axis] = max[axis].max(position[axis]);
-                }
-            }
-            meshes.push(MeshRef {
-                name: String::from(name),
-                vertex_offset: 0,
-                vertex_count: buffers.positions.len() as u32,
-                index_offset: 0,
-                index_count: buffers.indices.len() as u32,
-                material: materials.len() as u16,
-                bounds: sim_types::Aabb { min, max },
-                lod: 0,
-            });
-            mesh_buffers.push(buffers);
-            materials.push(material);
-        }
-        TrackVisual {
-            meshes,
-            materials,
-            textures: Vec::new(),
-            mesh_buffers,
-            instances: Vec::new(),
-        }
-    }
-
-    fn test_quad(x0: f32, x1: f32) -> MeshBuffers {
-        MeshBuffers {
-            positions: vec![
-                [x0, 0.0, -1.0],
-                [x1, 0.0, -1.0],
-                [x1, 0.0, 1.0],
-                [x0, 0.0, 1.0],
-            ],
-            normals: vec![[0.0, 1.0, 0.0]; 4],
-            uvs: vec![[0.0, 0.0]; 4],
-            colors: Vec::new(),
-            indices: vec![0, 1, 2, 0, 2, 3],
-        }
-    }
-
-    fn x_span(vertices: &[MeshVertex]) -> f32 {
-        let min = vertices
-            .iter()
-            .map(|vertex| vertex.position[0])
-            .fold(f32::INFINITY, f32::min);
-        let max = vertices
-            .iter()
-            .map(|vertex| vertex.position[0])
-            .fold(f32::NEG_INFINITY, f32::max);
-        max - min
-    }
-
-    #[test]
-    fn edge_dither_fringes_use_centered_shader_band() {
-        let visual = test_visual(vec![
-            (
-                "surface_asphalt",
-                test_quad(-1.0, 0.0),
-                test_material("asphalt", [0.045, 0.045, 0.05, 1.0]),
-            ),
-            (
-                "surface_dirt",
-                test_quad(0.0, 1.0),
-                test_material("dirt", [0.48, 0.345, 0.208, 1.0]),
-            ),
-        ]);
-        let fringes = edge_dither_fringes(&visual);
-        assert_eq!(fringes.len(), 1);
-        let fringe = &fringes[0];
-        assert_eq!(fringe.name, "dither_surface_asphalt_to_surface_dirt");
-        assert_eq!(fringe.track_blend, Some(1.0));
-        assert!(fringe.texture_color.is_some());
-        assert_eq!(fringe.vertices.len(), 4);
-        assert_eq!(fringe.indices.len(), 6);
-        assert!((x_span(&fringe.vertices) - DITHER_STRIP_HALF_WIDTH * 2.0).abs() < 1e-5);
-        assert!((fringe.vertices[0].uv[1] - DITHER_ASPHALT_DIRT_UV[0]).abs() < 1e-5);
-        assert!((fringe.vertices[2].uv[1] - DITHER_ASPHALT_DIRT_UV[1]).abs() < 1e-5);
-    }
-
-    #[test]
-    fn edge_dither_fringes_ignore_parallel_target_vertex() {
-        let dirt = MeshBuffers {
-            positions: vec![[0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.05, 0.0, 1.9]],
-            normals: vec![[0.0, 1.0, 0.0]; 3],
-            uvs: vec![[0.0, 0.0]; 3],
-            colors: Vec::new(),
-            indices: vec![0, 1, 2],
-        };
-        let visual = test_visual(vec![
-            (
-                "surface_asphalt",
-                test_quad(-1.0, 0.0),
-                test_material("asphalt", [0.045, 0.045, 0.05, 1.0]),
-            ),
-            (
-                "surface_dirt",
-                dirt,
-                test_material("dirt", [0.48, 0.345, 0.208, 1.0]),
-            ),
-        ]);
-        let fringes = edge_dither_fringes(&visual);
-        assert_eq!(fringes.len(), 1);
-        let width = x_span(&fringes[0].vertices);
-        assert!(
-            (width - DITHER_STRIP_HALF_WIDTH * 2.0).abs() < 1e-4,
-            "dither strip must stay perpendicular to the seam, got {width} m"
-        );
-    }
-
-    #[test]
-    fn edge_dither_fringes_use_dirt_to_grass_band() {
-        let visual = test_visual(vec![
-            (
-                "surface_dirt",
-                test_quad(-1.0, 0.0),
-                test_material("dirt", [0.48, 0.345, 0.208, 1.0]),
-            ),
-            (
-                "surface_grass",
-                test_quad(0.0, 1.0),
-                test_material("grass", [0.302, 0.431, 0.208, 1.0]),
-            ),
-        ]);
-        let fringes = edge_dither_fringes(&visual);
-        assert_eq!(fringes.len(), 1);
-        let fringe = &fringes[0];
-        assert_eq!(fringe.name, "dither_surface_dirt_to_surface_grass");
-        assert_eq!(fringe.track_blend, Some(1.0));
-        assert!((fringe.vertices[0].uv[1] - DITHER_DIRT_GRASS_UV[0]).abs() < 1e-5);
-        assert!((fringe.vertices[2].uv[1] - DITHER_DIRT_GRASS_UV[1]).abs() < 1e-5);
-    }
-
-    #[test]
-    fn edge_dither_fringes_fall_back_for_unhandled_pairs() {
-        let visual = test_visual(vec![
-            (
-                "surface_asphalt",
-                test_quad(-1.0, 0.0),
-                test_material("asphalt", [0.045, 0.045, 0.05, 1.0]),
-            ),
-            (
-                "surface_grass",
-                test_quad(0.0, 1.0),
-                test_material("grass", [0.302, 0.431, 0.208, 1.0]),
-            ),
-        ]);
-        let fringes = edge_dither_fringes(&visual);
-        assert_eq!(fringes.len(), 1);
-        let fringe = &fringes[0];
-        assert_eq!(fringe.name, "dither_surface_asphalt_to_surface_grass");
-        assert_eq!(fringe.track_blend, None);
-        assert_eq!(fringe.texture_color, None);
-        assert_eq!(fringe.vertices.len(), 4);
-        assert_eq!(fringe.indices.len(), 6);
-        assert!((fringe.vertices[0].uv[1] - (-1.0 / 1.5)).abs() < 1e-5);
-    }
-
     #[test]
     fn rejects_texture_with_wrong_byte_count() {
         let texture = TextureRef {
@@ -1520,5 +1739,473 @@ mod tests {
             rgba8: vec![0; 15],
         };
         assert!(scene_texture(&texture).is_err());
+    }
+
+    #[test]
+    fn imported_asphalt_boundary_builds_edge_lines() {
+        use sim_types::{Aabb, MaterialRef};
+
+        // Square ring: a 10x10 asphalt slab with a 4x4 hole. The ring has two
+        // boundary loops (outer + inner), so it exercises both line colours.
+        let visual = TrackVisual {
+            meshes: vec![MeshRef {
+                name: String::from("surface_asphalt"),
+                vertex_offset: 0,
+                vertex_count: 8,
+                index_offset: 0,
+                index_count: 24,
+                material: 0,
+                bounds: Aabb {
+                    min: [0.0, 0.0, 0.0],
+                    max: [10.0, 0.0, 10.0],
+                },
+                lod: 0,
+            }],
+            materials: vec![MaterialRef {
+                name: String::from("asphalt"),
+                base_color: [0.2, 0.2, 0.2, 1.0],
+                metallic: 0.0,
+                roughness: 0.8,
+                base_color_texture: None,
+                outline: false,
+            }],
+            textures: Vec::new(),
+            mesh_buffers: vec![MeshBuffers {
+                positions: vec![
+                    [0.0, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                    [10.0, 0.0, 10.0],
+                    [0.0, 0.0, 10.0],
+                    [3.0, 0.0, 3.0],
+                    [7.0, 0.0, 3.0],
+                    [7.0, 0.0, 7.0],
+                    [3.0, 0.0, 7.0],
+                ],
+                normals: vec![[0.0, 1.0, 0.0]; 8],
+                uvs: vec![[0.0, 0.0]; 8],
+                colors: Vec::new(),
+                indices: vec![
+                    0, 1, 5, 0, 5, 4, // bottom ring band
+                    1, 2, 6, 1, 6, 5, // right ring band
+                    2, 3, 7, 2, 7, 6, // top ring band
+                    3, 0, 4, 3, 4, 7, // left ring band
+                ],
+            }],
+            instances: Vec::new(),
+        };
+
+        let (white, yellow) = imported_asphalt_edge_meshes(&visual).expect("edge line meshes");
+        assert_eq!(white.name, "edge_line_white");
+        assert_eq!(yellow.name, "edge_line_yellow");
+        assert_eq!(white.vertices.len(), 16);
+        assert_eq!(yellow.vertices.len(), 16);
+        assert!(white.texture.is_none());
+        assert!(white.outline.is_none());
+        assert!(!white.casts_static_shadow);
+        assert!(!white.casts_dynamic_shadow);
+        assert!(white.texture.is_none());
+        assert!(white.vertices.iter().all(|vertex| vertex.position[1] > 0.0));
+        assert!(yellow
+            .vertices
+            .iter()
+            .all(|vertex| vertex.position[1] > 0.0));
+        assert!(white
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == IMPORTED_EDGE_LINE_WHITE_COLOR));
+        assert!(yellow
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == IMPORTED_EDGE_LINE_YELLOW_COLOR));
+
+        let outer_distance = |position: [f32; 3]| {
+            position[0]
+                .min(10.0 - position[0])
+                .min(position[2])
+                .min(10.0 - position[2])
+        };
+        let inner_distance = |position: [f32; 3]| {
+            (position[0] - 3.0)
+                .abs()
+                .min((position[0] - 7.0).abs())
+                .min((position[2] - 3.0).abs())
+                .min((position[2] - 7.0).abs())
+        };
+
+        // Bands are rectangles per edge, so a corner vertex also touches the
+        // adjacent boundary line. Pick the largest near-boundary line distance
+        // per vertex to recover the perpendicular inset of its own band.
+        let band_distance = |lines: [f32; 4]| {
+            lines
+                .into_iter()
+                .filter(|distance| (0.0..=0.25).contains(distance))
+                .fold(0.0_f32, f32::max)
+        };
+        let outer_band = |position: [f32; 3]| {
+            band_distance([
+                position[0],
+                10.0 - position[0],
+                position[2],
+                10.0 - position[2],
+            ])
+        };
+        let inner_band = |position: [f32; 3]| {
+            band_distance([
+                (position[0] - 3.0).abs(),
+                (position[0] - 7.0).abs(),
+                (position[2] - 3.0).abs(),
+                (position[2] - 7.0).abs(),
+            ])
+        };
+
+        // White is only on the outer loop, yellow only on the inner loop.
+        let white_distances: Vec<f32> = white
+            .vertices
+            .iter()
+            .map(|vertex| outer_band(vertex.position))
+            .collect();
+        assert!(
+            white_distances.iter().all(|distance| *distance <= 0.21),
+            "white line is too far from the outer edge: {white_distances:?}"
+        );
+        assert!(
+            white_distances
+                .iter()
+                .any(|distance| (0.04..=0.06).contains(distance)),
+            "white line has no inset edge: {white_distances:?}"
+        );
+        assert!(
+            white_distances
+                .iter()
+                .any(|distance| (0.18..=0.20).contains(distance)),
+            "white line has no outer edge: {white_distances:?}"
+        );
+        for position in white.vertices.iter().map(|vertex| vertex.position) {
+            assert!(
+                inner_distance(position) > 0.5,
+                "white vertex leaked onto the inner edge: {position:?}"
+            );
+        }
+
+        let yellow_distances: Vec<f32> = yellow
+            .vertices
+            .iter()
+            .map(|vertex| inner_band(vertex.position))
+            .collect();
+        assert!(
+            yellow_distances.iter().all(|distance| *distance <= 0.21),
+            "yellow line is too far from the inner edge: {yellow_distances:?}"
+        );
+        assert!(
+            yellow_distances
+                .iter()
+                .any(|distance| (0.04..=0.06).contains(distance)),
+            "yellow line has no inset edge: {yellow_distances:?}"
+        );
+        assert!(
+            yellow_distances
+                .iter()
+                .any(|distance| (0.18..=0.20).contains(distance)),
+            "yellow line has no outer edge: {yellow_distances:?}"
+        );
+        for position in yellow.vertices.iter().map(|vertex| vertex.position) {
+            assert!(
+                outer_distance(position) > 0.5,
+                "yellow vertex leaked onto the outer edge: {position:?}"
+            );
+        }
+    }
+
+    /// Two adjacent flat quads: grass on x < 0 and dirt on x > 0. Both carry
+    /// base-colour textures so the runtime splat path activates.
+    fn terrain_test_track(width: f32, depth: f32) -> TrackVisual {
+        use sim_types::{Aabb, MaterialRef};
+
+        let texture = |name: &str, color: [u8; 4]| TextureRef {
+            name: name.to_string(),
+            mime: String::from("image/x-rgba8"),
+            hash: [0; 32],
+            width: 2,
+            height: 2,
+            rgba8: color.repeat(4),
+        };
+        let surface = |mesh_name: &str,
+                       material_name: &str,
+                       x0: f32,
+                       x1: f32,
+                       texture: u32,
+                       material_index: u16| {
+            let material = MaterialRef {
+                name: material_name.to_string(),
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                metallic: 0.0,
+                roughness: 1.0,
+                base_color_texture: Some(texture),
+                outline: false,
+            };
+            let mesh = MeshRef {
+                name: mesh_name.to_string(),
+                vertex_offset: 0,
+                vertex_count: 4,
+                index_offset: 0,
+                index_count: 6,
+                material: material_index,
+                bounds: Aabb {
+                    min: [x0, 0.0, 0.0],
+                    max: [x1, 0.0, depth],
+                },
+                lod: 0,
+            };
+            let buffers = MeshBuffers {
+                positions: vec![
+                    [x0, 0.0, 0.0],
+                    [x1, 0.0, 0.0],
+                    [x1, 0.0, depth],
+                    [x0, 0.0, depth],
+                ],
+                normals: vec![[0.0, 1.0, 0.0]; 4],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                colors: Vec::new(),
+                indices: vec![0, 1, 2, 0, 2, 3],
+            };
+            (mesh, material, buffers)
+        };
+        let (grass_mesh, grass_material, grass_buffers) =
+            surface("surface_grass", "grass", -width, 0.0, 0, 0);
+        let (dirt_mesh, dirt_material, dirt_buffers) =
+            surface("surface_dirt", "dirt", 0.0, width, 1, 1);
+        TrackVisual {
+            meshes: vec![grass_mesh, dirt_mesh],
+            materials: vec![grass_material, dirt_material],
+            textures: vec![
+                texture("grass", [40, 120, 24, 255]),
+                texture("dirt", [150, 110, 60, 255]),
+            ],
+            mesh_buffers: vec![grass_buffers, dirt_buffers],
+            instances: Vec::new(),
+        }
+    }
+
+    fn terrain_test_manifest() -> AssetManifest {
+        use sim_types::{AssetKind, AssetStats, EntryPoints, ENGINE_FRAME, ENGINE_UNITS};
+        AssetManifest {
+            magic: *b"LSIM",
+            schema_version: 3,
+            kind: AssetKind::Track,
+            category: None,
+            id: String::from("terrain-test"),
+            source_hash: [0; 32],
+            units: ENGINE_UNITS,
+            frame: ENGINE_FRAME,
+            bounds: sim_types::Aabb {
+                min: [-50.0, 0.0, -10.0],
+                max: [50.0, 10.0, 50.0],
+            },
+            chunks: Vec::new(),
+            entrypoints: EntryPoints {
+                physics: None,
+                visual: None,
+                collision: None,
+                metadata: None,
+                audio: None,
+                texture: None,
+                race: None,
+            },
+            stats: AssetStats {
+                vertices: 0,
+                triangles: 0,
+                materials: 0,
+                textures: 0,
+                draw_calls: 0,
+            },
+            warnings: Vec::new(),
+        }
+    }
+
+    fn terrain_test_metadata() -> TrackMetadata {
+        TrackMetadata {
+            name: String::from("terrain-test"),
+            length: 0.0,
+            spawns: Vec::new(),
+            pit_boxes: Vec::new(),
+            cameras: Vec::new(),
+            sectors: Vec::new(),
+            surfaces: Vec::new(),
+        }
+    }
+
+    fn terrain_sample(mask: &SceneTexture, plan: &ImportedTerrainBlend, x: f32, z: f32) -> u8 {
+        let resolution = mask.width as f32;
+        let px = (((x - plan.mask_min[0]) / plan.mask_size * resolution) as i32)
+            .clamp(0, mask.width as i32 - 1) as usize;
+        let py = (((z - plan.mask_min[1]) / plan.mask_size * resolution) as i32)
+            .clamp(0, mask.height as i32 - 1) as usize;
+        mask.rgba8[((py * mask.width as usize) + px) * 4]
+    }
+
+    #[test]
+    fn terrain_mask_uses_world_bounds_and_blurs_the_seam() {
+        let visual = terrain_test_track(40.0, 40.0);
+        let plan = imported_terrain_blend(&visual).expect("terrain blend");
+        assert_eq!(plan.dirt_texture, 1);
+        assert_eq!(plan.grass_texture, 0);
+        assert_eq!(plan.dirt_meshes, vec![1]);
+        assert_eq!(plan.grass_meshes, vec![0]);
+        assert_eq!(plan.mask_min, [-40.0, 0.0]);
+        assert_eq!(plan.mask_size, 80.0);
+
+        let mask = build_terrain_mask(&visual, &plan);
+        assert_eq!(mask.width, mask.height);
+        assert_eq!(mask.width, 512, "80m / 0.25m clamps to the minimum");
+        assert_eq!(
+            (mask.width as usize) * (mask.height as usize) * 4,
+            mask.rgba8.len()
+        );
+        assert!(!mask.srgb, "the mask is raw linear data");
+
+        assert!(
+            terrain_sample(&mask, &plan, -20.0, 20.0) > 240,
+            "far grass should be near 1"
+        );
+        assert!(
+            terrain_sample(&mask, &plan, 20.0, 20.0) < 15,
+            "far dirt should be near 0"
+        );
+        let seam = terrain_sample(&mask, &plan, 0.0, 20.0);
+        assert!(
+            (90..=165).contains(&seam),
+            "shared boundary should stay intermediate, got {seam}"
+        );
+    }
+
+    #[test]
+    fn terrain_mask_painterly_channels_are_deterministic_and_varied() {
+        let visual = terrain_test_track(40.0, 40.0);
+        let plan = imported_terrain_blend(&visual).expect("terrain blend");
+        let mask = build_terrain_mask(&visual, &plan);
+        let repeated = build_terrain_mask(&visual, &plan);
+        assert_eq!(
+            mask.rgba8, repeated.rgba8,
+            "painterly channels are deterministic"
+        );
+
+        let mut macro_min = u8::MAX;
+        let mut macro_max = u8::MIN;
+        let mut stroke_min = u8::MAX;
+        let mut stroke_max = u8::MIN;
+        let mut dry_min = u8::MAX;
+        let mut dry_max = u8::MIN;
+        let mut channels_differ = false;
+        for pixel in mask.rgba8.as_chunks::<4>().0 {
+            let (_, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
+            macro_min = macro_min.min(g);
+            macro_max = macro_max.max(g);
+            stroke_min = stroke_min.min(b);
+            stroke_max = stroke_max.max(b);
+            dry_min = dry_min.min(a);
+            dry_max = dry_max.max(a);
+            if g != b || b != a || g != a {
+                channels_differ = true;
+            }
+        }
+        assert!(macro_min < macro_max, "macro noise should vary");
+        assert!(stroke_min < stroke_max, "stroke signal should vary");
+        assert!(dry_min < dry_max, "dry signal should vary");
+        assert!(
+            channels_differ,
+            "G/B/A must not all be identical copies of one signal"
+        );
+    }
+
+    #[test]
+    fn one_sided_imported_surfaces_have_no_terrain_blend() {
+        let mut visual = terrain_test_track(10.0, 10.0);
+        visual.meshes.remove(0);
+        visual.materials.remove(0);
+        visual.mesh_buffers.remove(0);
+        visual.textures.remove(0);
+        assert!(imported_terrain_blend(&visual).is_none());
+    }
+
+    #[test]
+    fn imported_terrain_builds_splat_meshes_not_a_transition_band() {
+        let visual = terrain_test_track(40.0, 40.0);
+        let manifest = terrain_test_manifest();
+        let metadata = terrain_test_metadata();
+        let collision = TrackCollision {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            surface_ids: Vec::new(),
+            bounds: sim_types::Aabb {
+                min: [-1.0, -1.0, -1.0],
+                max: [1.0, 1.0, 1.0],
+            },
+        };
+
+        let scene = Scene::build(&visual, &metadata, &collision, &manifest).expect("scene builds");
+        assert!(
+            !scene
+                .meshes
+                .iter()
+                .any(|mesh| mesh.name == "surface_dirt_grass_blend"),
+            "the generated transition band must be gone"
+        );
+        let terrain: Vec<&MeshData> = scene
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.terrain_blend.is_some())
+            .collect();
+        assert_eq!(terrain.len(), 2, "both dirt and grass are terrain meshes");
+        for mesh in terrain {
+            let blend = mesh.terrain_blend.expect("terrain blend metadata");
+            assert_eq!(mesh.texture, Some(1), "base texture is dirt");
+            assert_eq!(blend.secondary_texture, 0, "secondary texture is grass");
+            assert_eq!(blend.mask_size, 80.0);
+            assert_eq!(blend.mask_min, [-40.0, 0.0]);
+            let mask = &scene.textures[blend.mask_texture];
+            assert!(!mask.srgb);
+            assert_eq!(mask.width, mask.height);
+        }
+    }
+
+    #[test]
+    fn racing_line_mesh_is_translucent_and_shadowless() {
+        let mut visual = terrain_test_track(10.0, 10.0);
+        visual.meshes[0].name = String::from("racing_line");
+        visual.materials[0].name = String::from("racing_line");
+        let collision = TrackCollision {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            surface_ids: Vec::new(),
+            bounds: sim_types::Aabb {
+                min: [-10.0, -1.0, -10.0],
+                max: [10.0, 1.0, 10.0],
+            },
+        };
+        let scene = Scene::build(
+            &visual,
+            &terrain_test_metadata(),
+            &collision,
+            &terrain_test_manifest(),
+        )
+        .expect("scene builds");
+
+        let racing = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "racing_line")
+            .expect("racing line mesh");
+        assert!(racing.racing_line);
+        assert!((racing.alpha - RACING_LINE_ALPHA).abs() < f32::EPSILON);
+        assert!(!racing.casts_static_shadow);
+        assert!(!racing.casts_dynamic_shadow);
+
+        let other = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "surface_dirt")
+            .expect("other mesh");
+        assert!(!other.racing_line);
+        assert_eq!(other.alpha, 1.0);
     }
 }

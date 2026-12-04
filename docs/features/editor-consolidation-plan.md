@@ -249,24 +249,28 @@ runs. Record results against the existing performance baseline.
 
 Do not keep or refactor the legacy editor as the performance answer.
 
-## 8. Workstream E — legacy removal (deferred by ADR-0010)
+## 8. Workstream E — legacy removal (complete, ADR-0025)
 
-ADR-0010 keeps `/web/track-editor/` for one read-only window; steps 1–2 are
-done (decision, navigation removal and deprecation notice). Steps 3–6 run after
-the window closes (review 2026-12-20) and a final parity check.
+ADR-0010 kept `/web/track-editor/` for a read-only deprecation window. The
+product owner directed early removal on 2026-11-30; ADR-0025 records the
+accepted data-loss risk and closes the window.
 
-1. Decide migration (B3).
-2. Update navigation: keep track-ed as **Track Editor**; remove the legacy card.
-3. After the deprecation window, delete:
+Completed:
+
+1. Removed the legacy card from primary navigation.
+2. Added and then removed the deprecation/export notice with the page.
+3. Deleted:
    - `web/track-editor/`;
    - legacy editor-only Playwright tests;
    - editor APIs in `crates/sim-render/src/lib.rs`;
-   - `crates/sim-render/src/track_editor.rs`.
-4. Keep shared renderer code and viewer utilities:
-   `track-camera`, HUD, loading, FPS, versioned wasm, pack cache,
-   `track-pack`/`track-pack-wasm`.
-5. Update `PROGRESS.md`, `AGENTS.md`, the domain map, tech debt and ADR index.
-6. Run the full gate and verify Test drive and Drive on the dev preview.
+   - `crates/sim-render/src/track_editor.rs`;
+   - legacy build, Pages, dev-menu, Playwright project, and CI smoke entries.
+4. Kept shared renderer code and viewer utilities: `track-camera`, HUD,
+   loading, FPS, versioned wasm, pack cache, `track-pack`/`track-pack-wasm`,
+   and the hosted track-ed editor.
+5. Updated `PROGRESS.md`, `AGENTS.md`, the domain map, tech debt, and the ADR
+   index.
+6. Full gate and dev-preview verification cover track-ed and Drive.
 
 ## 9. Order
 
@@ -277,7 +281,7 @@ the window closes (review 2026-12-20) and a final parity check.
 5. B3 migration decision and implementation.
 6. B2 preview/LOD decision.
 7. D1 large-venue benchmark; D2 only if the budget is exceeded.
-8. Legacy navigation removal, deprecation window, then E removal.
+8. Legacy navigation and editor removal (complete; ADR-0025).
 
 ## 10. Verification
 

@@ -8,14 +8,20 @@ use wasm_bindgen::JsValue;
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera;
-use crate::grass::{GrassChunkKey, GrassField, GrassInstance, GRASS_CLUMPS_PER_FRAME};
+use crate::grass::{
+    GrassChunkKey, GrassField, GrassInstance, GRASS_CHUNK_RADIUS, GRASS_CLUMPS_PER_FRAME,
+    GRASS_DISTANCE_DEFAULT, GRASS_DISTANCE_MAX, GRASS_DISTANCE_MIN,
+};
 use crate::particles::{ParticleInstance, MAX_PARTICLES};
 use crate::scene::{LineVertex, MeshData, MeshVertex, OutlineVertex, Scene, SceneTexture};
-use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning};
+use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning, SkyTuning, TerrainTuning};
 use crate::vegetation::{MassFoliage, MassFoliageInstance};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const GRASS_CHUNK_FADE_MS: f64 = 450.0;
+const GRASS_CHUNK_FADE_MS: f64 = 650.0;
+/// Extra vertical radius for grass chunk culling spheres so terrain height and
+/// blade height cannot cull a chunk that is still on screen.
+const GRASS_CHUNK_VERTICAL_SLACK: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvironmentShadowMode {
@@ -101,8 +107,8 @@ struct GrassUniform {
     wind_freq: f32,
     brightness: f32,
     translucency: f32,
-    center_x: f32,
-    center_z: f32,
+    fade_start: f32,
+    fade_end: f32,
 }
 
 #[repr(C)]
@@ -146,8 +152,14 @@ struct CameraUniform {
     particle_params: [f32; 4],
     particle_shade: [f32; 4],
     garage_ambient: [f32; 4],
-    /// x garage mode flag, y active spot-light count, zw reserved.
+    /// x garage mode flag, y active spot-light count, z terrain variety,
+    /// w terrain paint mix.
     garage_params: [f32; 4],
+    /// x cloud cover, y cloud softness, zw reserved.
+    sky_params: [f32; 4],
+    /// Inverse of the same `view_proj` used to render the frame, for exact
+    /// world-space view rays.
+    inverse_view_proj: [[f32; 4]; 4],
     spot_lights: [SpotLightUniform; MAX_GARAGE_LIGHTS],
 }
 
@@ -158,6 +170,8 @@ struct ModelUniform {
     alpha: [f32; 4],
     emissive: [f32; 4],
     flags: [f32; 4],
+    /// x terrain blend flag, yz mask world XZ origin, w mask world size.
+    terrain: [f32; 4],
 }
 
 struct GpuOutline {
@@ -168,9 +182,11 @@ struct GpuOutline {
 
 struct MeshTextureResources<'a> {
     layout: &'a wgpu::BindGroupLayout,
-    textures: &'a [SceneTexture],
+    /// One shared GPU view per scene texture index, created once per scene.
+    views: &'a [wgpu::TextureView],
     white_view: &'a wgpu::TextureView,
     sampler: &'a wgpu::Sampler,
+    mask_sampler: &'a wgpu::Sampler,
 }
 
 struct GpuGrassChunk {
@@ -210,6 +226,13 @@ struct GpuMesh {
     model_bind_group: wgpu::BindGroup,
     texture_bind_group: wgpu::BindGroup,
     grass_texture_bind_group: Option<wgpu::BindGroup>,
+    /// Runtime texture supplied by `set_mesh_texture`; owned so the view lives
+    /// as long as the bind group that references it.
+    dynamic_texture_view: Option<wgpu::TextureView>,
+    /// Secondary and mask texture indices resolved from the shared scene cache.
+    secondary_texture: Option<usize>,
+    mask_texture: Option<usize>,
+    terrain: [f32; 4],
     outline: Option<GpuOutline>,
     flat_shade: bool,
     visible: bool,
@@ -222,6 +245,7 @@ struct GpuMesh {
     is_decal: bool,
     foliage: bool,
     billboard: bool,
+    racing_line: bool,
     track_blend: Option<f32>,
     model: Mat4,
 }
@@ -245,11 +269,98 @@ fn model_alpha(mesh: &GpuMesh, grass_texture_enabled: bool) -> [f32; 4] {
     ]
 }
 
+/// T3c spike-only: one eye of an external (non-surface) render target.
+///
+/// `view_proj` is column-major and already includes the GL Y-flip correction
+/// for a `WebGLFramebuffer` target. `eye`/`right`/`up` are the camera basis in
+/// world space and feed the production lighting/billboard uniforms.
+#[derive(Debug, Clone, Copy)]
+pub struct ExternalView {
+    pub viewport: [f32; 4],
+    pub view_proj: [[f32; 4]; 4],
+    pub eye: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+}
+
+/// T3c spike-only: wgpu-owned depth attachment sized to the external target.
+#[allow(dead_code)] // Only reached from the not-yet-wired external seam.
+struct ExternalDepth {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
+/// T3c spike-only: per-eye camera uniform storage so both eyes can be encoded
+/// in one submit without rewriting a single buffer between passes.
+#[allow(dead_code)] // Only reached from the not-yet-wired external seam.
+struct ExternalCamera {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+/// T3e spike-only: car-local cockpit texture overlay for the external/XR path.
+///
+/// The page composes start lights and the race-over screen into one RGBA
+/// canvas and uploads it here. The external renderer draws a unit quad with the
+/// supplied car-local model transform after the scene. The flat WebGPU path has
+/// no overlay resources and never draws it.
+#[allow(dead_code)] // Only reachable from `render_external` / the XR wrapper.
+struct Overlay {
+    pipeline: wgpu::RenderPipeline,
+    model_buffer: wgpu::Buffer,
+    model_bind_group: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
+    /// Texture bind group layout, cloned so the texture can be recreated
+    /// without borrowing the whole renderer.
+    layout: wgpu::BindGroupLayout,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+    visible: bool,
+}
+
+/// T3c spike-only: cheap, non-authoritative per-frame draw statistics.
+///
+/// The surface `render()` path discards these; `render_external()` returns them
+/// so the XR page can log draws/triangles without reading back or timing the
+/// GPU. Counts are CPU-side submission counts only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PassStats {
+    /// Draw calls submitted for this pass/frame.
+    pub draws: u32,
+    /// Triangles submitted for this pass/frame (lines count as vertices / 2).
+    pub triangles: u64,
+}
+
+const SURFACE_CLEAR: wgpu::Color = wgpu::Color {
+    r: 0.62,
+    g: 0.72,
+    b: 0.80,
+    a: 1.0,
+};
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    external_mode: bool,
+    /// T3d spike-only: when false, `render()` skips grass processing and
+    /// surface acquisition/presentation. Defaults to true; used to pause the
+    /// flat presentation while an XR session owns the frame.
+    present_enabled: bool,
+    #[allow(dead_code)] // Only used by the not-yet-wired external seam.
+    external_depth: Option<ExternalDepth>,
+    #[allow(dead_code)] // Only used by the not-yet-wired external seam.
+    external_cameras: Vec<ExternalCamera>,
+    #[allow(dead_code)] // Only used by the not-yet-wired external seam.
+    last_external_stats: PassStats,
+    /// T3e spike-only: external/XR-only cockpit overlay resources.
+    #[allow(dead_code)] // Only used by the external seam.
+    overlay: Option<Overlay>,
     depth_view: wgpu::TextureView,
     msaa_color_view: Option<wgpu::TextureView>,
     sample_count: u32,
@@ -278,6 +389,7 @@ pub struct Renderer {
     grass_texture_enabled: bool,
     grass_shader_enabled: bool,
     grass_density: f32,
+    grass_distance: f32,
     grass_uniform_buffer: wgpu::Buffer,
     grass_bind_group: wgpu::BindGroup,
     grass_chunk_bind_group_layout: wgpu::BindGroupLayout,
@@ -287,7 +399,11 @@ pub struct Renderer {
     model_bind_group_layout: wgpu::BindGroupLayout,
     mesh_texture_layout: wgpu::BindGroupLayout,
     mesh_sampler: wgpu::Sampler,
+    mask_sampler: wgpu::Sampler,
     white_view: wgpu::TextureView,
+    /// Shared GPU texture views for `scene.textures`, indexed by scene texture
+    /// index and reused by every mesh bind group.
+    scene_texture_views: Vec<wgpu::TextureView>,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
     bake_camera_buffer: wgpu::Buffer,
@@ -304,6 +420,10 @@ pub struct Renderer {
     car_shadow_height: f32,
     particle_params: [f32; 4],
     particle_shade: [f32; 4],
+    terrain_variety: f32,
+    terrain_paint_mix: f32,
+    sky_cloud_cover: f32,
+    sky_softness: f32,
     garage_mode: bool,
     garage_ambient: [f32; 3],
     garage_lights: Vec<GarageLight>,
@@ -348,6 +468,10 @@ pub struct Renderer {
     debug_line_capacity: usize,
     debug_line_count: u32,
     debug_lines_visible: bool,
+    /// Draw the inverted-hull outline/toon pass in the track pass. On by
+    /// default for the production surface path; the external/XR wrapper turns
+    /// it off for a cleaner presentation.
+    outline_enabled: bool,
     camera: Camera,
     backend: String,
     surface_format: String,
@@ -361,12 +485,50 @@ impl Renderer {
         scene: Scene,
         gpu: &GpuTuning,
     ) -> Result<Self, JsValue> {
+        Self::new_internal(canvas, width, height, scene, gpu, false).await
+    }
+
+    /// T3c spike-only: build the same production renderer for an external
+    /// (non-surface) target.
+    ///
+    /// Forces the WebGL backend, `Rgba8Unorm` and `sample_count = 1` so the
+    /// production pipelines match `XRWebGLLayer.framebuffer`. A surface is
+    /// created only to satisfy WebGL adapter discovery; it is never configured,
+    /// acquired, or presented in this mode. The caller supplies the external
+    /// colour view directly to [`Renderer::render_external`].
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub async fn new_external(
+        canvas: web_sys::HtmlCanvasElement,
+        width: u32,
+        height: u32,
+        scene: Scene,
+        gpu: &GpuTuning,
+    ) -> Result<Self, JsValue> {
+        Self::new_internal(canvas, width, height, scene, gpu, true).await
+    }
+
+    async fn new_internal(
+        canvas: web_sys::HtmlCanvasElement,
+        width: u32,
+        height: u32,
+        scene: Scene,
+        gpu: &GpuTuning,
+        external: bool,
+    ) -> Result<Self, JsValue> {
         #[cfg(target_arch = "wasm32")]
-        let instance = wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        })
-        .await;
+        let instance = if external {
+            // The XR layer is a WebGL2 framebuffer; never negotiate WebGPU here.
+            wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::GL,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            })
+        } else {
+            wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            })
+            .await
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::all(),
@@ -396,7 +558,12 @@ impl Renderer {
         } else {
             wgpu::Limits::default()
         };
-        if adapter_limits.max_texture_dimension_2d >= 4096 {
+        if external {
+            // XR eye layers can be wider than the WebGL2 downlevel default and
+            // the old fixed 4096 floor (e.g. 4208 px). Request the adapter's
+            // reported maximum so the real layer size is accepted.
+            limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d;
+        } else if adapter_limits.max_texture_dimension_2d >= 4096 {
             limits.max_texture_dimension_2d = limits.max_texture_dimension_2d.max(4096);
         }
         let (device, queue) = adapter
@@ -410,12 +577,17 @@ impl Renderer {
             .map_err(|error| JsValue::from_str(&format!("failed to create device: {error:?}")))?;
 
         let capabilities = surface.get_capabilities(&adapter);
-        let format = capabilities
-            .formats
-            .iter()
-            .copied()
-            .find(|format| !format.is_srgb())
-            .unwrap_or(capabilities.formats[0]);
+        let format = if external {
+            // XRWebGLLayer's colour attachment is RGBA8 on the WebGL2 baseline.
+            wgpu::TextureFormat::Rgba8Unorm
+        } else {
+            capabilities
+                .formats
+                .iter()
+                .copied()
+                .find(|format| !format.is_srgb())
+                .unwrap_or(capabilities.formats[0])
+        };
         let surface_format = format!("{format:?}");
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -428,12 +600,28 @@ impl Renderer {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
-        let supported_samples = supported_samples(&adapter, format);
-        let sample_count = select_sample_count(&supported_samples, 4);
-        surface.configure(&device, &config);
+        // External targets are sample_count = 1 (no resolve copy) and the canvas
+        // surface is never presented, so it is not configured in that mode.
+        let supported_samples = if external {
+            vec![1]
+        } else {
+            supported_samples(&adapter, format)
+        };
+        let sample_count = if external {
+            1
+        } else {
+            select_sample_count(&supported_samples, 4)
+        };
+        if !external {
+            surface.configure(&device, &config);
+        }
 
         let depth_view = create_depth_view(&device, &config, sample_count);
-        let msaa_color_view = create_msaa_color_view(&device, &config, sample_count);
+        let msaa_color_view = if external {
+            None
+        } else {
+            create_msaa_color_view(&device, &config, sample_count)
+        };
 
         let shadow_map_size = resolve_texture_size(
             gpu.shadow_map_size,
@@ -516,6 +704,12 @@ impl Renderer {
             [particles.shade_min, particles.shade_max, 0.0, 0.0],
             [0.0; 4],
             [0.0; 4],
+            [
+                SkyTuning::default().cloud_cover,
+                SkyTuning::default().softness,
+                0.0,
+                0.0,
+            ],
             [SpotLightUniform::default(); MAX_GARAGE_LIGHTS],
         );
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -560,6 +754,32 @@ impl Renderer {
             }],
         });
 
+        // Per-eye camera uniforms for the T3c external stereo path. Two buffers
+        // let both eyes share one submit; the production path keeps its single
+        // camera buffer unchanged.
+        let external_cameras = if external {
+            (0..2)
+                .map(|index| {
+                    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("external camera uniform"),
+                        contents: bytemuck::bytes_of(&camera_uniform),
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    });
+                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some(&format!("external camera bind group {index}")),
+                        layout: &camera_bind_group_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    });
+                    ExternalCamera { buffer, bind_group }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let model_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("model bind group layout"),
@@ -591,6 +811,32 @@ impl Renderer {
                     },
                     wgpu::BindGroupLayoutEntry {
                         binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
@@ -647,7 +893,6 @@ impl Renderer {
             "car shadow bind group",
         );
 
-        let grass_center = scene.grass.center();
         let grass_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("grass uniform"),
             contents: bytemuck::bytes_of(&GrassUniform {
@@ -657,8 +902,8 @@ impl Renderer {
                 wind_freq: 0.35,
                 brightness: 1.0,
                 translucency: 0.65,
-                center_x: grass_center.x,
-                center_z: grass_center.z,
+                fade_start: GRASS_DISTANCE_DEFAULT * 0.6,
+                fade_end: GRASS_DISTANCE_DEFAULT,
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -791,6 +1036,75 @@ impl Renderer {
             format,
             sample_count,
         );
+        // T3e spike-only: the car-local cockpit overlay is external/XR-only, so
+        // the flat renderer allocates no overlay pipeline or texture.
+        let overlay = if external {
+            let overlay_pipeline_layout =
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("xr overlay pipeline layout"),
+                    bind_group_layouts: &[
+                        Some(&camera_bind_group_layout),
+                        Some(&model_bind_group_layout),
+                        Some(&texture_bind_group_layout),
+                    ],
+                    immediate_size: 0,
+                });
+            let pipeline = create_overlay_pipeline(
+                &device,
+                &shader,
+                &overlay_pipeline_layout,
+                format,
+                sample_count,
+            );
+            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("xr overlay sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                address_mode_w: wgpu::AddressMode::ClampToEdge,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                ..Default::default()
+            });
+            let texture = create_overlay_texture(&device, 1, 1);
+            write_overlay_texture(&queue, &texture, 1, 1, &[0, 0, 0, 0]);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group =
+                create_overlay_bind_group(&device, &texture_bind_group_layout, &sampler, &view);
+            let model_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("xr overlay model"),
+                contents: bytemuck::bytes_of(&ModelUniform {
+                    model: Mat4::IDENTITY.to_cols_array_2d(),
+                    alpha: [1.0, 0.0, 0.0, 0.0],
+                    emissive: [0.0; 4],
+                    flags: [0.0; 4],
+                    terrain: [0.0; 4],
+                }),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let model_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("xr overlay model bind group"),
+                layout: &model_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: model_buffer.as_entire_binding(),
+                }],
+            });
+            Some(Overlay {
+                pipeline,
+                model_buffer,
+                model_bind_group,
+                sampler,
+                layout: texture_bind_group_layout.clone(),
+                texture,
+                bind_group,
+                width: 1,
+                height: 1,
+                visible: false,
+            })
+        } else {
+            None
+        };
         let particle_pipeline =
             create_particle_pipeline(&device, &camera_bind_group_layout, format, sample_count);
         let (particle_vertex_buffer, particle_index_buffer, particle_index_count) =
@@ -816,36 +1130,52 @@ impl Renderer {
             anisotropy_clamp: 8,
             border_color: None,
         });
-        let texture_resources = MeshTextureResources {
-            layout: &texture_bind_group_layout,
-            textures: &scene.textures,
-            white_view: &white_view,
-            sampler: &sampler,
-        };
-        let mass_foliage = scene.mass_foliage.as_ref().and_then(|mass| {
-            create_mass_foliage(
-                &device,
-                &queue,
-                mass,
-                &texture_resources,
-                &camera_bind_group_layout,
-                format,
-                sample_count,
-            )
+        let mask_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("terrain mask sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
         });
-        let meshes = scene
-            .meshes
-            .iter()
-            .map(|mesh| {
-                create_mesh(
+        let scene_texture_views =
+            create_scene_texture_views(&device, &queue, &scene.textures, "scene texture");
+        let (mass_foliage, meshes) = {
+            let texture_resources = MeshTextureResources {
+                layout: &texture_bind_group_layout,
+                views: &scene_texture_views,
+                white_view: &white_view,
+                sampler: &sampler,
+                mask_sampler: &mask_sampler,
+            };
+            let mass_foliage = scene.mass_foliage.as_ref().and_then(|mass| {
+                create_mass_foliage(
                     &device,
                     &queue,
-                    mesh,
-                    &model_bind_group_layout,
+                    mass,
                     &texture_resources,
+                    &camera_bind_group_layout,
+                    format,
+                    sample_count,
                 )
-            })
-            .collect::<Vec<_>>();
+            });
+            let meshes = scene
+                .meshes
+                .iter()
+                .map(|mesh| {
+                    create_mesh(
+                        &device,
+                        &queue,
+                        mesh,
+                        &model_bind_group_layout,
+                        &texture_resources,
+                    )
+                })
+                .collect::<Vec<_>>();
+            (mass_foliage, meshes)
+        };
 
         let (grass_vertex_buffer, grass_index_buffer, grass_index_count) =
             create_grass_mesh(&device, &queue);
@@ -869,6 +1199,12 @@ impl Renderer {
             device,
             queue,
             config,
+            external_mode: external,
+            present_enabled: true,
+            external_depth: None,
+            external_cameras,
+            last_external_stats: PassStats::default(),
+            overlay,
             depth_view,
             msaa_color_view,
             sample_count,
@@ -897,6 +1233,7 @@ impl Renderer {
             grass_texture_enabled: true,
             grass_shader_enabled: false,
             grass_density: 1.0,
+            grass_distance: GRASS_DISTANCE_DEFAULT,
             grass_uniform_buffer,
             grass_bind_group,
             grass_chunk_bind_group_layout,
@@ -906,7 +1243,9 @@ impl Renderer {
             model_bind_group_layout: model_bind_group_layout.clone(),
             mesh_texture_layout: texture_bind_group_layout,
             mesh_sampler: sampler,
+            mask_sampler,
             white_view,
+            scene_texture_views,
             camera_buffer,
             camera_bind_group,
             bake_camera_buffer,
@@ -928,6 +1267,10 @@ impl Renderer {
                 particles.radial_end,
             ],
             particle_shade: [particles.shade_min, particles.shade_max, 0.0, 0.0],
+            terrain_variety: TerrainTuning::default().variety,
+            terrain_paint_mix: TerrainTuning::default().paint_mix,
+            sky_cloud_cover: SkyTuning::default().cloud_cover,
+            sky_softness: SkyTuning::default().softness,
             garage_mode: false,
             garage_ambient: [0.0; 3],
             garage_lights: Vec::new(),
@@ -980,6 +1323,7 @@ impl Renderer {
             debug_line_capacity: 0,
             debug_line_count: 0,
             debug_lines_visible: false,
+            outline_enabled: true,
             camera: scene.camera,
             backend,
             surface_format,
@@ -1040,8 +1384,111 @@ impl Renderer {
         self.grass_shader_enabled = enabled;
     }
 
+    /// T3d spike-only: enable or disable flat surface presentation.
+    ///
+    /// When disabled, `render()` returns before grass processing and surface
+    /// acquisition/presentation, so a paused flat viewer does no flat draws
+    /// while simulation and state updates continue. Defaults to enabled.
+    pub fn set_present_enabled(&mut self, enabled: bool) {
+        self.present_enabled = enabled;
+    }
+
+    /// Enable or disable the inverted-hull outline/toon pass.
+    ///
+    /// Defaults to enabled so the production surface `render()` path keeps its
+    /// existing look. The external/XR wrapper disables it for the VR
+    /// presentation; `render_external()` honours the same flag.
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn set_outline_enabled(&mut self, enabled: bool) {
+        self.outline_enabled = enabled;
+    }
+
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn outline_enabled(&self) -> bool {
+        self.outline_enabled
+    }
+
+    /// T3e spike-only: upload the car-local cockpit overlay texture used by the
+    /// external/XR pass.
+    ///
+    /// This is a no-op on the flat WebGPU path, which owns no overlay
+    /// resources. The page calls it only when its 2D canvas changes, so the
+    /// upload never happens per frame.
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn set_xr_overlay_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), JsValue> {
+        let Some(overlay) = self.overlay.as_mut() else {
+            return Ok(());
+        };
+        if width == 0 || height == 0 {
+            return Err(JsValue::from_str("overlay texture has zero size"));
+        }
+        let max = self.device.limits().max_texture_dimension_2d;
+        if width > max || height > max {
+            return Err(JsValue::from_str("overlay texture exceeds device limits"));
+        }
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|texels| texels.checked_mul(4))
+            .ok_or_else(|| JsValue::from_str("overlay texture size overflows"))?;
+        if rgba.len() != expected {
+            return Err(JsValue::from_str(
+                "overlay texture length must be width * height * 4",
+            ));
+        }
+        if overlay.width != width || overlay.height != height {
+            let texture = create_overlay_texture(&self.device, width, height);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group =
+                create_overlay_bind_group(&self.device, &overlay.layout, &overlay.sampler, &view);
+            overlay.texture = texture;
+            overlay.bind_group = bind_group;
+            overlay.width = width;
+            overlay.height = height;
+        }
+        write_overlay_texture(&self.queue, &overlay.texture, width, height, rgba);
+        Ok(())
+    }
+
+    /// T3e spike-only: show or hide the external/XR cockpit overlay.
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn set_xr_overlay_visible(&mut self, visible: bool) {
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.visible = visible;
+        }
+    }
+
+    /// T3e spike-only: place the overlay quad with a car-local world transform.
+    #[allow(dead_code)] // Used by the feature-gated external/XR wrapper.
+    pub fn set_xr_overlay_transform(&mut self, model: Mat4) {
+        let Some(overlay) = self.overlay.as_ref() else {
+            return;
+        };
+        let uniform = ModelUniform {
+            model: model.to_cols_array_2d(),
+            alpha: [1.0, 0.0, 0.0, 0.0],
+            emissive: [0.0; 4],
+            flags: [0.0; 4],
+            terrain: [0.0; 4],
+        };
+        self.queue
+            .write_buffer(&overlay.model_buffer, 0, bytemuck::bytes_of(&uniform));
+    }
+
     pub fn set_grass_density(&mut self, density: f32) {
         self.grass_density = density.clamp(0.0, 1.0);
+    }
+
+    /// Set the camera-relative grass draw distance in metres.
+    ///
+    /// The field keeps building out to its fixed active radius; this only
+    /// bounds how far blades fade and chunks are culled.
+    pub fn set_grass_distance(&mut self, distance: f32) {
+        self.grass_distance = distance.clamp(GRASS_DISTANCE_MIN, GRASS_DISTANCE_MAX);
     }
 
     pub fn set_grass_center_xz(&mut self, x: f32, z: f32) {
@@ -1196,6 +1643,10 @@ impl Renderer {
     }
 
     pub fn set_msaa_samples(&mut self, requested: u32) -> u32 {
+        if self.external_mode {
+            // The external target is sample_count = 1; MSAA would need a resolve.
+            return 1;
+        }
         let actual = select_sample_count(&self.supported_samples, requested);
         if actual == self.sample_count {
             return actual;
@@ -1331,14 +1782,27 @@ impl Renderer {
     pub fn resize(&mut self, width: f32, height: f32) {
         self.config.width = width.max(1.0) as u32;
         self.config.height = height.max(1.0) as u32;
-        self.surface.configure(&self.device, &self.config);
-        self.msaa_color_view =
-            create_msaa_color_view(&self.device, &self.config, self.sample_count);
-        self.depth_view = create_depth_view(&self.device, &self.config, self.sample_count);
+        if !self.external_mode {
+            self.surface.configure(&self.device, &self.config);
+            self.msaa_color_view =
+                create_msaa_color_view(&self.device, &self.config, self.sample_count);
+            self.depth_view = create_depth_view(&self.device, &self.config, self.sample_count);
+        }
         self.write_camera();
     }
 
     pub fn render(&mut self) -> Result<(), JsValue> {
+        if self.external_mode {
+            // External/XR frames are encoded by `render_external` into a
+            // caller-owned framebuffer; the canvas surface is never configured
+            // in this mode, so do not acquire or present it.
+            return Ok(());
+        }
+        if !self.present_enabled {
+            // T3d spike-only: flat presentation is paused (e.g. an XR session
+            // owns the frame). Skip grass processing and surface acquisition.
+            return Ok(());
+        }
         if self.grass_shader_enabled {
             self.grass_field.process_pending(GRASS_CLUMPS_PER_FRAME);
             self.sync_grass_chunks();
@@ -1362,10 +1826,6 @@ impl Renderer {
         let view = output
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let (color_view, resolve_target) = match &self.msaa_color_view {
-            Some(msaa) => (msaa, Some(&view)),
-            None => (&view, None),
-        };
 
         let mut encoder = self
             .device
@@ -1373,9 +1833,41 @@ impl Renderer {
                 label: Some("track encoder"),
             });
 
+        // Encode the mutable uniform/shadow state before borrowing the MSAA
+        // colour view; the borrow must stay live only until the track pass.
+        self.update_frame_uniforms();
+        self.encode_shadow_pass(&mut encoder);
+
+        let (color_view, resolve_target) = match &self.msaa_color_view {
+            Some(msaa) => (msaa, Some(&view)),
+            None => (&view, None),
+        };
+
+        self.encode_track_pass(
+            &mut encoder,
+            color_view,
+            resolve_target,
+            &self.depth_view,
+            wgpu::LoadOp::Clear(SURFACE_CLEAR),
+            wgpu::LoadOp::Clear(1.0),
+            &self.camera_bind_group,
+            self.camera.view_proj(self.aspect()),
+            Vec3::from_array(self.camera.eye),
+            self.grass_shader_enabled,
+            None,
+        );
+
+        self.queue.submit(Some(encoder.finish()));
+        self.queue.present(output);
+        Ok(())
+    }
+
+    /// T3c spike-only: upload the per-frame grass/foliage wind uniforms. Shared
+    /// by the surface path and the external stereo path so both render the same
+    /// production materials.
+    fn update_frame_uniforms(&mut self) {
         if self.grass_shader_enabled && !self.grass_chunks.is_empty() {
             let time = ((performance_now() - self.grass_start_ms).max(0.0) / 1000.0) as f32;
-            let center = self.grass_field.center();
             let uniform = GrassUniform {
                 time,
                 wind_strength: 0.16,
@@ -1383,8 +1875,8 @@ impl Renderer {
                 wind_freq: 0.35,
                 brightness: 1.0,
                 translucency: 0.65,
-                center_x: center.x,
-                center_z: center.z,
+                fade_start: self.grass_distance * 0.6,
+                fade_end: self.grass_distance,
             };
             self.queue
                 .write_buffer(&self.grass_uniform_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -1411,86 +1903,123 @@ impl Renderer {
                     mesh.emissive[2],
                     wind_time,
                 ],
-                flags: [if mesh.flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                flags: [
+                    if mesh.flat_shade { 1.0 } else { 0.0 },
+                    if mesh.racing_line { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
+                terrain: mesh.terrain,
             };
             self.queue
                 .write_buffer(&mesh.model_buffer, 0, bytemuck::bytes_of(&uniform));
         }
+    }
 
-        if self.high_shadow_active() && self.shadow_dirty {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: if self.car_dynamic_separate() {
-                        &self.car_shadow_view
-                    } else {
-                        &self.shadow_view
-                    },
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            for mesh in &self.meshes {
-                if !self.mesh_required_in_high_shadow(mesh) {
-                    continue;
-                }
-                if mesh.billboard {
-                    pass.set_pipeline(&self.shadow_card_pipeline);
-                    pass.set_bind_group(2, &mesh.texture_bind_group, &[]);
+    /// T3c spike-only: the production high shadow pass, shared by both targets.
+    fn encode_shadow_pass(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if !(self.high_shadow_active() && self.shadow_dirty) {
+            return;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: if self.car_dynamic_separate() {
+                    &self.car_shadow_view
                 } else {
-                    pass.set_pipeline(&self.shadow_pipeline);
-                }
-                pass.set_bind_group(1, &mesh.model_bind_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                    &self.shadow_view
+                },
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        for mesh in &self.meshes {
+            if !self.mesh_required_in_high_shadow(mesh) {
+                continue;
             }
-            self.shadow_dirty = false;
+            if mesh.billboard {
+                pass.set_pipeline(&self.shadow_card_pipeline);
+                pass.set_bind_group(2, &mesh.texture_bind_group, &[]);
+            } else {
+                pass.set_pipeline(&self.shadow_pipeline);
+            }
+            pass.set_bind_group(1, &mesh.model_bind_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        }
+        self.shadow_dirty = false;
+    }
+
+    /// T3c spike-only: the production scene pass, parameterised by target,
+    /// camera bind group and viewport. The surface path passes `None` for the
+    /// viewport and clears; the external stereo path sets one viewport per eye
+    /// and uses `LoadOp::Load` for the second eye so the first eye survives.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_track_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        resolve_target: Option<&wgpu::TextureView>,
+        depth_view: &wgpu::TextureView,
+        color_load: wgpu::LoadOp<wgpu::Color>,
+        depth_load: wgpu::LoadOp<f32>,
+        camera_bind_group: &wgpu::BindGroup,
+        view_proj: Mat4,
+        view_eye: Vec3,
+        use_grass: bool,
+        viewport: Option<[f32; 4]>,
+    ) -> PassStats {
+        let mut stats = PassStats::default();
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("track pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: color_load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: depth_load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        if let Some(vp) = viewport {
+            let x = vp[0].max(0.0);
+            let y = vp[1].max(0.0);
+            let width = vp[2].max(1.0);
+            let height = vp[3].max(1.0);
+            pass.set_viewport(x, y, width, height, 0.0, 1.0);
+            pass.set_scissor_rect(x as u32, y as u32, width as u32, height as u32);
         }
 
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("track pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color_view,
-                    depth_slice: None,
-                    resolve_target,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.62,
-                            g: 0.72,
-                            b: 0.80,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+        pass.set_bind_group(0, camera_bind_group, &[]);
+        pass.set_pipeline(&self.sky_pipeline);
+        pass.draw(0..3, 0..1);
+        stats.draws += 1;
+        stats.triangles += 1;
 
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_pipeline(&self.sky_pipeline);
-            pass.draw(0..3, 0..1);
-
-            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        if self.outline_enabled {
+            pass.set_bind_group(0, camera_bind_group, &[]);
             pass.set_pipeline(&self.outline_pipeline);
             for mesh in &self.meshes {
                 if !mesh.visible {
@@ -1503,8 +2032,99 @@ impl Renderer {
                 pass.set_vertex_buffer(0, outline.vertex_buffer.slice(..));
                 pass.set_index_buffer(outline.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..outline.index_count, 0, 0..1);
+                stats.draws += 1;
+                stats.triangles += u64::from(outline.index_count / 3);
             }
+        }
 
+        pass.set_bind_group(
+            3,
+            if self.car_dynamic_separate() {
+                &self.car_shadow_bind_group
+            } else {
+                &self.shadow_bind_group
+            },
+            &[],
+        );
+        pass.set_pipeline(&self.mesh_pipeline);
+        for mesh in self
+            .meshes
+            .iter()
+            .filter(|mesh| !mesh.is_decal && mesh.alpha >= 0.999)
+        {
+            if !mesh.visible {
+                continue;
+            }
+            pass.set_bind_group(1, &mesh.model_bind_group, &[]);
+            let texture_bind_group = if self.grass_texture_enabled {
+                mesh.grass_texture_bind_group
+                    .as_ref()
+                    .unwrap_or(&mesh.texture_bind_group)
+            } else {
+                &mesh.texture_bind_group
+            };
+            pass.set_bind_group(2, texture_bind_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            stats.draws += 1;
+            stats.triangles += u64::from(mesh.index_count / 3);
+        }
+
+        if use_grass && !self.grass_chunks.is_empty() {
+            let frustum = frustum_planes(view_proj);
+            let cull_distance = self.grass_distance + GRASS_CHUNK_RADIUS;
+            let cull_distance_sq = cull_distance * cull_distance;
+            let sphere_radius = GRASS_CHUNK_RADIUS + GRASS_CHUNK_VERTICAL_SLACK;
+            pass.set_pipeline(&self.grass_pipeline);
+            pass.set_bind_group(0, camera_bind_group, &[]);
+            pass.set_bind_group(
+                1,
+                if self.car_dynamic_separate() {
+                    &self.car_shadow_bind_group
+                } else {
+                    &self.shadow_bind_group
+                },
+                &[],
+            );
+            pass.set_bind_group(2, &self.grass_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.grass_vertex_buffer.slice(..));
+            pass.set_index_buffer(self.grass_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            for (key, chunk) in &self.grass_chunks {
+                let Some(buffer) = &chunk.buffer else {
+                    continue;
+                };
+                let Some(fade_bind_group) = &chunk.fade_bind_group else {
+                    continue;
+                };
+                if chunk.count == 0 || self.grass_density <= 0.0 {
+                    continue;
+                }
+                let chunk_center = key.center();
+                // Chunks fully beyond the shader fade end cannot contribute,
+                // so skip them before touching any bind groups.
+                let dx = chunk_center.x - view_eye.x;
+                let dz = chunk_center.z - view_eye.z;
+                if dx * dx + dz * dz > cull_distance_sq {
+                    continue;
+                }
+                // Centre the conservative sphere at camera height; the vertical
+                // slack covers terrain and blade height.
+                let sphere_center = Vec3::new(chunk_center.x, view_eye.y, chunk_center.z);
+                if !sphere_in_frustum(&frustum, sphere_center, sphere_radius) {
+                    continue;
+                }
+                let count = ((chunk.count as f32) * self.grass_density).round() as u32;
+                if count == 0 {
+                    continue;
+                }
+                pass.set_bind_group(3, fade_bind_group, &[]);
+                pass.set_vertex_buffer(1, buffer.slice(..));
+                pass.draw_indexed(0..self.grass_index_count, 0, 0..count.min(chunk.count));
+                stats.draws += 1;
+                stats.triangles +=
+                    u64::from(self.grass_index_count / 3) * u64::from(count.min(chunk.count));
+            }
             pass.set_bind_group(
                 3,
                 if self.car_dynamic_separate() {
@@ -1514,175 +2134,409 @@ impl Renderer {
                 },
                 &[],
             );
-            pass.set_pipeline(&self.mesh_pipeline);
-            for mesh in self
-                .meshes
-                .iter()
-                .filter(|mesh| !mesh.is_decal && mesh.alpha >= 0.999)
-            {
-                if !mesh.visible {
-                    continue;
-                }
-                pass.set_bind_group(1, &mesh.model_bind_group, &[]);
-                let texture_bind_group = if self.grass_texture_enabled {
-                    mesh.grass_texture_bind_group
-                        .as_ref()
-                        .unwrap_or(&mesh.texture_bind_group)
-                } else {
-                    &mesh.texture_bind_group
-                };
-                pass.set_bind_group(2, texture_bind_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-            }
+        }
 
-            if self.grass_shader_enabled && !self.grass_chunks.is_empty() {
-                pass.set_pipeline(&self.grass_pipeline);
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_bind_group(
-                    1,
-                    if self.car_dynamic_separate() {
-                        &self.car_shadow_bind_group
-                    } else {
-                        &self.shadow_bind_group
-                    },
-                    &[],
-                );
-                pass.set_bind_group(2, &self.grass_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.grass_vertex_buffer.slice(..));
-                pass.set_index_buffer(self.grass_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                for chunk in self.grass_chunks.values() {
-                    let Some(buffer) = &chunk.buffer else {
-                        continue;
-                    };
-                    let Some(fade_bind_group) = &chunk.fade_bind_group else {
-                        continue;
-                    };
-                    if chunk.count == 0 || self.grass_density <= 0.0 {
-                        continue;
-                    }
-                    let count = ((chunk.count as f32) * self.grass_density).round() as u32;
-                    if count == 0 {
-                        continue;
-                    }
-                    pass.set_bind_group(3, fade_bind_group, &[]);
-                    pass.set_vertex_buffer(1, buffer.slice(..));
-                    pass.draw_indexed(0..self.grass_index_count, 0, 0..count.min(chunk.count));
-                }
-                pass.set_bind_group(
-                    3,
-                    if self.car_dynamic_separate() {
-                        &self.car_shadow_bind_group
-                    } else {
-                        &self.shadow_bind_group
-                    },
-                    &[],
-                );
-            }
-
-            if let Some(mass) = &self.mass_foliage {
-                if mass.tree_draw_count > 0 || mass.bush_draw_count > 0 {
-                    pass.set_pipeline(&mass.pipeline);
-                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                    pass.set_bind_group(1, &mass.bind_group, &[]);
-                    pass.set_bind_group(2, &mass.texture_bind_group, &[]);
-                    pass.set_vertex_buffer(0, mass.vertex_buffer.slice(..));
-                    pass.set_index_buffer(mass.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    if mass.tree_draw_count > 0 {
-                        if let Some(buffer) = &mass.tree_instance_buffer {
-                            pass.set_vertex_buffer(1, buffer.slice(..));
-                            pass.draw_indexed(0..mass.index_count, 0, 0..mass.tree_draw_count);
-                        }
-                    }
-                    if mass.bush_draw_count > 0 {
-                        if let Some(buffer) = &mass.bush_instance_buffer {
-                            pass.set_vertex_buffer(1, buffer.slice(..));
-                            pass.draw_indexed(0..mass.index_count, 0, 0..mass.bush_draw_count);
-                        }
+        if let Some(mass) = &self.mass_foliage {
+            if mass.tree_draw_count > 0 || mass.bush_draw_count > 0 {
+                pass.set_pipeline(&mass.pipeline);
+                pass.set_bind_group(0, camera_bind_group, &[]);
+                pass.set_bind_group(1, &mass.bind_group, &[]);
+                pass.set_bind_group(2, &mass.texture_bind_group, &[]);
+                pass.set_vertex_buffer(0, mass.vertex_buffer.slice(..));
+                pass.set_index_buffer(mass.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                if mass.tree_draw_count > 0 {
+                    if let Some(buffer) = &mass.tree_instance_buffer {
+                        pass.set_vertex_buffer(1, buffer.slice(..));
+                        pass.draw_indexed(0..mass.index_count, 0, 0..mass.tree_draw_count);
+                        stats.draws += 1;
+                        stats.triangles +=
+                            u64::from(mass.index_count / 3) * u64::from(mass.tree_draw_count);
                     }
                 }
-            }
-
-            pass.set_pipeline(&self.transparent_pipeline);
-            for mesh in self
-                .meshes
-                .iter()
-                .filter(|mesh| !mesh.is_decal && mesh.alpha < 0.999)
-            {
-                if !mesh.visible {
-                    continue;
-                }
-                pass.set_bind_group(1, &mesh.model_bind_group, &[]);
-                let texture_bind_group = if self.grass_texture_enabled {
-                    mesh.grass_texture_bind_group
-                        .as_ref()
-                        .unwrap_or(&mesh.texture_bind_group)
-                } else {
-                    &mesh.texture_bind_group
-                };
-                pass.set_bind_group(2, texture_bind_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-            }
-
-            if self.decal_visible {
-                pass.set_pipeline(&self.decal_pipeline);
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                for mesh in self.meshes.iter().filter(|mesh| mesh.is_decal) {
-                    if !mesh.visible {
-                        continue;
+                if mass.bush_draw_count > 0 {
+                    if let Some(buffer) = &mass.bush_instance_buffer {
+                        pass.set_vertex_buffer(1, buffer.slice(..));
+                        pass.draw_indexed(0..mass.index_count, 0, 0..mass.bush_draw_count);
+                        stats.draws += 1;
+                        stats.triangles +=
+                            u64::from(mass.index_count / 3) * u64::from(mass.bush_draw_count);
                     }
-                    pass.set_bind_group(1, &mesh.model_bind_group, &[]);
-                    let texture_bind_group = if self.grass_texture_enabled {
-                        mesh.grass_texture_bind_group
-                            .as_ref()
-                            .unwrap_or(&mesh.texture_bind_group)
-                    } else {
-                        &mesh.texture_bind_group
-                    };
-                    pass.set_bind_group(2, texture_bind_group, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-                }
-            }
-
-            if self.particle_count > 0 {
-                pass.set_pipeline(&self.particle_pipeline);
-                pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                pass.set_vertex_buffer(0, self.particle_vertex_buffer.slice(..));
-                pass.set_vertex_buffer(1, self.particle_instance_buffer.slice(..));
-                pass.set_index_buffer(
-                    self.particle_index_buffer.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                pass.draw_indexed(0..self.particle_index_count, 0, 0..self.particle_count);
-            }
-
-            if self.lines_visible {
-                if let Some(line_buffer) = &self.line_buffer {
-                    pass.set_pipeline(&self.line_pipeline);
-                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                    pass.set_vertex_buffer(0, line_buffer.slice(..));
-                    pass.draw(0..self.line_count, 0..1);
-                }
-            }
-
-            if self.debug_lines_visible && self.debug_line_count > 0 {
-                if let Some(debug_line_buffer) = &self.debug_line_buffer {
-                    pass.set_pipeline(&self.line_pipeline);
-                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                    pass.set_vertex_buffer(0, debug_line_buffer.slice(..));
-                    pass.draw(0..self.debug_line_count, 0..1);
                 }
             }
         }
 
+        pass.set_pipeline(&self.transparent_pipeline);
+        for mesh in self
+            .meshes
+            .iter()
+            .filter(|mesh| !mesh.is_decal && mesh.alpha < 0.999)
+        {
+            if !mesh.visible {
+                continue;
+            }
+            pass.set_bind_group(1, &mesh.model_bind_group, &[]);
+            let texture_bind_group = if self.grass_texture_enabled {
+                mesh.grass_texture_bind_group
+                    .as_ref()
+                    .unwrap_or(&mesh.texture_bind_group)
+            } else {
+                &mesh.texture_bind_group
+            };
+            pass.set_bind_group(2, texture_bind_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            stats.draws += 1;
+            stats.triangles += u64::from(mesh.index_count / 3);
+        }
+
+        if self.decal_visible {
+            pass.set_pipeline(&self.decal_pipeline);
+            pass.set_bind_group(0, camera_bind_group, &[]);
+            for mesh in self.meshes.iter().filter(|mesh| mesh.is_decal) {
+                if !mesh.visible {
+                    continue;
+                }
+                pass.set_bind_group(1, &mesh.model_bind_group, &[]);
+                let texture_bind_group = if self.grass_texture_enabled {
+                    mesh.grass_texture_bind_group
+                        .as_ref()
+                        .unwrap_or(&mesh.texture_bind_group)
+                } else {
+                    &mesh.texture_bind_group
+                };
+                pass.set_bind_group(2, texture_bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                stats.draws += 1;
+                stats.triangles += u64::from(mesh.index_count / 3);
+            }
+        }
+
+        if self.particle_count > 0 {
+            pass.set_pipeline(&self.particle_pipeline);
+            pass.set_bind_group(0, camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.particle_vertex_buffer.slice(..));
+            pass.set_vertex_buffer(1, self.particle_instance_buffer.slice(..));
+            pass.set_index_buffer(
+                self.particle_index_buffer.slice(..),
+                wgpu::IndexFormat::Uint32,
+            );
+            pass.draw_indexed(0..self.particle_index_count, 0, 0..self.particle_count);
+            stats.draws += 1;
+            stats.triangles +=
+                u64::from(self.particle_index_count / 3) * u64::from(self.particle_count);
+        }
+
+        if self.lines_visible {
+            if let Some(line_buffer) = &self.line_buffer {
+                pass.set_pipeline(&self.line_pipeline);
+                pass.set_bind_group(0, camera_bind_group, &[]);
+                pass.set_vertex_buffer(0, line_buffer.slice(..));
+                pass.draw(0..self.line_count, 0..1);
+                stats.draws += 1;
+                stats.triangles += u64::from(self.line_count / 2);
+            }
+        }
+
+        if self.debug_lines_visible && self.debug_line_count > 0 {
+            if let Some(debug_line_buffer) = &self.debug_line_buffer {
+                pass.set_pipeline(&self.line_pipeline);
+                pass.set_bind_group(0, camera_bind_group, &[]);
+                pass.set_vertex_buffer(0, debug_line_buffer.slice(..));
+                pass.draw(0..self.debug_line_count, 0..1);
+                stats.draws += 1;
+                stats.triangles += u64::from(self.debug_line_count / 2);
+            }
+        }
+
+        stats
+    }
+
+    /// T3e spike-only: draw the external/XR overlay quad after the scene.
+    ///
+    /// The pass loads the existing colour (no depth attachment, no scene
+    /// re-render, no readback) and uses alpha blending so transparent canvas
+    /// pixels leave the scene untouched.
+    #[allow(dead_code)] // Only reached from `render_external`.
+    fn encode_overlay_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        camera_bind_group: &wgpu::BindGroup,
+        viewport: Option<[f32; 4]>,
+    ) -> Option<PassStats> {
+        let overlay = self.overlay.as_ref()?;
+        if !overlay.visible {
+            return None;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("xr overlay pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if let Some(vp) = viewport {
+            let x = vp[0].max(0.0);
+            let y = vp[1].max(0.0);
+            let width = vp[2].max(1.0);
+            let height = vp[3].max(1.0);
+            pass.set_viewport(x, y, width, height, 0.0, 1.0);
+            pass.set_scissor_rect(x as u32, y as u32, width as u32, height as u32);
+        }
+        pass.set_pipeline(&overlay.pipeline);
+        pass.set_bind_group(0, camera_bind_group, &[]);
+        pass.set_bind_group(1, &overlay.model_bind_group, &[]);
+        pass.set_bind_group(2, &overlay.bind_group, &[]);
+        pass.draw(0..6, 0..1);
+        Some(PassStats {
+            draws: 1,
+            triangles: 2,
+        })
+    }
+
+    fn base_camera_uniform(&self, width: u32, height: u32) -> CameraUniform {
+        let (garage_ambient, garage_params, spot_lights) = self.garage_uniforms();
+        camera_uniform(
+            &self.camera,
+            width,
+            height,
+            self.shadow_view_proj,
+            self.active_shadow_map_size(),
+            self.shadow_extent,
+            self.environment_mode != EnvironmentShadowMode::Off || self.car_dynamic_separate(),
+            self.sun_direction,
+            self.sky_horizon,
+            self.sky_zenith,
+            self.baked_view_proj,
+            self.baked_shadow_params,
+            self.shadow_modes(),
+            self.car_shadow_params,
+            self.shadow_strength,
+            self.shadow_depth_bias,
+            self.particle_params,
+            self.particle_shade,
+            garage_ambient,
+            garage_params,
+            [self.sky_cloud_cover, self.sky_softness, 0.0, 0.0],
+            spot_lights,
+        )
+    }
+
+    /// T3c spike-only: render the full production scene into a caller-owned
+    /// external colour view (a wrapped `XRWebGLLayer.framebuffer`), one
+    /// viewport per eye, with one wgpu-owned depth attachment.
+    ///
+    /// The XR page/probe owns the external texture view: it creates it with the
+    /// T3a `texture_from_raw_framebuffer` helper and passes it here, so the root
+    /// workspace does not need a `wgpu-hal` dependency. `width`/`height` are the
+    /// whole layer size; each [`ExternalView::viewport`] is the eye sub-rect.
+    ///
+    /// No surface is configured or presented, no MSAA resolve or blit happens,
+    /// and the shadow pass is encoded once for both eyes. The first view clears
+    /// colour/depth; later views load so they compose into the other half of
+    /// the layer. `use_grass` gates grass draws independently of the stored
+    /// `grass_shader_enabled`, letting the page drop grass for XR performance
+    /// without mutating the production scene state.
+    ///
+    /// Returns CPU-side [`PassStats`] for the whole frame; the same numbers are
+    /// also available from [`Renderer::external_state`].
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn render_external(
+        &mut self,
+        color_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        views: &[ExternalView],
+        use_grass: bool,
+    ) -> Result<PassStats, JsValue> {
+        if !self.external_mode {
+            return Err(JsValue::from_str(
+                "render_external requires Renderer::new_external",
+            ));
+        }
+        if width == 0 || height == 0 {
+            return Err(JsValue::from_str("external target has zero size"));
+        }
+        if views.is_empty() {
+            return Err(JsValue::from_str("no external views supplied"));
+        }
+        if views.len() > self.external_cameras.len() {
+            return Err(JsValue::from_str("too many external views"));
+        }
+
+        // Mirror the surface path's grass preparation before uploading uniforms.
+        // Grass draws additionally require `use_grass` and an enabled shader.
+        let draw_grass = use_grass && self.grass_shader_enabled;
+        if draw_grass {
+            self.grass_field.process_pending(GRASS_CLUMPS_PER_FRAME);
+            self.sync_grass_chunks();
+            self.update_grass_fades();
+        }
+
+        self.config.width = width;
+        self.config.height = height;
+
+        let recreate_depth = self
+            .external_depth
+            .as_ref()
+            .map(|depth| depth.width != width || depth.height != height)
+            .unwrap_or(true);
+        if recreate_depth {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("external depth"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.external_depth = Some(ExternalDepth {
+                _texture: texture,
+                view,
+                width,
+                height,
+            });
+        }
+
+        self.update_frame_uniforms();
+
+        for (index, view) in views.iter().enumerate() {
+            let mut uniform = self.base_camera_uniform(width, height);
+            uniform.view_proj = view.view_proj;
+            uniform.camera_pos = [view.eye[0], view.eye[1], view.eye[2], 1.0];
+            uniform.camera_right = [view.right[0], view.right[1], view.right[2], 0.0];
+            uniform.camera_up = [view.up[0], view.up[1], view.up[2], 0.0];
+            self.queue.write_buffer(
+                &self.external_cameras[index].buffer,
+                0,
+                bytemuck::bytes_of(&uniform),
+            );
+        }
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("external track encoder"),
+            });
+        // One shadow pass for the whole stereo frame.
+        self.encode_shadow_pass(&mut encoder);
+
+        let depth_view = self
+            .external_depth
+            .as_ref()
+            .ok_or_else(|| JsValue::from_str("external depth missing"))?;
+        let mut stats = PassStats::default();
+        for (index, view) in views.iter().enumerate() {
+            let (color_load, depth_load) = if index == 0 {
+                (wgpu::LoadOp::Clear(SURFACE_CLEAR), wgpu::LoadOp::Clear(1.0))
+            } else {
+                (wgpu::LoadOp::Load, wgpu::LoadOp::Load)
+            };
+            let view_stats = self.encode_track_pass(
+                &mut encoder,
+                color_view,
+                None,
+                &depth_view.view,
+                color_load,
+                depth_load,
+                &self.external_cameras[index].bind_group,
+                Mat4::from_cols_array_2d(&view.view_proj),
+                Vec3::from_array(view.eye),
+                draw_grass,
+                Some(view.viewport),
+            );
+            stats.draws += view_stats.draws;
+            stats.triangles += view_stats.triangles;
+        }
+        // T3e spike-only: one alpha-blended overlay pass per eye after the
+        // scene. It loads the existing colour and attaches no depth target.
+        for (index, view) in views.iter().enumerate() {
+            if let Some(overlay_stats) = self.encode_overlay_pass(
+                &mut encoder,
+                color_view,
+                &self.external_cameras[index].bind_group,
+                Some(view.viewport),
+            ) {
+                stats.draws += overlay_stats.draws;
+                stats.triangles += overlay_stats.triangles;
+            }
+        }
+
         self.queue.submit(Some(encoder.finish()));
-        self.queue.present(output);
-        Ok(())
+        self.last_external_stats = stats;
+        Ok(stats)
+    }
+
+    /// T3c spike-only: format/depth/MSAA/grass plus the most recent
+    /// [`render_external`](Self::render_external) draw counts, as one
+    /// copy-pasteable string for the XR page's HUD/log.
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn external_state(&self) -> String {
+        format!(
+            "external-framebuffer={}x{} format={:?} depth={:?} msaa={} grass={} outline={} draws={} triangles={}",
+            self.config.width,
+            self.config.height,
+            self.config.format,
+            DEPTH_FORMAT,
+            self.sample_count,
+            if self.grass_shader_enabled { "on" } else { "off" },
+            if self.outline_enabled { "on" } else { "off" },
+            self.last_external_stats.draws,
+            self.last_external_stats.triangles,
+        )
+    }
+
+    /// T3c spike-only: the wgpu device this renderer owns. The XR page needs it
+    /// to create the caller-owned external colour view with the T3a
+    /// `texture_from_raw_framebuffer` helper, so the view is valid for the same
+    /// device and the root workspace needs no `wgpu-hal` dependency.
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn external_mode(&self) -> bool {
+        self.external_mode
+    }
+
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn grass_shader_enabled(&self) -> bool {
+        self.grass_shader_enabled
+    }
+
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn grass_texture_enabled(&self) -> bool {
+        self.grass_texture_enabled
+    }
+
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn grass_density(&self) -> f32 {
+        self.grass_density
+    }
+
+    #[allow(dead_code)] // Public seam for the XR page in the next packet.
+    pub fn grass_distance(&self) -> f32 {
+        self.grass_distance
     }
 
     pub fn backend(&self) -> &str {
@@ -1759,6 +2613,42 @@ impl Renderer {
         ];
         self.particle_shade = [tuning.shade_min, tuning.shade_max, 0.0, 0.0];
         self.write_camera();
+    }
+
+    /// Set the imported-terrain painterly controls used by `track.wgsl`.
+    ///
+    /// The two values ride in the free `camera.garage_params.z/w` slots, so a
+    /// live slider change only rewrites the camera uniform.
+    pub fn set_terrain_tuning(&mut self, tuning: &TerrainTuning) {
+        self.terrain_variety = tuning.variety.clamp(0.0, 1.5);
+        self.terrain_paint_mix = tuning.paint_mix.clamp(0.0, 1.0);
+        self.write_camera();
+    }
+
+    #[allow(dead_code)] // Read by the feature-gated XR sync path.
+    pub fn terrain_tuning(&self) -> TerrainTuning {
+        TerrainTuning {
+            variety: self.terrain_variety,
+            paint_mix: self.terrain_paint_mix,
+        }
+    }
+
+    /// Set the painterly sky controls used by `track.wgsl`.
+    ///
+    /// The values ride in the new `camera.sky_params` slot, so a live slider
+    /// change only rewrites the camera uniform.
+    pub fn set_sky_tuning(&mut self, tuning: &SkyTuning) {
+        self.sky_cloud_cover = tuning.cloud_cover.clamp(0.0, 1.0);
+        self.sky_softness = tuning.softness.clamp(0.0, 1.0);
+        self.write_camera();
+    }
+
+    #[allow(dead_code)] // Read by the feature-gated XR sync path.
+    pub fn sky_tuning(&self) -> SkyTuning {
+        SkyTuning {
+            cloud_cover: self.sky_cloud_cover,
+            softness: self.sky_softness,
+        }
     }
 
     pub fn shadow_map_size(&self) -> u32 {
@@ -1872,8 +2762,8 @@ impl Renderer {
             [
                 if self.garage_mode { 1.0 } else { 0.0 },
                 count as f32,
-                0.0,
-                0.0,
+                self.terrain_variety,
+                self.terrain_paint_mix,
             ],
             spot_lights,
         )
@@ -2129,6 +3019,7 @@ impl Renderer {
             self.particle_shade,
             [0.0; 4],
             [0.0; 4],
+            [0.0; 4],
             [SpotLightUniform::default(); MAX_GARAGE_LIGHTS],
         );
         self.queue.write_buffer(
@@ -2217,7 +3108,13 @@ impl Renderer {
                 model: model.to_cols_array_2d(),
                 alpha: model_alpha(mesh, grass_texture_enabled),
                 emissive: [mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 0.0],
-                flags: [if mesh.flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                flags: [
+                    if mesh.flat_shade { 1.0 } else { 0.0 },
+                    if mesh.racing_line { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
+                terrain: mesh.terrain,
             };
             self.queue
                 .write_buffer(&mesh.model_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -2305,23 +3202,51 @@ impl Renderer {
             return;
         }
         let view = create_scene_texture(&self.device, &self.queue, texture, "runtime");
+        let Some(mesh) = self.meshes.get_mut(index) else {
+            return;
+        };
+        mesh.dynamic_texture_view = Some(view);
+        let primary_view = mesh
+            .dynamic_texture_view
+            .as_ref()
+            .expect("runtime texture view was just set");
+        // Secondary and mask textures stay bound to the renderer's shared
+        // scene cache; only the primary texture is dynamic.
+        let secondary_view = mesh
+            .secondary_texture
+            .and_then(|index| self.scene_texture_views.get(index))
+            .unwrap_or(&self.white_view);
+        let mask_view = mesh
+            .mask_texture
+            .and_then(|index| self.scene_texture_views.get(index))
+            .unwrap_or(&self.white_view);
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("runtime mesh texture bind group"),
             layout: &self.mesh_texture_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(primary_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.mesh_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(secondary_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(mask_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.mask_sampler),
+                },
             ],
         });
-        if let Some(mesh) = self.meshes.get_mut(index) {
-            mesh.texture_bind_group = bind_group;
-        }
+        mesh.texture_bind_group = bind_group;
     }
 
     /// Append a detached scene's meshes to this renderer. Mesh texture indices
@@ -2329,11 +3254,18 @@ impl Renderer {
     /// groups; the CPU texture bytes can be dropped by the caller afterwards.
     pub fn append_scene(&mut self, scene: &Scene) -> Range<usize> {
         let start = self.meshes.len();
+        let texture_views = create_scene_texture_views(
+            &self.device,
+            &self.queue,
+            &scene.textures,
+            "appended scene texture",
+        );
         let resources = MeshTextureResources {
             layout: &self.mesh_texture_layout,
-            textures: &scene.textures,
+            views: &texture_views,
             white_view: &self.white_view,
             sampler: &self.mesh_sampler,
+            mask_sampler: &self.mask_sampler,
         };
         let mut appended = Vec::with_capacity(scene.meshes.len());
         for mesh in &scene.meshes {
@@ -2386,30 +3318,7 @@ impl Renderer {
     }
 
     fn write_camera(&self) {
-        let (garage_ambient, garage_params, spot_lights) = self.garage_uniforms();
-        let uniform = camera_uniform(
-            &self.camera,
-            self.config.width,
-            self.config.height,
-            self.shadow_view_proj,
-            self.active_shadow_map_size(),
-            self.shadow_extent,
-            self.environment_mode != EnvironmentShadowMode::Off || self.car_dynamic_separate(),
-            self.sun_direction,
-            self.sky_horizon,
-            self.sky_zenith,
-            self.baked_view_proj,
-            self.baked_shadow_params,
-            self.shadow_modes(),
-            self.car_shadow_params,
-            self.shadow_strength,
-            self.shadow_depth_bias,
-            self.particle_params,
-            self.particle_shade,
-            garage_ambient,
-            garage_params,
-            spot_lights,
-        );
+        let uniform = self.base_camera_uniform(self.config.width, self.config.height);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
     }
@@ -2501,6 +3410,12 @@ fn create_mesh(
         0.0
     };
     let track_blend = mesh.track_blend;
+    let terrain = mesh.terrain_blend.map_or([0.0; 4], |blend| {
+        [1.0, blend.mask_min[0], blend.mask_min[1], blend.mask_size]
+    });
+    let (secondary_texture, mask_texture) = mesh.terrain_blend.map_or((None, None), |blend| {
+        (Some(blend.secondary_texture), Some(blend.mask_texture))
+    });
     let flat_shade = mesh.name.to_ascii_lowercase().contains("wheel");
     let model_uniform = ModelUniform {
         model: mesh.model.to_cols_array_2d(),
@@ -2517,7 +3432,13 @@ fn create_mesh(
             track_blend.unwrap_or(0.0),
         ],
         emissive: [mesh.emissive[0], mesh.emissive[1], mesh.emissive[2], 0.0],
-        flags: [if flat_shade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+        flags: [
+            if flat_shade { 1.0 } else { 0.0 },
+            if mesh.racing_line { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+        ],
+        terrain,
     };
     let model_buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(&format!("{} model", mesh.name)),
@@ -2537,18 +3458,20 @@ fn create_mesh(
 
     let texture_bind_group = create_mesh_texture_bind_group(
         device,
-        queue,
         texture_resources,
         &format!("{} texture bind group", mesh.name),
         mesh.texture,
+        secondary_texture,
+        mask_texture,
     );
     let grass_texture_bind_group = mesh.grass_texture.map(|index| {
         create_mesh_texture_bind_group(
             device,
-            queue,
             texture_resources,
             &format!("{} grass texture bind group", mesh.name),
             Some(index),
+            None,
+            None,
         )
     });
 
@@ -2586,6 +3509,10 @@ fn create_mesh(
         model_bind_group,
         texture_bind_group,
         grass_texture_bind_group,
+        dynamic_texture_view: None,
+        secondary_texture,
+        mask_texture,
+        terrain,
         outline,
         flat_shade,
         visible: true,
@@ -2598,6 +3525,7 @@ fn create_mesh(
         is_decal: mesh.is_decal,
         foliage: mesh.foliage,
         billboard: mesh.billboard,
+        racing_line: mesh.racing_line,
         track_blend,
         model: mesh.model,
     }
@@ -2605,19 +3533,21 @@ fn create_mesh(
 
 fn create_mesh_texture_bind_group(
     device: &wgpu::Device,
-    queue: &wgpu::Queue,
     resources: &MeshTextureResources<'_>,
     label: &str,
     index: Option<usize>,
+    secondary: Option<usize>,
+    mask: Option<usize>,
 ) -> wgpu::BindGroup {
-    let owned_texture;
-    let texture_view = if let Some(texture) = index.and_then(|index| resources.textures.get(index))
-    {
-        owned_texture = create_scene_texture(device, queue, texture, label);
-        &owned_texture
-    } else {
-        resources.white_view
-    };
+    let texture_view = index
+        .and_then(|index| resources.views.get(index))
+        .unwrap_or(resources.white_view);
+    let secondary_view = secondary
+        .and_then(|index| resources.views.get(index))
+        .unwrap_or(resources.white_view);
+    let mask_view = mask
+        .and_then(|index| resources.views.get(index))
+        .unwrap_or(resources.white_view);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout: resources.layout,
@@ -2629,6 +3559,18 @@ fn create_mesh_texture_bind_group(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::Sampler(resources.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(secondary_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(mask_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(resources.mask_sampler),
             },
         ],
     })
@@ -2750,13 +3692,42 @@ fn mip_chain(rgba8: &[u8], width: u32, height: u32) -> Vec<(u32, u32, Vec<u8>)> 
     levels
 }
 
+/// Upload each scene texture once and keep the resulting views for every mesh
+/// bind group that references the same scene texture index.
+fn create_scene_texture_views(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures: &[SceneTexture],
+    label: &str,
+) -> Vec<wgpu::TextureView> {
+    textures
+        .iter()
+        .enumerate()
+        .map(|(index, texture)| {
+            create_scene_texture(device, queue, texture, &format!("{label} {index}"))
+        })
+        .collect()
+}
+
 fn create_scene_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     texture: &SceneTexture,
     label: &str,
 ) -> wgpu::TextureView {
-    let levels = mip_chain(&texture.rgba8, texture.width, texture.height);
+    // Colour textures mip in linear light and upload as sRGB. Raw data such as
+    // the terrain mask stays linear and does not need mipmaps.
+    let (format, levels) = if texture.srgb {
+        (
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            mip_chain(&texture.rgba8, texture.width, texture.height),
+        )
+    } else {
+        (
+            wgpu::TextureFormat::Rgba8Unorm,
+            vec![(texture.width, texture.height, texture.rgba8.clone())],
+        )
+    };
     let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(&format!("{label} texture")),
         size: wgpu::Extent3d {
@@ -2767,7 +3738,7 @@ fn create_scene_texture(
         mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -2817,10 +3788,13 @@ fn camera_uniform(
     particle_shade: [f32; 4],
     garage_ambient: [f32; 4],
     garage_params: [f32; 4],
+    sky_params: [f32; 4],
     spot_lights: [SpotLightUniform; MAX_GARAGE_LIGHTS],
 ) -> CameraUniform {
     let aspect = width as f32 / height as f32;
-    let view_proj = camera.view_proj(aspect).to_cols_array_2d();
+    let view_proj_matrix = camera.view_proj(aspect);
+    let view_proj = view_proj_matrix.to_cols_array_2d();
+    let inverse_view_proj = view_proj_matrix.inverse().to_cols_array_2d();
     let eye = camera.eye;
     let light = sun_direction;
     let shadow_texel = 1.0 / shadow_map_size as f32;
@@ -2863,6 +3837,8 @@ fn camera_uniform(
         particle_shade,
         garage_ambient,
         garage_params,
+        sky_params,
+        inverse_view_proj,
         spot_lights,
     }
 }
@@ -2943,6 +3919,33 @@ fn shadow_decal_model(
     let local =
         Mat4::from_scale_rotation_translation(Vec3::new(width, 1.0, length), rotation, Vec3::ZERO);
     Mat4::from_translation(anchor) * stretch_matrix * local
+}
+
+/// Extracts normalized inward-facing frustum planes from a view-projection
+/// matrix. WebGPU clip space has `z` in `0..1`, so the near plane is `row2`
+/// rather than the OpenGL-style `row3 + row2`.
+fn frustum_planes(view_proj: Mat4) -> [Vec4; 6] {
+    let row0 = view_proj.row(0);
+    let row1 = view_proj.row(1);
+    let row2 = view_proj.row(2);
+    let row3 = view_proj.row(3);
+    [
+        row3 + row0, // left
+        row3 - row0, // right
+        row3 + row1, // bottom
+        row3 - row1, // top
+        row2,        // near
+        row3 - row2, // far
+    ]
+    .map(|plane| plane / plane.truncate().length().max(f32::EPSILON))
+}
+
+/// Conservative sphere/frustum overlap test for the normalized planes returned
+/// by [`frustum_planes`].
+fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    planes
+        .iter()
+        .all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
 }
 
 fn shadow_view_proj(map_size: u32, focus: Vec3, extent: f32, light: Vec3) -> Mat4 {
@@ -3328,10 +4331,11 @@ fn create_mass_foliage(
     });
     let texture_bind_group = create_mesh_texture_bind_group(
         device,
-        queue,
         texture_resources,
         "mass foliage texture",
         Some(mass.texture),
+        None,
+        None,
     );
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("mass foliage shader"),
@@ -3775,6 +4779,130 @@ struct Pipelines {
     line: wgpu::RenderPipeline,
 }
 
+/// T3e spike-only: external/XR overlay pipeline. No depth state and alpha
+/// blending; the overlay is drawn in its own load-only colour pass.
+fn create_overlay_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("xr overlay pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_overlay"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: sample_count,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_overlay"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_overlay_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("xr overlay texture"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        // Keep the canvas's sRGB-encoded bytes as-is so the overlay matches the
+        // scene shader's `linear_to_srgb` output on the Rgba8Unorm XR target.
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn write_overlay_texture(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn create_overlay_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("xr overlay texture bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_pipelines(
     device: &wgpu::Device,
@@ -4065,10 +5193,11 @@ mod tests {
     fn camera_uniform_reserves_ten_spot_light_slots() {
         assert_eq!(super::MAX_GARAGE_LIGHTS, 10);
         assert_eq!(std::mem::size_of::<super::SpotLightUniform>(), 64);
-        // 24 shared vec4-sized slots + ambient + params + 10 spot lights.
+        // 28 shared vec4-sized slots (including the inverse view-projection
+        // matrix) + ambient + garage params + sky params + 10 spot lights.
         assert_eq!(
             std::mem::size_of::<super::CameraUniform>(),
-            16 * (24 + 2 + super::MAX_GARAGE_LIGHTS * 4)
+            16 * (28 + 3 + super::MAX_GARAGE_LIGHTS * 4)
         );
     }
 

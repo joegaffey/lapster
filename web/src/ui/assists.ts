@@ -13,6 +13,8 @@ export interface SettingsViewer {
   set_debug_lines_visible(visible: boolean): void;
   set_grass_texture_enabled?(enabled: boolean): void;
   set_grass_shader_enabled?(enabled: boolean): void;
+  set_grass_distance?(distance: number): void;
+  set_grass_density?(density: number): void;
   set_particle_quality?(quality: string): void;
   set_environment_shadow_mode(mode: string): void;
   set_car_shadow_mode(mode: string): void;
@@ -44,6 +46,8 @@ export interface AssistSettings {
   carShadow: CarShadow;
   grassTexture: boolean;
   grassShader: boolean;
+  grassDistance: number;
+  grassAmount: number;
   timeOfDay: number;
   antiAliasing: AntiAliasing;
   fpsCounter: boolean;
@@ -88,6 +92,8 @@ const DEFAULTS: AssistSettings = {
   carShadow: "dynamic",
   grassTexture: true,
   grassShader: false,
+  grassDistance: 54,
+  grassAmount: 1,
   timeOfDay: 15,
   antiAliasing: "auto",
   fpsCounter: false,
@@ -335,6 +341,16 @@ function settingsDialogHtml(): string {
         <span>Grass shader</span>
         <button id="grass-shader-toggle" data-testid="grass-shader-toggle" aria-pressed="false" type="button">Shader: Off</button>
       </div>
+      <label class="assist-slider">
+        <span>Grass distance</span>
+        <output id="grass-distance-value">54 m</output>
+        <input id="grass-distance" type="range" min="20" max="75" step="1" value="54" />
+      </label>
+      <label class="assist-slider">
+        <span>Grass amount</span>
+        <output id="grass-amount-value">100%</output>
+        <input id="grass-amount" type="range" min="0" max="100" step="5" value="100" />
+      </label>
       <div id="settings-time-of-day">
         <label class="assist-slider">
           <span>Time of day</span>
@@ -449,6 +465,8 @@ function sanitize(value: Partial<AssistSettings> | null): AssistSettings {
     carShadow,
     grassTexture: value?.grassTexture !== false,
     grassShader: value?.grassShader === true,
+    grassDistance: clamp(value?.grassDistance ?? 54, 20, 75, 54),
+    grassAmount: clamp(value?.grassAmount ?? 1, 0, 1, 1),
     timeOfDay: clamp(value?.timeOfDay ?? 15, 6, 20, 15),
     antiAliasing:
       value?.antiAliasing === "off" ||
@@ -545,6 +563,10 @@ export function setupAssistsDialog(
   const fpsToggle = document.querySelector<HTMLButtonElement>("#fps-counter-toggle");
   const grassTextureToggle = document.querySelector<HTMLButtonElement>("#grass-texture-toggle");
   const grassShaderToggle = document.querySelector<HTMLButtonElement>("#grass-shader-toggle");
+  const grassDistance = document.querySelector<HTMLInputElement>("#grass-distance");
+  const grassDistanceValue = document.querySelector<HTMLOutputElement>("#grass-distance-value");
+  const grassAmount = document.querySelector<HTMLInputElement>("#grass-amount");
+  const grassAmountValue = document.querySelector<HTMLOutputElement>("#grass-amount-value");
   const environmentSelect = document.querySelector<HTMLSelectElement>("#environment-shadows");
   const carSelect = document.querySelector<HTMLSelectElement>("#car-shadow");
   const timeRange = document.querySelector<HTMLInputElement>("#time-of-day");
@@ -572,6 +594,10 @@ export function setupAssistsDialog(
     !fpsToggle ||
     !grassTextureToggle ||
     !grassShaderToggle ||
+    !grassDistance ||
+    !grassDistanceValue ||
+    !grassAmount ||
+    !grassAmountValue ||
     !environmentSelect ||
     !carSelect ||
     (showTimeOfDay && (!timeRange || !timeValue || !timeApply)) ||
@@ -653,6 +679,8 @@ export function setupAssistsDialog(
     viewer.set_debug_lines_visible(settings.debugLines);
     viewer.set_grass_texture_enabled?.(settings.grassTexture);
     viewer.set_grass_shader_enabled?.(settings.grassShader);
+    viewer.set_grass_distance?.(settings.grassDistance);
+    viewer.set_grass_density?.(settings.grassAmount);
     viewer.set_particle_quality?.(settings.tyreEffects);
     setFpsCounterVisible(settings.fpsCounter);
     actualMsaa = viewer.set_msaa_samples(requestedSamples(settings));
@@ -691,6 +719,10 @@ export function setupAssistsDialog(
     grassTextureToggle!.setAttribute("aria-pressed", String(settings.grassTexture));
     grassShaderToggle!.textContent = settings.grassShader ? "Shader: On" : "Shader: Off";
     grassShaderToggle!.setAttribute("aria-pressed", String(settings.grassShader));
+    grassDistance!.value = String(settings.grassDistance);
+    grassDistanceValue!.textContent = `${Math.round(settings.grassDistance)} m`;
+    grassAmount!.value = String(Math.round(settings.grassAmount * 100));
+    grassAmountValue!.textContent = `${Math.round(settings.grassAmount * 100)}%`;
     environmentSelect.value = settings.environmentShadows;
     carSelect.value = settings.carShadow;
     if (timeRange && timeValue) {
@@ -887,6 +919,20 @@ export function setupAssistsDialog(
   grassShaderToggle.addEventListener("click", () => {
     settings.grassShader = !settings.grassShader;
     viewer.set_grass_shader_enabled?.(settings.grassShader);
+    save(settings);
+    refresh();
+    status.textContent = "Saved";
+  });
+  grassDistance.addEventListener("input", () => {
+    settings.grassDistance = Number(grassDistance.value);
+    viewer.set_grass_distance?.(settings.grassDistance);
+    save(settings);
+    refresh();
+    status.textContent = "Saved";
+  });
+  grassAmount.addEventListener("input", () => {
+    settings.grassAmount = Number(grassAmount.value) / 100;
+    viewer.set_grass_density?.(settings.grassAmount);
     save(settings);
     refresh();
     status.textContent = "Saved";

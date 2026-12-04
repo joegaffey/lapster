@@ -24,3 +24,5 @@ web/audio/combustion-worklet.js
 .opencode/package.json
 .opencode/package-lock.json
 .opencode/bun.lock
+.playwright-mcp/
+web/wheel-lab/main.js
