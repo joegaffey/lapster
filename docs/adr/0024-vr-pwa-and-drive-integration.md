@@ -5,6 +5,7 @@
 - Accepted: 2026-12-01
 - Verified: 2026-12-04 (Drive flat/XR entry on S25 and desktop WMR/PCVR; PWA
   and Store packaging remain deferred T4 work)
+- Released: 2026-12-04 (`9e57c0b`, PR #94)
 - Deciders: architect, product owner (technical)
 - Related: `docs/spikes/vr-study.md`, `docs/adr/0023-vr-webxr-rendering-path.md`,
   `web/xr-lab/`, `web/drive/`, `web/manifest.webmanifest`, `docs/art-style.md` §8

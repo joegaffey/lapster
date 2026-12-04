@@ -5,6 +5,7 @@
 - Accepted: 2026-12-01
 - Verified: 2026-12-04 (S25 Android Chrome and desktop WMR/PCVR; Quest-class
   FFR/target-rate/memory deferred under TD-0029)
+- Released: 2026-12-04 (`9e57c0b`, PR #94)
 - Deciders: architect, product owner (technical)
 - Related: `docs/spikes/vr-study.md`, `docs/spikes/vr-wgpu-webgl2-xr.md`,
   `docs/spikes/vr-t3c.md`, `docs/spikes/vr-t3e.md`,
