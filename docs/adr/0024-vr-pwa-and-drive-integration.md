@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-28
 - Accepted: 2026-12-01
+- Verified: 2026-12-04 (Drive flat/XR entry on S25 and desktop WMR/PCVR; PWA
+  and Store packaging remain deferred T4 work)
 - Deciders: architect, product owner (technical)
 - Related: `docs/spikes/vr-study.md`, `docs/adr/0023-vr-webxr-rendering-path.md`,
   `web/xr-lab/`, `web/drive/`, `web/manifest.webmanifest`, `docs/art-style.md` §8
@@ -115,8 +117,9 @@ packaging remain future work.
 
 - T3: landed. A single `DriveViewer` owns flat and external XR presentation; the
   page enters/exits VR without a separate route or DOM overlay.
-- Measure the real Mazda + spline scene on Quest/mobile at 72/90 Hz, including
-  fixed foveation and memory.
+- The real Mazda + spline scene passed on S25 Android Chrome (3DoF, smooth) and
+  desktop WMR/PCVR (6DoF, stereo, ~90 fps). Quest-class fixed foveation,
+  target-rate, and memory remain deferred under TD-0029.
 - T4: install as a PWA, verify auto-enter in the installed immersive app, and
   verify single-player and multiplayer on the same page.
 - Add the Drive-specific manifest/orientation change through the architect-owned

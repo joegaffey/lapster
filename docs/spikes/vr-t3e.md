@@ -1,14 +1,15 @@
 # Spike: vr-t3e — one Drive viewer owning flat + external XR presentation
 
 - **Date:** 2026-11-30
-- **Status:** COMPLETE headlessly; desktop WMR hardware smoke pass (2026-11-30);
-  Quest/mobile and performance pending
+- **Status:** COMPLETE; desktop WMR, Samsung S25, and PCVR hardware passes
+  (2026-11-30 and 2026-12-04); promoted for release with deferred Quest-class
+  performance items
 - **Branch:** `spike/vr-t3e`, from `spike/vr-t3d` at `8cce148`
 - **Renderer seam:** `crates/sim-render/src/presentation.rs`, `crates/sim-render/src/lib.rs`
 - **Page:** `web/drive/main.ts`
-- **Recommendation:** **conditional promote** the T3e subset. The desktop WMR
-  smoke pass is green; keep Quest/mobile, frame time, FFR, depth acceptance, and
-  memory as pre-main gates.
+- **Recommendation:** **promote** the T3e subset. Desktop WMR, S25, and PCVR
+  smoke passes are green; Quest-class FFR, target-rate, and memory remain
+  deferred follow-ups under TD-0029.
 
 ## Objective
 
@@ -151,6 +152,21 @@ the time was serving `spike/vr-t3e1` (which includes T3e); this smoke test does
 not distinguish T3e from T3e1. T3e1 also carries unrelated race/track/editor
 changes, so this is a smoke pass, not a clean T3e performance sign-off.
 
+## Hardware verification (2026-12-04)
+
+Product-owner test on the dev preview after the T3e.1 and companion batches:
+
+- **Samsung S25, Android Chrome:** enters VR, stereo, stable/smooth, 3DoF only
+  (device limitation). The DOM FPS HUD is flat-only by design, so no in-headset
+  FPS readout was expected or available.
+- **Desktop Chrome + Samsung Odyssey via Oasis, Windows 11:** 6DoF and stereo
+  confirmed; the session held ~90 fps. No console or wgpu/WebGL validation
+  errors were reported.
+- Not measured and deferred under TD-0029: fixed foveation on/off, an explicit
+  72/90 `updateTargetFrameRate` request, depth-format logging, and Quest-class
+  GPU memory. Drive still pins `fixedFoveation = 1.0` and does not request a
+  target rate.
+
 ## Risks
 
 - **Hardware validation is partial.** Desktop WMR smoke passed (6DoF, stereo,
@@ -243,6 +259,18 @@ Spike sign-off
   smoke-tested the dev preview on Chrome 158 + Samsung Odyssey (Oasis) on
   Windows 11: 6DoF, stereo, no errors.
 - Architect: architect (approved for test-share)
+
+Release sign-off (2026-12-04)
+- Spike: `spike/vr-t3e` and T3e.1
+- Decision: **promote for release**. The cumulative batch is on `dev`; the
+  remaining work is the release gate and the `dev` -> `main` PR.
+- Verification: product owner passed the dev preview on S25 Android Chrome
+  (3DoF, smooth) and desktop Chrome + Samsung Odyssey via Oasis on Windows 11
+  (6DoF, stereo, ~90 fps); no console or validation errors were reported.
+- Deferred: TD-0029 keeps fixed foveation on/off, explicit target-rate, depth
+  format, and Quest-class GPU memory as follow-ups; no Quest hardware is
+  required for this release.
+- Architect: architect
 
 ## Spike manifest
 

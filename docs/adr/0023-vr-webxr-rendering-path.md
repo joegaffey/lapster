@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-28
 - Accepted: 2026-12-01
+- Verified: 2026-12-04 (S25 Android Chrome and desktop WMR/PCVR; Quest-class
+  FFR/target-rate/memory deferred under TD-0029)
 - Deciders: architect, product owner (technical)
 - Related: `docs/spikes/vr-study.md`, `docs/spikes/vr-wgpu-webgl2-xr.md`,
   `docs/spikes/vr-t3c.md`, `docs/spikes/vr-t3e.md`,
@@ -38,8 +40,9 @@ GLES render pass, but no public constructor. A small `#[cfg(webgl)]` constructor
 rendered the production car/track scene per eye, and T3e collapsed flat and XR
 into one `DriveViewer` with a presentation seam. A desktop WMR smoke test
 (Chrome 158, Samsung Odyssey via Oasis, Windows 11) confirmed 6DoF and stereo
-with no errors. Quest/mobile, frame time, FFR, and memory are still to be
-measured.
+with no errors. The release smoke also passed on Samsung S25 Android Chrome
+(3DoF, smooth) and held ~90 fps on the PCVR path. Quest-class FFR on/off,
+explicit target-rate, and GPU memory remain deferred under TD-0029.
 
 ## Decision
 
@@ -84,8 +87,9 @@ measured.
   index-identical builds.
 - `RendererSet` fans out an explicit method list; a new mutating renderer method
   can silently miss the external backend.
-- WebGL2 XR performance is not the WebGPU target; Quest/mobile, FFR, frame time,
-  and memory remain unmeasured.
+- WebGL2 XR performance is not the WebGPU target; PCVR held ~90 fps and the S25
+  mobile path is smooth, but Quest-class FFR, target-rate behaviour, and GPU
+  memory remain unmeasured.
 - Multiview is not assumed; the runtime, adapter, and wgpu path must prove it.
 
 ## Alternatives considered
@@ -100,7 +104,9 @@ measured.
 
 ## Follow-up
 
-- Measure Quest/mobile 6DoF, stereo, FFR, frame time, and memory before `main`.
+- Quest-class FFR on/off, explicit 72/90 target-rate, depth-format, and GPU
+  memory measurement remains a deferred follow-up (TD-0029); PCVR 6DoF/stereo
+  and the S25 mobile path are verified for this release.
 - Upstream the wgpu-hal external-framebuffer constructor or keep the pinned fork
   rebased on wgpu releases.
 - Consider lazy external-renderer construction to remove the pre-VR memory and

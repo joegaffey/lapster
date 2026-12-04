@@ -1,7 +1,7 @@
 # Project Progress
 
-Last updated: 2026-11-30
-Current phase: **VR T3e.1 preview; legacy procedural editor removed (ADR-0025)**
+Last updated: 2026-12-04
+Current phase: **VR T3e.1 verified on S25/PCVR; release pending; legacy procedural editor removed (ADR-0025)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
@@ -53,6 +53,12 @@ Deployment:
 
 ## Current focus
 
+- VR T3e.1 verification (2026-12-04): product-owner smoke passed on Samsung S25
+  Android Chrome (3DoF, smooth; the DOM FPS HUD is flat-only, so there is no
+  in-headset readout) and desktop Chrome + Samsung Odyssey via Oasis on Windows
+  11 (6DoF, stereo, ~90 fps observed). FFR on/off, an explicit 72/90
+  target-rate request, and Quest-class GPU memory remain unmeasured and are
+  deferred under TD-0029. Release `dev` to `main` is the next step.
 - Conifer billboard spike: `spike/conifer-billboards` (`a13ed49`) is a literal
   port of the supplied demo: four 512x512 variant textures from the exact
   canvas painter (variant 3 gold, ~25%), three crossed 6.4x8.5 m alpha-cutout
@@ -591,16 +597,19 @@ Branch: `feat/online-contact`, created from `dev` at `a4b82a7`.
   and finite-state reset.
 - wgpu 30 renderer with WebGPU/WebGL2 fallback, toon shading, outlines, shadow
   modes, grass, particles, cockpit dials, and time-of-day.
+- WebXR: the Drive page enters an immersive `local-floor` session on supported
+  WebXR devices through the WebGPU/WebGL2 external-framebuffer path; flat and XR
+  share one viewer and the same race/physics state.
 - Versioned asset packs: deterministic bake/validate, GLB/AC car and track
   import, IndexedDB cache, and build-version invalidation.
 - Track authoring: hosted track-ed with browser-side `track-pack` compilation,
-  local Test drive, and `track.glb` + `track.json` file import. The procedural
-  editor remains available as Legacy Track Editor.
+  local Test drive, and `track.glb` + `track.json` file import. The legacy
+  procedural editor is removed under ADR-0025.
 - Track race foundation: optional Race chunk, layout as the race route,
-  start/finish, 8 grid slots, 4 sectors, track identity, and the Race Loop demo
+  start/finish, 10 grid slots, 4 sectors, track identity, and the Race Loop demo
   fixture/launcher entry.
-- Viewers: drive, garage, track viewer, track-ed, track import, legacy track
-  editor, style spike, debug viewer, and multiplayer.
+- Viewers: drive, garage, track viewer, track-ed, track import, style spike,
+  debug viewer, and multiplayer.
 - Audio spike: Engine_Sim-based engine audio, tire screech, and surface noise;
   no sample assets or track reverb.
 - WebHID wheel/FFB: vendored `webhid-wheel` 0.5.0, multi-device profiles, 200 Hz
@@ -641,16 +650,18 @@ Branch: `feat/online-contact`, created from `dev` at `a4b82a7`.
   WebGL2 fallback 2/2; track-ed 220 passed, 1 skipped and build; agent sync.
 - Playwright runs Chromium with WebGPU; WebGL2 fallback checked separately.
 - Manual GLB car and AC track checks passed on WebGPU.
+- VR T3e.1 hardware smoke (2026-12-04): Samsung S25 Android Chrome (3DoF,
+  smooth) and desktop Chrome + Samsung Odyssey via Oasis on Windows 11 (6DoF,
+  stereo, ~90 fps); no console or validation errors. FFR on/off, explicit
+  target-rate request, and Quest-class memory are deferred under TD-0029.
 
 ## Known issues / carry-forward
 
-- Legacy junction road geometry is still a stub: overlapping full-width ribbons
-  cause dirt/grass over tarmac, z-fighting, and holes at angles. It is
-  superseded by track-ed (ADR-0007); do not continue ADR-0005/Phase 3d in the
-  legacy editor. TD-0008 is superseded.
-- The legacy procedural track editor remains; removal is gated per ADR-0007 on
-  migration, autosave and CI coverage. Hosted track-ed Test drive and the
-  file-import path have manual coverage rather than a PR-gate smoke test.
+- Legacy junction road geometry was superseded by track-ed (ADR-0007) and the
+  legacy editor is removed (ADR-0025); do not continue ADR-0005/Phase 3d.
+  TD-0008 is superseded.
+- Hosted track-ed Test drive and the file-import path have manual coverage
+  rather than a PR-gate smoke test.
 - Production Pages builds depend on the pinned track-ed `main` submodule commit
   and build the host at deploy time.
 - track-ed `project@1` JSON files are import-only. Editing them is unsupported
@@ -779,17 +790,21 @@ on `feat/online-contact` under ADR-0019; 3B (online observation) is proposed
 under ADR-0020. The field stays at three AI for now; a 20+ grid is a later
 profiling and limits batch.
 
-1. **Editor consolidation (next)**: continue
+**Release (next):** open the `dev` → `main` PR for VR T3e.1 plus the merged
+painterly, XR-memory, editor-removal, and CI batches. The VR hardware smoke is
+recorded above; TD-0029 keeps the unmeasured FFR/target-rate/Quest-memory items
+as a deferred follow-up. Do not merge `main`; hand off to @joegaffey.
+
+1. **Editor consolidation (after release)**: continue
    `docs/features/editor-consolidation-plan.md`. A1, A2/A3, B1, B3, C1–C3 and
    D1 are done. Next: D2 kernel/Worker work (bake is ~8.4 s on a 10-section
-   venue), then remove the legacy editor after the ADR-0010 deprecation window
-   closes. Do not write more legacy junction geometry. Remove the legacy editor
-   only after the ADR-0007 gates pass.
-2. **Speed Dreams physics**: parse `sc-deckard-conejo.xml` into
-   `CarPhysics`, including mass, CG, torque curve, gears, final drive, brakes,
-   aero, springs/dampers, and tire mu. Confirm the reverse-light split visually.
-   Move per-car audio and cockpit metadata into the pack before adding more
-   Speed Dreams cars.
+   venue). The legacy editor is already removed under ADR-0025; do not
+   reintroduce it or continue legacy junction work.
+2. **Speed Dreams physics**: XML physics mapping is implemented for the Deckard
+   and all six 67GP cars and is wired through `--physics-xml`. Remaining:
+   pack-level physics assertions, visual reverse/brake-light confirmation, and
+   moving per-car audio/cockpit metadata into the pack. Do not re-implement the
+   parser.
 3. **CP6.5 — wheel/FFB validation**: run the CAMMUS C5 checklist, tune the feel
    mixer, and decide whether the main-thread adapter stays or moves into the
    HID worker.
