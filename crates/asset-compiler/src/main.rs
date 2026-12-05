@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use asset_compiler::bake;
-use sim_types::CarCategory;
+use sim_types::{CarCategory, CarTuning};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -32,6 +32,9 @@ fn run() -> Result<()> {
                 args.textures,
                 args.physics_xml.as_deref(),
                 args.category,
+                args.id.as_deref(),
+                args.setup.as_deref(),
+                args.livery.as_deref(),
             )?;
         }
         [command, dir] if command == "bake-glb-track" => {
@@ -174,8 +177,33 @@ fn parse_category(value: &str) -> Result<CarCategory> {
     match value {
         "road" => Ok(CarCategory::Road),
         "gp67" => Ok(CarCategory::Gp67),
-        other => bail!("invalid category {other}; expected road or gp67"),
+        "drift" => Ok(CarCategory::Drift),
+        other => bail!("invalid category {other}; expected road, gp67, or drift"),
     }
+}
+
+fn parse_setup(path: &Path) -> Result<CarTuning> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("failed to parse setup JSON {}", path.display()))?;
+    let tuning_value = match value.get("setup") {
+        Some(setup) => {
+            let schema = value
+                .get("schema")
+                .and_then(|schema| schema.as_str())
+                .unwrap_or("");
+            if schema != "lapster/setup@1" {
+                bail!(
+                    "unsupported setup schema {schema:?} in {}; expected lapster/setup@1",
+                    path.display()
+                );
+            }
+            setup.clone()
+        }
+        None => value,
+    };
+    serde_json::from_value(tuning_value)
+        .with_context(|| format!("failed to parse car tuning from {}", path.display()))
 }
 
 fn set_category(pack: &str, category: &str, out: Option<&Path>) -> Result<()> {
@@ -209,6 +237,9 @@ struct GlbArgs {
     textures: bool,
     physics_xml: Option<PathBuf>,
     category: CarCategory,
+    id: Option<String>,
+    setup: Option<PathBuf>,
+    livery: Option<String>,
 }
 
 fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
@@ -217,6 +248,9 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
     let mut textures = false;
     let mut physics_xml = None;
     let mut category = None;
+    let mut id = None;
+    let mut setup = None;
+    let mut livery = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -231,6 +265,21 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
                 let value = args.get(index).context("--category requires a value")?;
                 category = Some(parse_category(value)?);
             }
+            "--id" => {
+                index += 1;
+                let value = args.get(index).context("--id requires a value")?;
+                id = Some(value.clone());
+            }
+            "--setup" => {
+                index += 1;
+                let value = args.get(index).context("--setup requires a path")?;
+                setup = Some(PathBuf::from(value));
+            }
+            "--livery" => {
+                index += 1;
+                let value = args.get(index).context("--livery requires a value")?;
+                livery = Some(parse_livery(value)?);
+            }
             flag if flag.starts_with("--") => bail!("unknown bake-glb option {flag}"),
             value if input.is_none() => input = Some(PathBuf::from(value)),
             value if out.is_none() => out = Some(PathBuf::from(value)),
@@ -243,18 +292,41 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
         out,
         textures,
         physics_xml,
-        category: category.context("bake-glb requires --category <road|gp67>")?,
+        category: category.context("bake-glb requires --category <road|gp67|drift>")?,
+        id,
+        setup,
+        livery,
     })
 }
 
+fn parse_livery(value: &str) -> Result<String> {
+    match value {
+        "drift" => Ok(value.to_string()),
+        other => bail!("invalid livery {other}; expected drift"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn bake_glb(
     input: &Path,
     out: Option<&Path>,
     textures: bool,
     physics_xml: Option<&Path>,
     category: CarCategory,
+    id: Option<&str>,
+    setup: Option<&Path>,
+    livery: Option<&str>,
 ) -> Result<()> {
-    let bytes = bake::bake_car_glb_with_physics(input, textures, physics_xml, category)?;
+    let tuning = setup.map(parse_setup).transpose()?;
+    let bytes = bake::bake_car_glb_with_livery(
+        input,
+        textures,
+        physics_xml,
+        category,
+        tuning.as_ref(),
+        id,
+        livery,
+    )?;
     let output = out
         .map(Path::to_path_buf)
         .unwrap_or_else(|| input.with_extension("sima"));
@@ -279,6 +351,6 @@ fn read_pack(path: &str) -> Result<Vec<u8>> {
 
 fn usage() {
     eprintln!(
-        "usage:\n  asset-compiler bake <car|track> <dir> [out]\n  asset-compiler bake-glb <car.glb> [out] --category <road|gp67> [--textures] [--physics-xml <file>]\n  asset-compiler bake-glb-track <dir> [out]\n  asset-compiler bake-ac-track <dir> [out] [--scale <factor>] [--texture-overrides <file>]\n  asset-compiler set-category <pack> <road|gp67> [out]\n  asset-compiler inspect <pack>\n  asset-compiler validate <pack>"
+        "usage:\n  asset-compiler bake <car|track> <dir> [out]\n  asset-compiler bake-glb <car.glb> [out] --category <road|gp67|drift> [--id <manifest-id>] [--setup <file>] [--livery <drift>] [--textures] [--physics-xml <file>]\n  asset-compiler bake-glb-track <dir> [out]\n  asset-compiler bake-ac-track <dir> [out] [--scale <factor>] [--texture-overrides <file>]\n  asset-compiler set-category <pack> <road|gp67|drift> [out]\n  asset-compiler inspect <pack>\n  asset-compiler validate <pack>"
     );
 }

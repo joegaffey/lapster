@@ -3,6 +3,13 @@ import { NET_STATE_FLOATS } from "./protocol.ts";
 
 const TICKS_PER_SECOND = 500;
 const MS_PER_TICK = 1000 / TICKS_PER_SECOND;
+/**
+ * Multiplayer render/contact interpolation delay.
+ *
+ * One shorter timeline is shared by the drawn remote pose and the contact
+ * proxy so the local car hits what it sees. AI interpolation stays at 32 ms.
+ */
+export const MULTIPLAYER_INTERPOLATION_MS = 30;
 // AI frames arrive every 4 sim ticks (8 ms at 500 Hz) and are drawn with a
 // 32 ms interpolation delay. Keep 24 frames (192 ms) so the target sits
 // comfortably inside the window with margin for jitter, while staying bounded

@@ -40,7 +40,7 @@ import {
 } from "../src/ui/car-selection.ts";
 import { selectAiRoster } from "../src/race/ai-roster.ts";
 import { findTrack, loadSelectedTrack } from "../src/ui/track-selection.ts";
-import { PhysicsClient } from "../src/sim/physics.ts";
+import { PhysicsClient, type PhysicsDiagnostics } from "../src/sim/physics.ts";
 import {
   shouldPlayContactSound,
   type ContactEvent,
@@ -67,6 +67,7 @@ import {
   type RemoteAudioOptions,
   type RemoteEngineState,
 } from "../src/audio/sample-engine-audio.ts";
+import { revLimiterCue } from "../src/audio/rev-limiter.ts";
 import {
   aiAudioFromVoices,
   clampAiVoices,
@@ -79,7 +80,18 @@ import { REMOTE_MAX_DISTANCE } from "../src/audio/remote-engine-mix.ts";
 import { WheelFfb } from "../src/input/wheel-ffb.ts";
 import { rateLimitSteering } from "../src/input/steering-rate.ts";
 import { RelayClient } from "../src/net/relay.ts";
-import { RemoteStateBuffer } from "../src/net/remote-state.ts";
+import {
+  MULTIPLAYER_INTERPOLATION_MS,
+  RemoteStateBuffer,
+} from "../src/net/remote-state.ts";
+import {
+  buildRemoteProxyUpdate,
+  parseContactDelay,
+  parseContactMode,
+  RemoteFreshness,
+  type ContactMode,
+  type RemoteProxyUpdate,
+} from "../src/sim/remote-contact.ts";
 import {
   loadPlayerName,
   loadRoomPassword,
@@ -120,12 +132,20 @@ declare global {
     __driveContactEvents?: number;
     __aiDebug?: AiDebugHistory;
     __driveRaceOverlay?: DriveRaceOverlayApi;
+    __driveContactProxy?: DriveContactProxyApi;
   }
 }
 
 interface DriveRaceOverlayApi {
   showResults: () => boolean;
   state: () => string;
+}
+
+/** Test-only hook, present only when the hidden `?contact` flag is set. */
+interface DriveContactProxyApi {
+  mode: ContactMode;
+  push: (updates: RemoteProxyUpdate[]) => void;
+  diagnostics: () => PhysicsDiagnostics | null;
 }
 
 const AUDIO_STORAGE_KEY =
@@ -270,6 +290,15 @@ const AI_PACE_INDICES: Record<string, number> = {
   fast: 2,
 };
 const MULTIPLAYER_SEND_HZ = 30;
+// Multiplayer contact defaults to `proxy`; the hidden `?contact=observe` flag
+// is the rollback. One shorter remote timeline is shared by rendering and
+// contact, with a hidden `?contactDelay=30|50|100` tuning override.
+const contactMode = parseContactMode(params.get("contact"));
+const mpInterpolationMs = parseContactDelay(
+  params.get("contactDelay"),
+  MULTIPLAYER_INTERPOLATION_MS,
+);
+const REMOTE_PROXY_SEND_HZ = 30;
 
 function resolveAiCount(raceAvailable: boolean): number {
   if (mpMode || soloMode || !raceAvailable) {
@@ -386,6 +415,7 @@ let relay: RelayClient | null = null;
 let relaySeq = 1;
 let relayUploadTimer: ReturnType<typeof setInterval> | null = null;
 let lastRelayTick = -1;
+let lastRemoteProxyFeedMs = 0;
 const remotePlayers = new Map<number, RemotePlayer>();
 const aiBuffers = new Map<number, RemoteStateBuffer>();
 // AI-only render smoothing: one filtered pose per slot plus the last render
@@ -484,6 +514,7 @@ interface RemotePlayer {
   name: string;
   rig: number;
   buffer: RemoteStateBuffer;
+  freshness: RemoteFreshness;
 }
 
 async function loadPack(url: string) {
@@ -821,7 +852,16 @@ function removeRemotePlayer(playerId: number): void {
   }
   remotePlayers.delete(playerId);
   remoteAudio?.remove(remote.rig);
+  const ghostApi = window.__driveViewer as
+    | (DriveViewer & { set_remote_ghost?: (slot: number, ghost: boolean) => void })
+    | undefined;
+  ghostApi?.set_remote_ghost?.(remote.rig, false);
   window.__driveViewer?.set_remote_visible(remote.rig, false);
+  // The worker's proxy list is replaced by the feed. Clear it explicitly when
+  // the last remote leaves, otherwise the feed stops running entirely.
+  if (remotePlayers.size === 0) {
+    physics?.updateRemoteProxies([]);
+  }
 }
 
 function syncRemoteRoster(players: PlayerInfo[]): void {
@@ -845,7 +885,8 @@ function syncRemoteRoster(players: PlayerInfo[]): void {
       id: player.id,
       name: player.name,
       rig: player.slot,
-      buffer: new RemoteStateBuffer(),
+      buffer: new RemoteStateBuffer(mpInterpolationMs),
+      freshness: new RemoteFreshness(),
     });
   }
   setNetBadge(
@@ -890,13 +931,20 @@ function renderRemotePlayers(
   if (!viewer) {
     return;
   }
+  const ghostApi = viewer as DriveViewer & {
+    set_remote_ghost?: (slot: number, ghost: boolean) => void;
+  };
   const localX = localState[SNAPSHOT_STATE.position];
   const localZ = localState[SNAPSHOT_STATE.position + 2];
   for (const remote of remotePlayers.values()) {
+    const fresh = remote.freshness.update(remote.buffer.age(now), now);
     const frame = remote.buffer.frame(now);
     if (frame) {
       try {
         viewer.set_remote_state(remote.rig, frame);
+        // Stale streams stay visible as a translucent ghost but cannot be felt
+        // until 500 ms of fresh data restores the solid car.
+        ghostApi.set_remote_ghost?.(remote.rig, !fresh);
       } catch (error) {
         console.warn("remote car update failed", error);
       }
@@ -913,6 +961,37 @@ function renderRemotePlayers(
       viewer.set_remote_visible(remote.rig, false);
     }
   }
+  feedRemoteProxies(now);
+}
+
+/**
+ * Sends the currently rendered remote poses to the worker at 30 Hz.
+ *
+ * `observe` sends nothing, so the worker stays inert. A fresh flag is included
+ * per proxy: the worker stops colliding with it immediately, and also ages a
+ * feed that stops without a final update.
+ */
+function feedRemoteProxies(now: number): void {
+  if (!physics || contactMode !== "proxy" || remotePlayers.size === 0) {
+    return;
+  }
+  if (now - lastRemoteProxyFeedMs < 1000 / REMOTE_PROXY_SEND_HZ) {
+    return;
+  }
+  lastRemoteProxyFeedMs = now;
+  const updates: RemoteProxyUpdate[] = [];
+  for (const remote of remotePlayers.values()) {
+    const frame = remote.buffer.frame(now);
+    const update = buildRemoteProxyUpdate(
+      remote.rig,
+      frame,
+      remote.freshness.isFresh,
+    );
+    if (update) {
+      updates.push(update);
+    }
+  }
+  physics.updateRemoteProxies(updates);
 }
 
 function resetAiBuffers(): void {
@@ -1100,6 +1179,9 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
   if (relayOverride) {
     saveRelayUrl(relayOverride);
   }
+  // Explicitly set the mode so a hidden flag switch never leaves a previous
+  // mode behind in a reused worker. Proxy is the default.
+  physics.setRemoteContactMode(contactMode);
   const client = new RelayClient({
     room,
     password: loadRoomPassword(),
@@ -1712,7 +1794,12 @@ function updateAutoGear(delta: number, throttle: number, brake: number) {
   }
   const upRpm = redlineRpm * (0.62 + 0.3 * throttle);
   const downRpm = redlineRpm * (0.28 + 0.16 * throttle);
-  if (gear < maxGear && throttle > 0.05 && brake < 0.1 && lastRpm >= upRpm) {
+  if (
+    gear < maxGear &&
+    throttle > 0.05 &&
+    brake < 0.1 &&
+    lastRpm >= upRpm
+  ) {
     gear += 1;
     autoShiftCooldown = 0.35;
     return;
@@ -1908,6 +1995,12 @@ function createDriveFacade(target: DriveViewer, client: PhysicsClient): DriveVie
             object.set_steering_sensitivity(value);
             workerAssists.steeringSensitivity = value;
             queueAssists();
+          };
+        case "set_direct_steering":
+          return (value: boolean) => {
+            (object as unknown as { set_direct_steering?: (enabled: boolean) => void })
+              .set_direct_steering?.(value);
+            client.setPlayerDirectSteering(value);
           };
         default: {
           const value = Reflect.get(object, property, object);
@@ -2457,6 +2550,16 @@ async function boot() {
         aiPace,
       );
       physics = client;
+      client.setRemoteContactMode(contactMode);
+      if (params.get("contact") !== null) {
+        // Hidden integration hook for tests: feed remote proxies without a
+        // relay, and read worker diagnostics. Not present for normal sessions.
+        window.__driveContactProxy = {
+          mode: contactMode,
+          push: (updates) => client.updateRemoteProxies(updates),
+          diagnostics: () => client.diagnostics,
+        };
+      }
       client.onAiFrame = (slot, frame, race) => {
         if (aiIgnoreFrames) {
           return;
@@ -3088,6 +3191,7 @@ async function boot() {
   if (typeof (navigator as any).hid?.requestDevice === "function") {
     wheel = new WheelFfb(ffbSab ?? undefined);
     window.__wheelFfb = wheel;
+    void wheel.reconnect();
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
@@ -3095,12 +3199,26 @@ async function boot() {
     }
   });
   window.addEventListener("pagehide", () => wheel?.stop());
+  let directWheelSteering = true;
+  let appliedDirectSteering = false;
+  function syncDirectSteering(): void {
+    const enabled = directWheelSteering && wheel?.hasSteering === true;
+    if (enabled === appliedDirectSteering) {
+      return;
+    }
+    appliedDirectSteering = enabled;
+    (driver as unknown as { set_direct_steering?: (enabled: boolean) => void })
+      .set_direct_steering?.(enabled);
+  }
   const settings = setupAssistsDialog(driver, {
+    category: selectedCategory,
     wheel: wheel ?? undefined,
     onChange: (next) => {
       autoGears = next.autoGears;
       autoClutch = next.autoClutch;
+      directWheelSteering = next.directSteering;
       playerSteeringRate = next.steeringRate;
+      syncDirectSteering();
     },
     onRenderScale: (scale) => {
       renderScale = scale;
@@ -3192,6 +3310,7 @@ async function boot() {
   window.__driveViewerReady = true;
 
   const stepDrive = (nowMs: number): boolean => {
+    syncDirectSteering();
     const now = nowMs / 1000;
     const delta = Math.min(Math.max(now - lastFrame, 0), 0.05);
     lastFrame = now;
@@ -3374,6 +3493,9 @@ async function boot() {
           const telemetry = JSON.parse(driver.telemetry());
           lastSpeedMps = telemetry.speedMps;
           lastRpm = telemetry.rpm;
+          const limiterActive =
+            telemetry.revLimiterActive === true ||
+            revLimiterCue(telemetry.rpm, redlineRpm, throttle);
           audio?.update(
             delta,
             throttle,
@@ -3382,6 +3504,7 @@ async function boot() {
             telemetry.rpm,
             telemetry.speedMps,
             telemetry.wheels,
+            limiterActive,
           );
           wheel?.updateTelemetry(telemetry);
           updateHud(telemetry);
@@ -3391,6 +3514,9 @@ async function boot() {
         const telemetry = JSON.parse(driver.telemetry());
         lastSpeedMps = telemetry.speedMps;
         lastRpm = telemetry.rpm;
+        const limiterActive =
+          telemetry.revLimiterActive === true ||
+          revLimiterCue(telemetry.rpm, redlineRpm, throttle);
         audio?.update(
           delta,
           throttle,
@@ -3399,6 +3525,7 @@ async function boot() {
           telemetry.rpm,
           telemetry.speedMps,
           telemetry.wheels,
+          limiterActive,
         );
         wheel?.updateTelemetry(telemetry);
         updateHud(telemetry);

@@ -151,8 +151,12 @@ pub struct Vehicle {
     stability_control: bool,
     stability_strength: f32,
     steering_sensitivity: f32,
+    direct_steering: bool,
+    diff_lock: f32,
+    default_diff_lock: f32,
     esc_activity: f32,
     steer_angle: f32,
+    rev_limiter_active: bool,
     physics_tuning: PhysicsTuning,
     collision_box: CollisionBox,
 }
@@ -202,8 +206,12 @@ impl Vehicle {
             stability_control: true,
             stability_strength: 0.5,
             steering_sensitivity: 1.0,
+            direct_steering: false,
+            diff_lock: 0.0,
+            default_diff_lock: 0.0,
             esc_activity: 0.0,
             steer_angle: 0.0,
+            rev_limiter_active: false,
             physics_tuning,
             collision_box,
         }
@@ -305,6 +313,19 @@ impl Vehicle {
         self.steering_sensitivity
     }
 
+    /// Enables a fixed steering ratio that bypasses the speed-sensitive
+    /// falloff. Used when a physical wheel is the steering source.
+    ///
+    /// This is an input-mode setting and deliberately persists across
+    /// [`Vehicle::reset`] and [`Vehicle::set_physics_tuning`].
+    pub fn set_direct_steering(&mut self, enabled: bool) {
+        self.direct_steering = enabled;
+    }
+
+    pub fn direct_steering(&self) -> bool {
+        self.direct_steering
+    }
+
     pub fn esc_activity(&self) -> f32 {
         self.esc_activity
     }
@@ -331,10 +352,15 @@ impl Vehicle {
         )
     }
 
+    /// Local-frame inverse inertia diagonal used by kinematic contact proxies.
+    pub(crate) fn inverse_inertia_diagonal(&self) -> Vec3 {
+        let inertia = Vec3::from_array(self.physics.inertia).max(Vec3::splat(1.0));
+        Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z)
+    }
+
     /// Applies the inverse body inertia to a world-space angular vector.
     pub(crate) fn inv_inertia_apply(&self, vector: Vec3) -> Vec3 {
-        let inertia = Vec3::from_array(self.physics.inertia).max(Vec3::splat(1.0));
-        let inverse = Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z);
+        let inverse = self.inverse_inertia_diagonal();
         let local = self.state.rotation.inverse() * vector;
         self.state.rotation * (local * inverse)
     }
@@ -349,18 +375,45 @@ impl Vehicle {
         self.physics.drivetrain.gear_ratios.len()
     }
 
+    /// Differential lock setting: `0.0` is an open differential and `1.0` is
+    /// fully locked. Setup state that deliberately persists across reset.
+    pub fn set_diff_lock(&mut self, lock: f32) {
+        self.diff_lock = lock.clamp(0.0, 1.0);
+    }
+
+    pub fn diff_lock(&self) -> f32 {
+        self.diff_lock
+    }
+
+    /// Sets the differential lock used by [`Vehicle::default_setup`], and
+    /// applies it immediately.
+    pub fn set_default_diff_lock(&mut self, lock: f32) {
+        let lock = lock.clamp(0.0, 1.0);
+        self.default_diff_lock = lock;
+        self.diff_lock = lock;
+    }
+
+    pub fn default_diff_lock(&self) -> f32 {
+        self.default_diff_lock
+    }
+
     pub fn setup(&self) -> CarTuning {
-        CarTuning::from_physics(&self.physics)
+        let mut tuning = CarTuning::from_physics(&self.physics);
+        tuning.drivetrain.differential = self.diff_lock;
+        tuning
     }
 
     pub fn default_setup(&self) -> CarTuning {
-        self.default_tuning.clone()
+        let mut tuning = self.default_tuning.clone();
+        tuning.drivetrain.differential = self.default_diff_lock;
+        tuning
     }
 
     pub fn apply_setup(&mut self, tuning: &CarTuning) {
         let mut tuning = tuning.clone();
         tuning.sanitize();
         tuning.apply_to(&mut self.physics);
+        self.diff_lock = tuning.drivetrain.differential;
         self.refresh_wheel_dimensions();
         self.filtered_slip_ratio = [0.0; 4];
         self.filtered_slip_angle = [0.0; 4];
@@ -371,7 +424,8 @@ impl Vehicle {
     }
 
     pub fn reset_setup(&mut self) {
-        self.apply_setup(&self.default_tuning.clone());
+        let tuning = self.default_setup();
+        self.apply_setup(&tuning);
     }
 
     fn refresh_wheel_dimensions(&mut self) {
@@ -404,6 +458,11 @@ impl Vehicle {
         self.abs_scale = [1.0; 4];
         self.esc_activity = 0.0;
         self.steer_angle = 0.0;
+        self.rev_limiter_active = false;
+    }
+
+    pub fn rev_limiter_active(&self) -> bool {
+        self.rev_limiter_active
     }
 
     pub fn place_on_grid(&mut self, slot: usize) {
@@ -441,8 +500,12 @@ impl Vehicle {
         }
 
         let steer_speed = Vec3::new(self.state.velocity.x, 0.0, self.state.velocity.z).length();
-        let steer_limit = (self.physics.steering.max_angle
-            / (1.0 + steer_speed * self.physics_tuning.steering_speed_falloff))
+        let falloff = if self.direct_steering {
+            0.0
+        } else {
+            self.physics_tuning.steering_speed_falloff
+        };
+        let steer_limit = (self.physics.steering.max_angle / (1.0 + steer_speed * falloff))
             .max(self.physics_tuning.steering_min_limit);
         let steer_input =
             (controls.steering.clamp(-1.0, 1.0) * self.steering_sensitivity).clamp(-1.0, 1.0);
@@ -479,7 +542,17 @@ impl Vehicle {
             throttle,
         );
         self.state.engine_rpm = rpm;
-        let engine_torque = self.engine_torque(rpm) * throttle;
+        let limiter_floor = self.physics.engine.redline_rpm - 150.0;
+        if rpm >= self.physics.engine.redline_rpm {
+            self.rev_limiter_active = true;
+        } else if rpm < limiter_floor {
+            self.rev_limiter_active = false;
+        }
+        let engine_torque = if self.rev_limiter_active {
+            0.0
+        } else {
+            self.engine_torque(rpm) * throttle
+        };
         let engine_brake_torque = if throttle < 0.02
             && gear != 0
             && average_driven_omega.abs() > 0.5
@@ -756,6 +829,29 @@ impl Vehicle {
             wheel_state.spin_angle =
                 self.state.wheels[index].spin_angle + wheel_state.angular_velocity * dt;
             self.state.wheels[index] = wheel_state;
+        }
+
+        // Generic differential coupling across driven wheels: a locked diff
+        // (1.0) blends every driven wheel to the driven-axle average angular
+        // velocity, while an open diff (0.0) leaves them independent.
+        if self.diff_lock > 0.0 {
+            let mut driven_count = 0;
+            let mut driven_sum = 0.0;
+            for (index, wheel) in self.physics.wheels.iter().enumerate().take(wheel_count) {
+                if wheel.driven {
+                    driven_count += 1;
+                    driven_sum += self.state.wheels[index].angular_velocity;
+                }
+            }
+            if driven_count > 1 {
+                let average = driven_sum / driven_count as f32;
+                for (index, wheel) in self.physics.wheels.iter().enumerate().take(wheel_count) {
+                    if wheel.driven {
+                        let omega = &mut self.state.wheels[index].angular_velocity;
+                        *omega += (average - *omega) * self.diff_lock;
+                    }
+                }
+            }
         }
 
         let speed = self.state.velocity.length();
@@ -1626,6 +1722,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rev_limiter_cuts_torque_at_redline_and_clears_with_hysteresis() {
+        let mut vehicle = Vehicle::new(physics(), collider(), &spawn());
+        let redline = vehicle.physics.engine.redline_rpm;
+        let rev = Controls {
+            throttle: 1.0,
+            gear: 0,
+            ..Controls::default()
+        };
+        for _ in 0..500 {
+            vehicle.step(rev);
+        }
+        assert!(vehicle.rev_limiter_active());
+        assert!((vehicle.state.engine_rpm - redline).abs() < 1.0);
+
+        let lift = Controls {
+            throttle: 0.0,
+            gear: 0,
+            ..Controls::default()
+        };
+        for _ in 0..500 {
+            vehicle.step(lift);
+            if vehicle.state.engine_rpm < redline - 150.0 {
+                break;
+            }
+        }
+        assert!(vehicle.state.engine_rpm < redline - 150.0);
+        assert!(!vehicle.rev_limiter_active());
+    }
+
+    #[test]
     fn handbrake_brakes_rear_wheels_only() {
         let mut vehicle = Vehicle::new(physics(), collider(), &spawn());
         let drive = Controls {
@@ -2222,7 +2348,9 @@ pub(crate) mod tests {
         assert!(slow.steer_angle > physics.steering.max_angle * 0.9);
 
         let mut fast = Vehicle::new(physics.clone(), collider(), &spawn());
-        for _ in 0..1200 {
+        // Accelerate well past ~13 m/s so the falloff is genuinely exercised
+        // at high speed.
+        for _ in 0..2400 {
             fast.step(Controls {
                 throttle: 1.0,
                 gear: 1,
@@ -2238,6 +2366,78 @@ pub(crate) mod tests {
             fast.steer_angle < physics.steering.max_angle * 0.6,
             "high-speed steering limit was not reduced: {}",
             fast.steer_angle
+        );
+    }
+
+    #[test]
+    fn direct_steering_bypasses_speed_falloff() {
+        let mut direct_physics = physics();
+        direct_physics.steering.max_angle = 1.2;
+        let mut direct = Vehicle::new(direct_physics, collider(), &spawn());
+        direct.state.velocity = Vec3::new(0.0, 0.0, -20.0);
+        direct.set_direct_steering(true);
+        assert!(direct.direct_steering());
+        direct.step(Controls {
+            steering: 1.0,
+            ..Controls::default()
+        });
+        assert!(
+            (direct.steer_angle - 1.2).abs() < 0.01,
+            "direct steering should map full lock to max angle: {}",
+            direct.steer_angle
+        );
+
+        // The same car without direct steering keeps the speed-sensitive
+        // falloff and must not reach the full lock at speed.
+        let mut falloff_physics = physics();
+        falloff_physics.steering.max_angle = 1.2;
+        let mut falloff = Vehicle::new(falloff_physics, collider(), &spawn());
+        falloff.state.velocity = Vec3::new(0.0, 0.0, -20.0);
+        assert!(!falloff.direct_steering());
+        falloff.step(Controls {
+            steering: 1.0,
+            ..Controls::default()
+        });
+        assert!(
+            falloff.steer_angle < 1.2 * 0.9,
+            "speed falloff should reduce steering at speed: {}",
+            falloff.steer_angle
+        );
+    }
+
+    #[test]
+    fn differential_lock_couples_driven_wheels() {
+        fn spun_vehicle() -> Vehicle {
+            let mut vehicle = Vehicle::new(physics(), collider(), &spawn());
+            // Lift the car so tire torque cannot mask the differential
+            // coupling while still leaving the wheels free to spin.
+            vehicle.state.position.y = 3.0;
+            vehicle.state.velocity = Vec3::new(0.0, 0.0, 5.0);
+            vehicle.state.wheels[2].angular_velocity = 10.0;
+            vehicle.state.wheels[3].angular_velocity = 20.0;
+            vehicle
+        }
+
+        let mut locked = spun_vehicle();
+        locked.set_diff_lock(1.0);
+        assert_eq!(locked.diff_lock(), 1.0);
+        locked.step(Controls::default());
+        let locked_spread = (locked.state.wheels[2].angular_velocity
+            - locked.state.wheels[3].angular_velocity)
+            .abs();
+        assert!(
+            locked_spread < 1e-3,
+            "locked differential should weld driven wheels: {locked_spread}"
+        );
+
+        let mut open = spun_vehicle();
+        open.set_diff_lock(0.0);
+        open.step(Controls::default());
+        let open_spread =
+            (open.state.wheels[2].angular_velocity - open.state.wheels[3].angular_velocity).abs();
+        assert!(
+            open_spread > 1.0,
+            "open differential should leave driven wheels independent: {open_spread}"
         );
     }
 
@@ -2286,7 +2486,13 @@ pub(crate) mod tests {
     }
 
     fn powered_corner(traction: bool, stability: bool) -> (f32, f32, f32, f32) {
-        let mut vehicle = Vehicle::new(physics(), collider(), &spawn());
+        // The rev limiter caps sustained top-end torque, so the stock setup no
+        // longer oversteers enough in this scenario. Trim rear grip slightly
+        // to keep the powered-oversteer stimulus meaningful for ESC.
+        let mut car_physics = physics();
+        car_physics.wheels[2].tire.friction_scale *= 0.9;
+        car_physics.wheels[3].tire.friction_scale *= 0.9;
+        let mut vehicle = Vehicle::new(car_physics, collider(), &spawn());
         vehicle.set_traction_control(traction);
         vehicle.set_stability_control(stability);
         for _ in 0..1200 {

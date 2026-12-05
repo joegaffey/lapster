@@ -2,9 +2,9 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use sim_asset::{archive, sha256, write_pack, ChunkSpec};
 use sim_types::{
-    Aabb, AssetKind, AssetManifest, AssetStats, CarCategory, CarVisual, ChunkKind, EntryPoints,
-    MaterialRef, MeshBuffers, MeshRef, TextureRef, TrackCollision, TrackVisual, WheelVisual,
-    ENGINE_FRAME, ENGINE_UNITS, MAGIC, SCHEMA_VERSION,
+    Aabb, AssetKind, AssetManifest, AssetStats, CarCategory, CarTuning, CarVisual, ChunkKind,
+    EntryPoints, MaterialRef, MeshBuffers, MeshRef, TextureRef, TrackCollision, TrackVisual,
+    WheelVisual, ENGINE_FRAME, ENGINE_UNITS, MAGIC, SCHEMA_VERSION,
 };
 use std::fs;
 use std::path::Path;
@@ -62,6 +62,7 @@ pub fn bake_car(dir: &Path) -> Result<Vec<u8>> {
         schema_version: SCHEMA_VERSION,
         kind: AssetKind::Car,
         category: Some(category),
+        differential: None,
         id: source.id,
         source_hash: sha256(&source_bytes),
         units: ENGINE_UNITS,
@@ -102,11 +103,67 @@ pub fn bake_car_glb_with_physics(
     physics_xml: Option<&Path>,
     category: CarCategory,
 ) -> Result<Vec<u8>> {
+    bake_car_glb_with_options(path, use_textures, physics_xml, category, None, None)
+}
+
+/// Bake a GLB car, optionally overriding its physics with a `CarTuning` and
+/// its manifest id.
+///
+/// The tuning is sanitized before it is applied, after any Speed Dreams physics
+/// XML. When a tuning override is supplied its serialized setup JSON is folded
+/// into `source_hash`, so a tuned pack baked from the same GLB is distinguishable
+/// from the stock pack.
+pub fn bake_car_glb_with_options(
+    path: &Path,
+    use_textures: bool,
+    physics_xml: Option<&Path>,
+    category: CarCategory,
+    tuning: Option<&CarTuning>,
+    manifest_id: Option<&str>,
+) -> Result<Vec<u8>> {
+    bake_car_glb_with_livery(
+        path,
+        use_textures,
+        physics_xml,
+        category,
+        tuning,
+        manifest_id,
+        None,
+    )
+}
+
+/// Bake a GLB car with an optional baked livery overlay.
+///
+/// A livery adds a transparent decal mesh and generated texture without
+/// touching the body paint, lights or trim. The livery name is folded into
+/// `source_hash` so a liveried pack is distinguishable from the same car
+/// baked without one.
+#[allow(clippy::too_many_arguments)]
+pub fn bake_car_glb_with_livery(
+    path: &Path,
+    use_textures: bool,
+    physics_xml: Option<&Path>,
+    category: CarCategory,
+    tuning: Option<&CarTuning>,
+    manifest_id: Option<&str>,
+    livery: Option<&str>,
+) -> Result<Vec<u8>> {
     let source_bytes =
         fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     let mut imported = crate::glb::import_car_with_textures(path, use_textures)?;
     if let Some(physics_xml) = physics_xml {
         crate::speed_dreams::apply_physics(&mut imported.physics, physics_xml)?;
+    }
+    let sanitized = tuning.map(|tuning| {
+        let mut tuning = tuning.clone();
+        tuning.sanitize();
+        tuning
+    });
+    if let Some(tuning) = &sanitized {
+        tuning.apply_to(&mut imported.physics);
+    }
+    if let Some(livery) = livery {
+        crate::livery::apply_livery(&mut imported.visual, livery)?;
     }
     let statistics = stats(
         &imported.visual.meshes,
@@ -126,18 +183,46 @@ pub fn bake_car_glb_with_physics(
             bytes: visual_bytes,
         },
     ];
-    let id = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("imported-car")
-        .to_string();
+    let id = manifest_id
+        .map(str::to_string)
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "imported-car".to_string());
+    let source_hash = if sanitized.is_some() || livery.is_some() {
+        let mut hasher = Sha256::new();
+        hasher.update(&source_bytes);
+        if let Some(tuning) = &sanitized {
+            let setup_bytes = serde_json::to_vec(tuning)
+                .context("failed to serialize car tuning for source hash")?;
+            hasher.update([0]);
+            hasher.update(setup_bytes);
+        }
+        if let Some(livery) = livery {
+            hasher.update([0]);
+            hasher.update(b"livery");
+            hasher.update([0]);
+            hasher.update(livery.as_bytes());
+        }
+        let digest = hasher.finalize();
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&digest);
+        hash
+    } else {
+        sha256(&source_bytes)
+    };
     let manifest = AssetManifest {
         magic: MAGIC,
         schema_version: SCHEMA_VERSION,
         kind: AssetKind::Car,
         category: Some(category),
+        differential: sanitized
+            .as_ref()
+            .map(|tuning| tuning.drivetrain.differential),
         id,
-        source_hash: sha256(&source_bytes),
+        source_hash,
         units: ENGINE_UNITS,
         frame: ENGINE_FRAME,
         bounds: imported.bounds,
@@ -227,6 +312,7 @@ pub fn bake_ac_track_with_overrides(
         schema_version: SCHEMA_VERSION,
         kind: AssetKind::Track,
         category: None,
+        differential: None,
         id,
         source_hash: tree_hash(dir)?,
         units: ENGINE_UNITS,
@@ -299,6 +385,7 @@ pub fn bake_track(dir: &Path) -> Result<Vec<u8>> {
         schema_version: SCHEMA_VERSION,
         kind: AssetKind::Track,
         category: None,
+        differential: None,
         id: source.id,
         source_hash: sha256(&source_bytes),
         units: ENGINE_UNITS,

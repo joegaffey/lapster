@@ -6,6 +6,7 @@ import {
 } from "../contracts/race-state.ts";
 import { createSnapshotReader, writeInput, type InputState, type SnapshotReader } from "./sab.ts";
 import { parseContacts, type ContactEvent } from "./contacts.ts";
+import type { ContactMode, RemoteProxyUpdate } from "./remote-contact.ts";
 
 export type { ContactEvent } from "./contacts.ts";
 
@@ -17,6 +18,8 @@ export interface PhysicsDiagnostics {
   droppedTicks: number;
   catchupEvents: number;
   aiCount: number;
+  remoteProxies: number;
+  contactMode: string;
 }
 
 interface Ack {
@@ -51,6 +54,8 @@ export class PhysicsClient {
     droppedTicks: 0,
     catchupEvents: 0,
     aiCount: 0,
+    remoteProxies: 0,
+    contactMode: "observe",
   };
   setup = "";
   onDiagnostics: ((diagnostics: PhysicsDiagnostics) => void) | null = null;
@@ -197,6 +202,28 @@ export class PhysicsClient {
     void this.command("set_assists", assists);
   }
 
+  setPlayerDirectSteering(enabled: boolean): void {
+    void this.command("set_player_direct_steering", { enabled });
+  }
+
+  /**
+   * Selects `observe` (no remote physical response) or `proxy` (fresh remote
+   * poses resolve contact against the local car). Proxy is the multiplayer
+   * default; observe is the hidden rollback.
+   */
+  setRemoteContactMode(mode: ContactMode): void {
+    void this.command("set_remote_contact_mode", { mode });
+  }
+
+  /**
+   * Batched remote pose feed. The worker replaces its proxy list with this
+   * payload, so an empty array removes all remote proxies. Fire-and-forget:
+   * stale or malformed updates must not stall the render loop.
+   */
+  updateRemoteProxies(proxies: RemoteProxyUpdate[]): void {
+    this.worker.postMessage({ type: "update_remote_proxies", proxies });
+  }
+
   dispose(): void {
     void this.command("dispose", {});
     this.worker.terminate();
@@ -265,6 +292,8 @@ export class PhysicsClient {
         droppedTicks: data.droppedTicks ?? 0,
         catchupEvents: data.catchupEvents ?? 0,
         aiCount: data.aiCount ?? 0,
+        remoteProxies: data.remoteProxies ?? 0,
+        contactMode: data.contactMode ?? "observe",
       };
       this.onDiagnostics?.(this.diagnostics);
       return;

@@ -1,11 +1,45 @@
 # Project Progress
 
-Last updated: 2026-12-04
-Current phase: **VR T3e.1 verified on S25/PCVR; release pending; legacy procedural editor removed (ADR-0025)**
+Last updated: 2026-12-05
+Current phase: **Multiplayer contact merged to `dev` and deployed (ADR-0030): local collidable kinematic proxies**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Multiplayer contact (2026-12-05)
+
+- Accepted ADR-0030: each client simulates only its own car and treats remote
+  cars as collidable kinematic proxies; each client applies contact to itself.
+  Proxy is the multiplayer default; `?contact=observe` is a hidden rollback.
+- Shared multiplayer render/contact timeline is 30 ms; stale remotes (>250 ms)
+  become translucent non-colliding ghosts and recover after 500 ms.
+- One car per room; proxy mass/inertia/contact box come from the shared car
+  pack; no snapshot or net-protocol change.
+- Validated on two real devices (mutual shove, ghost, stability); 50 ms felt
+  slightly laggy, 30 ms reads right.
+- Merged to `dev` (PR #97, `6623789`) and deployed to the dev preview
+  (`dev-6623789`).
+
+## Drift RX-7 demo (2026-12-04)
+
+- Added a `Drift` car category, catalog filtering, and a separate
+  `mazda-rx7-drift` pack with a body livery and a drift setup/tyre compound.
+- No drift-specific physics: handling is chassis/suspension/engine/gearing,
+  the rear drift tyre, and a generic differential lock. The Drift car runs a
+  welded diff; the stock RX-7 stays open. Setup exposes `Differential lock`
+  (0 open, intermediate LSD, 1 welded).
+- Drift assist defaults are TC/ESC off, Auto gears/Auto clutch off, ABS on;
+  Road/GP keep their existing defaults. The stock RX-7 is untouched.
+- Added a generic per-car rev limiter at the existing redline with a fuel-cut
+  audio cue, and wheel FFB rear-slip/yaw cues with per-category feel defaults.
+- Fixed the drift GLB body grouping so the cockpit synthesises the dashboard,
+  brake/reverse lights, and stock dial layout; the cockpit camera matches the
+  stock RX-7.
+- `Wireless wheel` devices auto-reconnect on reload via granted WebHID
+  `getDevices()`; a saved wheel profile restores mappings/calibration.
+- Verified: cargo fmt/clippy/workspace tests, wasm check, web node tests, and
+  the Playwright viewer/XR gates (see the PR verification comment).
 
 ## Resume checklist
 
@@ -58,7 +92,8 @@ Deployment:
   in-headset readout) and desktop Chrome + Samsung Odyssey via Oasis on Windows
   11 (6DoF, stereo, ~90 fps observed). FFR on/off, an explicit 72/90
   target-rate request, and Quest-class GPU memory remain unmeasured and are
-  deferred under TD-0029. Release `dev` to `main` is the next step.
+  deferred under TD-0029. The batch is released to production as `9e57c0b`
+  (PR #94); production Drive and hosted track-ed were verified after deploy.
 - Conifer billboard spike: `spike/conifer-billboards` (`a13ed49`) is a literal
   port of the supplied demo: four 512x512 variant textures from the exact
   canvas painter (variant 3 gold, ~25%), three crossed 6.4x8.5 m alpha-cutout
@@ -654,6 +689,11 @@ Branch: `feat/online-contact`, created from `dev` at `a4b82a7`.
   smooth) and desktop Chrome + Samsung Odyssey via Oasis on Windows 11 (6DoF,
   stereo, ~90 fps); no console or validation errors. FFR on/off, explicit
   target-rate request, and Quest-class memory are deferred under TD-0029.
+- Production release `9e57c0b` (PR #94, 2026-12-04): Pages deploy succeeded;
+  `/lapster/`, Drive, hosted track-ed, service worker, and
+  `/lapster/web/version.json` (`9e57c0b-1796414498`) return 200; production
+  Drive boots `ready` in a headless browser with no console errors; `xr-lab`
+  is absent (404).
 
 ## Known issues / carry-forward
 
@@ -790,12 +830,13 @@ on `feat/online-contact` under ADR-0019; 3B (online observation) is proposed
 under ADR-0020. The field stays at three AI for now; a 20+ grid is a later
 profiling and limits batch.
 
-**Release (next):** open the `dev` → `main` PR for VR T3e.1 plus the merged
-painterly, XR-memory, editor-removal, and CI batches. The VR hardware smoke is
-recorded above; TD-0029 keeps the unmeasured FFR/target-rate/Quest-memory items
-as a deferred follow-up. Do not merge `main`; hand off to @joegaffey.
+**Released (2026-12-04):** VR T3e.1 plus the painterly, XR-memory,
+editor-removal, and CI batches shipped as `9e57c0b` (PR #94). Production Pages
+deployed and the flat Drive, hosted track-ed, and version marker were verified.
+TD-0029 keeps the unmeasured FFR/target-rate/Quest-memory items as a deferred
+follow-up.
 
-1. **Editor consolidation (after release)**: continue
+1. **Editor consolidation**: continue
    `docs/features/editor-consolidation-plan.md`. A1, A2/A3, B1, B3, C1–C3 and
    D1 are done. Next: D2 kernel/Worker work (bake is ~8.4 s on a 10-section
    venue). The legacy editor is already removed under ADR-0025; do not

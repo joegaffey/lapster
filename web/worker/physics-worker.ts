@@ -239,6 +239,10 @@ function emitDiagnostics(now: number): void {
   const sorted = [...stepTimes].sort((a, b) => a - b);
   const p50 = sorted[Math.min(sorted.length - 1, Math.round(sorted.length * 0.5))] ?? 0;
   const p99 = sorted[Math.min(sorted.length - 1, Math.round(sorted.length * 0.99))] ?? 0;
+  const contactApi = simulation as unknown as {
+    remote_proxy_count?: () => number;
+    remote_contact_mode?: () => string;
+  };
   post("diagnostics", {
     tick,
     physicsHz,
@@ -247,6 +251,14 @@ function emitDiagnostics(now: number): void {
     droppedTicks,
     catchupEvents,
     aiCount: Number(simulation.ai_count()),
+    remoteProxies:
+      typeof contactApi.remote_proxy_count === "function"
+        ? Number(contactApi.remote_proxy_count())
+        : 0,
+    contactMode:
+      typeof contactApi.remote_contact_mode === "function"
+        ? contactApi.remote_contact_mode()
+        : "observe",
   });
 }
 
@@ -369,6 +381,38 @@ self.onmessage = async (event: MessageEvent) => {
       simulation.set_steering_sensitivity(message.steeringSensitivity);
       post("ack", { id: message.id });
       break;
+    case "set_player_direct_steering":
+      simulation.set_player_direct_steering(Boolean(message.enabled));
+      post("ack", { id: message.id });
+      break;
+    case "set_remote_contact_mode": {
+      const setMode = (simulation as unknown as {
+        set_remote_contact_mode?: (mode: string) => void;
+      }).set_remote_contact_mode;
+      if (typeof setMode !== "function") {
+        post("ack", { id: message.id, error: "stale wasm: contact proxy unavailable" });
+        break;
+      }
+      setMode.call(simulation, String(message.mode ?? "observe"));
+      post("ack", { id: message.id });
+      break;
+    }
+    case "update_remote_proxies": {
+      const update = (simulation as unknown as {
+        update_remote_proxies?: (json: string) => void;
+      }).update_remote_proxies;
+      if (typeof update !== "function") {
+        break;
+      }
+      try {
+        update.call(simulation, JSON.stringify(message.proxies ?? []));
+      } catch (error) {
+        post("remote_proxies_error", {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      break;
+    }
     case "dispose":
       stopLoop();
       simulation = null;

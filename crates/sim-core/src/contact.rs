@@ -6,8 +6,9 @@
 //! different terrain heights do not collide. The existing per-vehicle track and
 //! wall path is untouched.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
+use crate::collision_box::CollisionBox;
 use crate::vehicle::Vehicle;
 
 /// Vertical separation above which two cars are considered apart.
@@ -66,6 +67,197 @@ pub fn resolve_car_contact_with_slots(
     resolve_pair(a, b, slot_a, slot_b)
 }
 
+/// A kinematic, infinite-mass body used to represent an interpolated remote
+/// car. Detection is shared with [`resolve_car_contact`]; only the local
+/// [`Vehicle`] receives a response, so the remote pose is not modified.
+#[derive(Debug, Clone, Copy)]
+pub struct KinematicBody {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub collision_box: CollisionBox,
+    pub tick: u64,
+    /// Inverse body mass used only in the impulse denominator. Set to `0.0`
+    /// for an immovable body.
+    pub inverse_mass: f32,
+    /// Local-frame inverse inertia diagonal, used only in the impulse
+    /// denominator. Set to zero for an immovable body.
+    pub inverse_inertia: Vec3,
+}
+
+impl KinematicBody {
+    fn body_box(&self) -> BodyBox {
+        BodyBox::from_parts(self.position, self.rotation, self.collision_box)
+    }
+
+    fn inverse_inertia_apply(&self, vector: Vec3) -> Vec3 {
+        if self.inverse_mass == 0.0 && self.inverse_inertia == Vec3::ZERO {
+            return Vec3::ZERO;
+        }
+        let local = self.rotation.inverse() * vector;
+        self.rotation * (local * self.inverse_inertia)
+    }
+
+    fn effective_inverse_mass(&self, point: Vec3, normal: Vec3) -> f32 {
+        let lever = point - self.position;
+        let angular = self.inverse_inertia_apply(lever.cross(normal)).cross(lever);
+        self.inverse_mass + normal.dot(angular)
+    }
+}
+
+/// Builds a kinematic body that matches `vehicle`'s mass, inertia, and contact
+/// box. Remote cars use the shared car pack, so the local car's properties are
+/// the remote proxy's properties.
+pub fn kinematic_body_from_vehicle(
+    vehicle: &Vehicle,
+    position: Vec3,
+    rotation: Quat,
+    velocity: Vec3,
+    angular_velocity: Vec3,
+    tick: u64,
+) -> KinematicBody {
+    KinematicBody {
+        position,
+        rotation,
+        velocity,
+        angular_velocity,
+        collision_box: vehicle.collision_box(),
+        tick,
+        inverse_mass: vehicle.inverse_mass(),
+        inverse_inertia: vehicle.inverse_inertia_diagonal(),
+    }
+}
+
+/// Resolves contact between a simulated local vehicle and a kinematic remote
+/// body. Returns `None` when they are not overlapping; otherwise the local
+/// vehicle's velocity and position are corrected and the contact is reported.
+pub fn resolve_kinematic_contact(
+    local: &mut Vehicle,
+    remote: &KinematicBody,
+) -> Option<CarContact> {
+    let mut contact = None;
+    for _ in 0..MAX_ITERATIONS {
+        let Some(manifold) = detect_vehicle_kinematic(local, remote) else {
+            break;
+        };
+        if contact.is_none() {
+            let deepest = &manifold[0];
+            let relative =
+                velocity_at_kinematic(remote, deepest.point) - velocity_at(local, deepest.point);
+            let normal_speed = relative.dot(deepest.normal);
+            contact = Some(CarContact {
+                a: 0,
+                b: 1,
+                point: deepest.point,
+                normal: deepest.normal,
+                relative_speed: (-normal_speed).max(0.0),
+                tick: local.state.tick.max(remote.tick),
+            });
+        }
+        for hit in &manifold {
+            apply_response_kinematic(local, remote, hit.point, hit.normal);
+        }
+        separate_kinematic(local, remote, &manifold);
+    }
+    contact
+}
+
+/// Deepest penetration between a local vehicle and a kinematic body, or `0.0`
+/// when the boxes are not overlapping.
+pub fn kinematic_penetration(local: &Vehicle, remote: &KinematicBody) -> f32 {
+    detect_vehicle_kinematic(local, remote)
+        .map(|manifold| {
+            manifold
+                .iter()
+                .map(|hit| hit.penetration)
+                .fold(0.0_f32, f32::max)
+        })
+        .unwrap_or(0.0)
+}
+
+fn detect_vehicle_kinematic(local: &Vehicle, remote: &KinematicBody) -> Option<Vec<ContactHit>> {
+    let box_local = BodyBox::from_vehicle(local);
+    let box_remote = remote.body_box();
+    detect_boxes(
+        &box_local,
+        local.state.position.y,
+        &box_remote,
+        remote.position.y,
+    )
+}
+
+fn velocity_at_kinematic(body: &KinematicBody, point: Vec3) -> Vec3 {
+    let lever = point - Vec3::new(body.position.x, body.position.y, body.position.z);
+    body.velocity + body.angular_velocity.cross(lever)
+}
+
+fn apply_response_kinematic(
+    local: &mut Vehicle,
+    remote: &KinematicBody,
+    point: Vec3,
+    normal: Vec3,
+) {
+    let relative = velocity_at_kinematic(remote, point) - velocity_at(local, point);
+    let normal_speed = relative.dot(normal);
+    if normal_speed >= 0.0 {
+        return;
+    }
+    let inverse_mass = effective_inverse_mass(local, point, normal, CONTACT_ANGULAR_SCALE)
+        + remote.effective_inverse_mass(point, normal);
+    if inverse_mass <= 1e-6 {
+        return;
+    }
+    let normal_impulse = -(1.0 + RESTITUTION) * normal_speed / inverse_mass;
+    if normal_impulse <= 0.0 {
+        return;
+    }
+    let impulse = normal * normal_impulse;
+    apply_impulse(local, point, -impulse, CONTACT_ANGULAR_SCALE);
+
+    let post_relative = velocity_at_kinematic(remote, point) - velocity_at(local, point);
+    let post_relative = Vec3::new(post_relative.x, 0.0, post_relative.z);
+    let tangent = post_relative - normal * post_relative.dot(normal);
+    let tangent_speed = tangent.length();
+    if tangent_speed <= 1e-4 {
+        return;
+    }
+    let tangent = tangent / tangent_speed;
+    let tangent_inverse_mass = effective_inverse_mass(local, point, tangent, CONTACT_ANGULAR_SCALE)
+        + remote.effective_inverse_mass(point, tangent);
+    if tangent_inverse_mass <= 1e-6 {
+        return;
+    }
+    let friction_limit = FRICTION * normal_impulse;
+    let tangent_impulse =
+        (-post_relative.dot(tangent) / tangent_inverse_mass).clamp(-friction_limit, friction_limit);
+    let friction = tangent * tangent_impulse;
+    apply_impulse(local, point, -friction, CONTACT_ANGULAR_SCALE);
+}
+
+fn separate_kinematic(local: &mut Vehicle, remote: &KinematicBody, manifold: &[ContactHit]) {
+    let inverse_local = local.inverse_mass();
+    let inverse_sum = inverse_local + remote.inverse_mass;
+    if inverse_sum <= 1e-6 {
+        return;
+    }
+    let mut correction = Vec3::ZERO;
+    for hit in manifold {
+        let depth = hit.penetration - PENETRATION_SLOP;
+        if depth > 0.0 {
+            correction += hit.normal * (depth * POSITION_CORRECTION);
+        }
+    }
+    let length = correction.length();
+    if length <= 1e-6 {
+        return;
+    }
+    if length > MAX_POSITION_CORRECTION {
+        correction *= MAX_POSITION_CORRECTION / length;
+    }
+    local.state.position -= correction * (inverse_local / inverse_sum);
+}
+
 fn resolve_pair(a: &mut Vehicle, b: &mut Vehicle, slot_a: u32, slot_b: u32) -> Option<CarContact> {
     resolve_pair_with_angular_scale(a, b, slot_a, slot_b, CONTACT_ANGULAR_SCALE)
 }
@@ -114,20 +306,31 @@ struct BodyBox {
 
 impl BodyBox {
     fn from_vehicle(vehicle: &Vehicle) -> Self {
-        let collision = vehicle.collision_box();
         let (half_length, half_width) = vehicle.contact_half_extents();
-        let (forward, right) = planar_axes(vehicle);
+        let mut body = Self::from_parts(
+            vehicle.state.position,
+            vehicle.state.rotation,
+            vehicle.collision_box(),
+        );
+        body.half_length = half_length;
+        body.half_width = half_width;
+        body
+    }
+
+    fn from_parts(position: Vec3, rotation: Quat, collision: CollisionBox) -> Self {
+        let (forward, right) = planar_axes_from(rotation);
         // The visual AABB can be asymmetric front-to-back (for example a long
         // rear overhang), so carry its local XZ centre into world space.
         let local_offset = Vec3::new(collision.center_x, 0.0, collision.center_z);
-        let rotated_offset = vehicle.state.rotation * local_offset;
-        let center = planar_center(vehicle) + Vec3::new(rotated_offset.x, 0.0, rotated_offset.z);
+        let rotated_offset = rotation * local_offset;
+        let center = Vec3::new(position.x, 0.0, position.z)
+            + Vec3::new(rotated_offset.x, 0.0, rotated_offset.z);
         Self {
             center,
             forward,
             right,
-            half_length,
-            half_width,
+            half_length: collision.half_length,
+            half_width: collision.half_width,
         }
     }
 
@@ -205,9 +408,18 @@ fn detect(a: &Vehicle, b: &Vehicle) -> Option<Vec<ContactHit>> {
     if (a.state.position.y - b.state.position.y).abs() > CAR_VERTICAL_GATE {
         return None;
     }
+    detect_boxes(
+        &BodyBox::from_vehicle(a),
+        a.state.position.y,
+        &BodyBox::from_vehicle(b),
+        b.state.position.y,
+    )
+}
 
-    let box_a = BodyBox::from_vehicle(a);
-    let box_b = BodyBox::from_vehicle(b);
+fn detect_boxes(box_a: &BodyBox, y_a: f32, box_b: &BodyBox, y_b: f32) -> Option<Vec<ContactHit>> {
+    if (y_a - y_b).abs() > CAR_VERTICAL_GATE {
+        return None;
+    }
 
     let offset = box_b.center - box_a.center;
     let planar_offset = Vec3::new(offset.x, 0.0, offset.z);
@@ -226,7 +438,7 @@ fn detect(a: &Vehicle, b: &Vehicle) -> Option<Vec<ContactHit>> {
     } else {
         Vec3::X
     };
-    let point_y = (a.state.position.y + b.state.position.y) * 0.5;
+    let point_y = (y_a + y_b) * 0.5;
     let mut hits = Vec::with_capacity(16);
 
     // A's probes against B's box, then B's probes against A's box, in a fixed
@@ -275,8 +487,8 @@ fn detect(a: &Vehicle, b: &Vehicle) -> Option<Vec<ContactHit>> {
     Some(hits)
 }
 
-fn planar_axes(vehicle: &Vehicle) -> (Vec3, Vec3) {
-    let forward = vehicle.state.rotation * Vec3::NEG_Z;
+fn planar_axes_from(rotation: Quat) -> (Vec3, Vec3) {
+    let forward = rotation * Vec3::NEG_Z;
     let mut forward = Vec3::new(forward.x, 0.0, forward.z);
     if forward.length_squared() < 1e-6 {
         forward = Vec3::NEG_Z;
@@ -290,10 +502,6 @@ fn planar_axes(vehicle: &Vehicle) -> (Vec3, Vec3) {
         right
     };
     (forward, right)
-}
-
-fn planar_center(vehicle: &Vehicle) -> Vec3 {
-    Vec3::new(vehicle.state.position.x, 0.0, vehicle.state.position.z)
 }
 
 fn velocity_at(vehicle: &Vehicle, point: Vec3) -> Vec3 {

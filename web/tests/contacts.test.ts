@@ -10,6 +10,15 @@ import {
   shouldPlayContactSound,
   type ContactEvent,
 } from "../src/sim/contacts.ts";
+import {
+  buildRemoteProxyUpdate,
+  parseContactDelay,
+  parseContactMode,
+  REMOTE_RECOVER_MS,
+  REMOTE_STALE_MS,
+  RemoteFreshness,
+} from "../src/sim/remote-contact.ts";
+import { SNAPSHOT_STATE } from "../src/types/asset-layout.ts";
 
 function validContact(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -126,4 +135,93 @@ test("nearby check ignores height and distance beyond the radius", () => {
     contactNearPoint(contact, [CONTACT_SOUND_RADIUS_M * 2 + 1, 0, 0]),
     false,
   );
+});
+
+test("contact mode defaults to proxy and only observe is recognised", () => {
+  assert.equal(parseContactMode(null), "proxy");
+  assert.equal(parseContactMode(""), "proxy");
+  assert.equal(parseContactMode("ghost"), "proxy");
+  assert.equal(parseContactMode("OBSERVE"), "proxy");
+  assert.equal(parseContactMode("proxy"), "proxy");
+  assert.equal(parseContactMode("observe"), "observe");
+});
+
+test("contact interpolation delay accepts only the tuned values", () => {
+  assert.equal(parseContactDelay(null, 30), 30);
+  assert.equal(parseContactDelay("30", 30), 30);
+  assert.equal(parseContactDelay("50", 30), 50);
+  assert.equal(parseContactDelay("100", 30), 100);
+  assert.equal(parseContactDelay("60", 30), 30);
+  assert.equal(parseContactDelay("nope", 30), 30);
+});
+
+function proxyFrame(): Float32Array {
+  const frame = new Float32Array(64);
+  frame[SNAPSHOT_STATE.position] = 1;
+  frame[SNAPSHOT_STATE.position + 1] = 2;
+  frame[SNAPSHOT_STATE.position + 2] = 3;
+  frame[SNAPSHOT_STATE.rotation] = 0;
+  frame[SNAPSHOT_STATE.rotation + 1] = 0.5;
+  frame[SNAPSHOT_STATE.rotation + 2] = 0;
+  frame[SNAPSHOT_STATE.rotation + 3] = 0.5;
+  frame[SNAPSHOT_STATE.velocity] = 4;
+  frame[SNAPSHOT_STATE.velocity + 1] = 5;
+  frame[SNAPSHOT_STATE.velocity + 2] = 6;
+  frame[SNAPSHOT_STATE.angularVelocity] = 0.5;
+  frame[SNAPSHOT_STATE.angularVelocity + 1] = 0.25;
+  frame[SNAPSHOT_STATE.angularVelocity + 2] = 0.75;
+  return frame;
+}
+
+test("builds a proxy update from the rendered snapshot pose", () => {
+  const update = buildRemoteProxyUpdate(2, proxyFrame(), true);
+  assert.deepEqual(update, {
+    slot: 2,
+    position: [1, 2, 3],
+    rotation: [0, 0.5, 0, 0.5],
+    velocity: [4, 5, 6],
+    angular_velocity: [0.5, 0.25, 0.75],
+    fresh: true,
+  });
+  assert.equal(buildRemoteProxyUpdate(-1, proxyFrame(), true), null);
+  assert.equal(buildRemoteProxyUpdate(1.5, proxyFrame(), true), null);
+  assert.equal(buildRemoteProxyUpdate(1, null, true), null);
+  assert.equal(buildRemoteProxyUpdate(1, proxyFrame().slice(0, 8), true), null);
+});
+
+test("rejects a proxy frame with a non-finite component", () => {
+  const frame = proxyFrame();
+  frame[SNAPSHOT_STATE.velocity + 2] = Number.NaN;
+  assert.equal(buildRemoteProxyUpdate(1, frame, true), null);
+});
+
+test("stale remote freshness latches immediately and recovers after 500 ms", () => {
+  const freshness = new RemoteFreshness();
+  assert.equal(freshness.update(10, 0), true);
+  assert.equal(freshness.update(REMOTE_STALE_MS + 1, 10), false);
+  assert.equal(freshness.isFresh, false);
+
+  // A single fresh sample is not enough: recovery needs a continuous window.
+  assert.equal(freshness.update(10, 20), false);
+  assert.equal(freshness.update(10, 20 + REMOTE_RECOVER_MS - 1), false);
+  assert.equal(freshness.update(10, 20 + REMOTE_RECOVER_MS), true);
+  assert.equal(freshness.isFresh, true);
+});
+
+test("a fresh sample during recovery does not restart the window", () => {
+  const freshness = new RemoteFreshness();
+  freshness.update(REMOTE_STALE_MS + 1, 0);
+  freshness.update(10, 100);
+  freshness.update(10, 300);
+  assert.equal(freshness.update(10, 600), true);
+});
+
+test("a stale spike during recovery resets the recovery window", () => {
+  const freshness = new RemoteFreshness();
+  freshness.update(REMOTE_STALE_MS + 1, 0);
+  freshness.update(10, 100);
+  freshness.update(REMOTE_STALE_MS + 1, 400);
+  assert.equal(freshness.update(10, 500), false);
+  assert.equal(freshness.update(10, 999), false);
+  assert.equal(freshness.update(10, 1000), true);
 });

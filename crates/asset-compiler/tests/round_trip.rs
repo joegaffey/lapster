@@ -1,7 +1,12 @@
-use asset_compiler::bake::{bake_car, bake_car_glb, bake_glb_track, bake_track, set_category};
+use asset_compiler::bake::{
+    bake_car, bake_car_glb, bake_car_glb_with_livery, bake_car_glb_with_options, bake_glb_track,
+    bake_track, set_category,
+};
 use glam::Vec3;
-use sim_asset::{Pack, PackError};
-use sim_types::{AssetKind, CarCategory, ChunkKind, PACK_FORMAT_VERSION, PACK_HEADER_SIZE};
+use sim_asset::{sha256, Pack, PackError};
+use sim_types::{
+    AssetKind, CarCategory, CarTuning, ChunkKind, PACK_FORMAT_VERSION, PACK_HEADER_SIZE,
+};
 use std::path::PathBuf;
 
 fn fixture_dir(relative: &str) -> PathBuf {
@@ -46,6 +51,351 @@ fn glb_car_bake_emits_category() {
     let bytes = bake_car_glb(&input, CarCategory::Gp67).expect("GLB car bake failed");
     let pack = Pack::from_bytes(&bytes).expect("GLB car pack failed validation");
     assert_eq!(pack.manifest().category, Some(CarCategory::Gp67));
+}
+
+#[test]
+fn glb_car_bake_without_textures_merges_body_groups() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("GLB car bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("GLB car pack failed validation");
+    let visual = pack.car_visual_owned().expect("GLB car visual");
+
+    assert!(
+        !visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "body_interior"),
+        "a no-texture bake must not emit a separate body_interior mesh"
+    );
+    assert_eq!(
+        visual
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.name == "body")
+            .count(),
+        1,
+        "a no-texture bake must emit exactly one merged body mesh"
+    );
+    assert!(
+        !visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("body_") && mesh.name != "body_glass"),
+        "a no-texture bake must not emit per-group body_N meshes"
+    );
+    let body = visual
+        .meshes
+        .iter()
+        .find(|mesh| mesh.name == "body")
+        .expect("merged body mesh");
+    let material = &visual.materials[body.material as usize];
+    assert_eq!(material.name, "imported_body");
+    assert!(material.base_color_texture.is_none());
+}
+
+#[test]
+fn drift_glb_bake_applies_setup_and_differs_from_stock() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let setup_path = fixture_dir("fixtures/cars/mazda-rx7/drift-setup.json");
+    let setup_bytes = std::fs::read(&setup_path).expect("drift setup JSON");
+    let tuning: CarTuning = serde_json::from_slice(&setup_bytes).expect("drift tuning");
+
+    let stock = bake_car_glb(&input, CarCategory::Road).expect("stock GLB bake failed");
+    let drift = bake_car_glb_with_options(
+        &input,
+        false,
+        None,
+        CarCategory::Drift,
+        Some(&tuning),
+        Some("mazda-rx7-drift"),
+    )
+    .expect("drift GLB bake failed");
+
+    let stock_pack = Pack::from_bytes(&stock).expect("stock pack failed validation");
+    let drift_pack = Pack::from_bytes(&drift).expect("drift pack failed validation");
+    let drift_manifest = drift_pack.manifest();
+
+    assert_eq!(stock_pack.manifest().category, Some(CarCategory::Road));
+    assert_eq!(stock_pack.manifest().differential, None);
+    assert_eq!(drift_manifest.category, Some(CarCategory::Drift));
+    assert_eq!(drift_manifest.differential, Some(1.0));
+    assert_eq!(drift_manifest.id, "mazda-rx7-drift");
+    assert_ne!(
+        drift_manifest.source_hash,
+        stock_pack.manifest().source_hash,
+        "tuned source hash should differ from stock"
+    );
+
+    let physics = drift_pack.car_physics_owned().expect("drift physics");
+    for wheel in physics.wheels.iter().filter(|wheel| !wheel.is_front) {
+        assert!(
+            (wheel.tire.friction_scale - 0.94).abs() < 1e-4,
+            "rear friction scale should be 0.94, got {}",
+            wheel.tire.friction_scale
+        );
+        assert!(
+            (wheel.tire.relaxation_length - 0.38).abs() < 1e-4,
+            "rear relaxation length should be 0.38, got {}",
+            wheel.tire.relaxation_length
+        );
+        assert!(
+            (wheel.tire.lateral.b - 8.0).abs() < 1e-4,
+            "rear drift compound lateral b should be 8.0, got {}",
+            wheel.tire.lateral.b
+        );
+        assert!(
+            (wheel.tire.longitudinal.d - 0.80).abs() < 1e-4,
+            "rear drift compound longitudinal d should be 0.80, got {}",
+            wheel.tire.longitudinal.d
+        );
+        assert!(
+            (wheel.suspension.spring_rate - 52_000.0).abs() < 1e-4,
+            "rear spring rate should be 52000, got {}",
+            wheel.suspension.spring_rate
+        );
+        assert!(
+            (wheel.suspension.anti_roll - 10_000.0).abs() < 1e-4,
+            "rear anti-roll should be 10000, got {}",
+            wheel.suspension.anti_roll
+        );
+        assert!(
+            (wheel.suspension.travel - 0.14).abs() < 1e-4,
+            "rear travel should be 0.14, got {}",
+            wheel.suspension.travel
+        );
+    }
+    assert_eq!(physics.inertia, [660.0, 1_450.0, 470.0]);
+    assert_eq!(physics.drivetrain.final_drive, 4.1);
+    assert_eq!(physics.steering.max_angle, 1.2);
+}
+
+#[test]
+fn drift_livery_bake_adds_transparent_overlay() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let setup_path = fixture_dir("fixtures/cars/mazda-rx7/drift-setup.json");
+    let setup_bytes = std::fs::read(&setup_path).expect("drift setup JSON");
+    let tuning: CarTuning = serde_json::from_slice(&setup_bytes).expect("drift tuning");
+
+    let plain = bake_car_glb_with_options(
+        &input,
+        false,
+        None,
+        CarCategory::Drift,
+        Some(&tuning),
+        Some("mazda-rx7-drift"),
+    )
+    .expect("plain drift GLB bake failed");
+    let plain_pack = Pack::from_bytes(&plain).expect("plain drift pack failed validation");
+    let plain_visual = plain_pack.car_visual_owned().expect("plain drift visual");
+    assert!(
+        !plain_visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "body_livery"),
+        "a bake without --livery must not add body_livery"
+    );
+    assert!(
+        !plain_visual
+            .materials
+            .iter()
+            .any(|material| material.name == "drift_livery"),
+        "a bake without --livery must not add the drift material"
+    );
+
+    let liveried = bake_car_glb_with_livery(
+        &input,
+        false,
+        None,
+        CarCategory::Drift,
+        Some(&tuning),
+        Some("mazda-rx7-drift"),
+        Some("drift"),
+    )
+    .expect("liveried drift GLB bake failed");
+    let pack = Pack::from_bytes(&liveried).expect("liveried drift pack failed validation");
+    assert_ne!(
+        plain_pack.manifest().source_hash,
+        pack.manifest().source_hash,
+        "the livery marker should change source_hash"
+    );
+
+    assert!(
+        !plain_visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "body_interior"),
+        "plain drift bake must not emit body_interior"
+    );
+    assert_eq!(
+        plain_visual
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.name == "body")
+            .count(),
+        1,
+        "plain drift bake must have exactly one merged body"
+    );
+
+    let visual = pack.car_visual_owned().expect("liveried visual");
+    assert!(
+        !visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "body_interior"),
+        "liveried drift bake must not emit body_interior"
+    );
+    assert_eq!(
+        visual
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.name == "body")
+            .count(),
+        1,
+        "liveried drift bake must have exactly one merged body"
+    );
+    let body = visual
+        .meshes
+        .iter()
+        .find(|mesh| mesh.name == "body")
+        .expect("body mesh");
+    assert!(
+        (body.material as usize) < visual.materials.len(),
+        "body material reference is valid"
+    );
+
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .expect("body mesh");
+    let livery_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_livery")
+        .expect("body_livery mesh");
+    let livery = &visual.meshes[livery_index];
+    assert_eq!(visual.mesh_buffers.len(), visual.meshes.len());
+    let body_triangles = visual.mesh_buffers[body_index].indices.len() / 3;
+    let livery_triangles = visual.mesh_buffers[livery_index].indices.len() / 3;
+    assert!(
+        livery_triangles > 0,
+        "livery overlay should contain painted body triangles"
+    );
+    assert!(
+        livery_triangles * 2 < body_triangles,
+        "livery overlay must not duplicate non-paint body geometry \
+         ({livery_triangles} of {body_triangles} triangles)"
+    );
+    assert!(
+        (livery.material as usize) < visual.materials.len(),
+        "livery material reference is valid"
+    );
+
+    let material = &visual.materials[livery.material as usize];
+    assert_eq!(material.name, "drift_livery");
+    assert_eq!(material.base_color, [1.0, 1.0, 1.0, 0.999]);
+    assert!(!material.outline);
+    let texture_index = material
+        .base_color_texture
+        .expect("livery material should use a base-colour texture");
+    let texture = &visual.textures[texture_index as usize];
+    assert_eq!(texture.mime, "image/png");
+    assert_eq!(texture.width, 1024);
+    assert_eq!(texture.height, 512);
+    assert_eq!(texture.rgba8.len(), 1024 * 512 * 4);
+    assert_eq!(texture.hash, sha256(&texture.rgba8));
+    assert!(
+        texture
+            .rgba8
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .any(|alpha| *alpha == 0),
+        "generated livery texture should contain transparent pixels"
+    );
+    assert!(
+        texture
+            .rgba8
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .any(|alpha| *alpha == 255),
+        "generated livery texture should contain opaque pixels"
+    );
+}
+
+#[test]
+fn baked_drift_fixture_contains_livery() {
+    let path = fixture_dir("fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima");
+    let bytes = std::fs::read(&path).expect("drift fixture pack");
+    let pack = Pack::from_bytes(&bytes).expect("drift fixture pack failed validation");
+    let visual = pack.car_visual_owned().expect("drift fixture visual");
+    assert!(
+        visual.meshes.iter().any(|mesh| mesh.name == "body_livery"),
+        "checked-in drift pack should include the livery overlay"
+    );
+    assert!(
+        visual
+            .materials
+            .iter()
+            .any(|material| material.name == "drift_livery"),
+        "checked-in drift pack should include the drift livery material"
+    );
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .expect("checked-in drift pack body mesh");
+    let livery_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_livery")
+        .expect("checked-in drift livery mesh");
+    let body_triangles = visual.mesh_buffers[body_index].indices.len() / 3;
+    let livery_triangles = visual.mesh_buffers[livery_index].indices.len() / 3;
+    assert!(
+        livery_triangles > 0,
+        "checked-in livery overlay should contain painted body triangles"
+    );
+    assert!(
+        livery_triangles * 2 < body_triangles,
+        "checked-in livery overlay must not duplicate non-paint body geometry \
+         ({livery_triangles} of {body_triangles} triangles)"
+    );
+    assert!(
+        !visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "body_interior"),
+        "checked-in drift pack must not contain body_interior"
+    );
+    assert_eq!(
+        visual
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.name == "body")
+            .count(),
+        1,
+        "checked-in drift pack must have exactly one merged body"
+    );
+    assert!(
+        visual.meshes.iter().any(|mesh| mesh.name == "body_glass"),
+        "checked-in drift pack should keep the glass mesh"
+    );
+    assert_eq!(
+        visual.wheels.len(),
+        4,
+        "checked-in drift pack needs four wheels"
+    );
+    for label in ["FL", "FR", "RL", "RR"] {
+        assert!(
+            visual
+                .meshes
+                .iter()
+                .any(|mesh| mesh.name == format!("wheel_{label}")),
+            "checked-in drift pack should keep the {label} wheel mesh"
+        );
+    }
 }
 
 #[test]

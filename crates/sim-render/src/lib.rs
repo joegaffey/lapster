@@ -1417,6 +1417,34 @@ fn set_rig_exterior_visible(renderer: &mut impl MeshSink, rig: &CarRig, visible:
     }
 }
 
+/// Stale remote stream indicator: draw the remote car translucent and without
+/// shadows. It stays where it was last rendered so the local driver can still
+/// see where the opponent was, but it no longer reads as a solid car.
+const REMOTE_GHOST_ALPHA: f32 = 0.32;
+
+fn set_rig_ghost(renderer: &mut impl MeshSink, rig: &CarRig, ghost: bool) {
+    let alpha = if ghost { REMOTE_GHOST_ALPHA } else { 1.0 };
+    renderer.set_mesh_alpha(rig.body_mesh_index, alpha);
+    for index in &rig.extra_body_meshes {
+        renderer.set_mesh_alpha(*index, alpha);
+    }
+    if let Some(index) = rig.glass_mesh_index {
+        renderer.set_mesh_alpha(index, alpha);
+    }
+    if let Some(index) = rig.brake_light_mesh_index {
+        renderer.set_mesh_alpha(index, alpha);
+    }
+    if let Some(index) = rig.reverse_light_mesh_index {
+        renderer.set_mesh_alpha(index, alpha);
+    }
+    for wheel in &rig.wheels {
+        renderer.set_mesh_alpha(wheel.mesh_index, alpha);
+    }
+    if let Some(index) = rig.decal_mesh_index {
+        renderer.set_mesh_alpha(index, alpha);
+    }
+}
+
 fn update_remote_rig(
     renderer: &mut impl MeshSink,
     rig: &CarRig,
@@ -2056,6 +2084,7 @@ pub struct DriveViewer {
     rigs: Vec<CarRig>,
     local_slot: usize,
     remote_visible: Vec<bool>,
+    remote_ghost: Vec<bool>,
     remote_states: Vec<Option<VehicleState>>,
     spectator_slot: Option<usize>,
     info: String,
@@ -2264,7 +2293,9 @@ impl DriveViewer {
             .next()
             .expect("deduped slot packs include the local car");
         let car_id = local_pack.manifest.id;
+        let diff_lock = local_pack.manifest.differential.unwrap_or(0.0);
         let mut vehicle = Vehicle::new(local_pack.physics, collider, &spawn);
+        vehicle.set_default_diff_lock(diff_lock);
         vehicle.set_collision_box(collision_box);
         vehicle.set_physics_tuning(&tuning.physics);
         for _ in 0..500 {
@@ -2353,6 +2384,7 @@ impl DriveViewer {
             rigs,
             local_slot: 0,
             remote_visible: vec![false; slot_count],
+            remote_ghost: vec![false; slot_count],
             remote_states: vec![None; slot_count],
             spectator_slot: None,
             info,
@@ -2687,6 +2719,26 @@ impl DriveViewer {
         Ok(())
     }
 
+    /// Marks a remote rig as a stale-stream ghost (translucent) or restores it.
+    ///
+    /// The ghost keeps the last rendered pose so contact-focused debugging can
+    /// see where the opponent was when the stream went stale. It is visual only
+    /// and does not affect contact or race state.
+    pub fn set_remote_ghost(&mut self, slot: usize, ghost: bool) -> Result<(), JsValue> {
+        if slot == self.local_slot {
+            return Ok(());
+        }
+        let Some(rig) = self.rigs.get(slot) else {
+            return Err(JsValue::from_str("remote slot is out of range"));
+        };
+        if self.remote_ghost[slot] == ghost {
+            return Ok(());
+        }
+        self.remote_ghost[slot] = ghost;
+        set_rig_ghost(&mut self.renderers, rig, ghost);
+        Ok(())
+    }
+
     pub fn set_remote_state(&mut self, slot: usize, frame: &[f32]) -> Result<(), JsValue> {
         if slot == self.local_slot {
             return Ok(());
@@ -2893,10 +2945,12 @@ impl DriveViewer {
             "speedKph": speed * 3.6,
             "speedMps": speed,
             "rpm": state.engine_rpm,
+            "revLimiterActive": self.vehicle.rev_limiter_active(),
             "gear": state.gear,
             "position": [state.position.x, state.position.y, state.position.z],
             "velocity": [state.velocity.x, state.velocity.y, state.velocity.z],
             "steeringRackTorque": state.steering_rack_torque,
+            "yawRate": state.angular_velocity.y,
             "tractionControl": self.vehicle.traction_control(),
             "tractionStrength": self.vehicle.traction_strength(),
             "absControl": self.vehicle.abs_control(),
@@ -3062,6 +3116,10 @@ impl DriveViewer {
 
     pub fn set_steering_sensitivity(&mut self, sensitivity: f32) {
         self.vehicle.set_steering_sensitivity(sensitivity);
+    }
+
+    pub fn set_direct_steering(&mut self, enabled: bool) {
+        self.vehicle.set_direct_steering(enabled);
     }
 
     pub fn set_debug_lines_visible(&mut self, visible: bool) {
@@ -4835,6 +4893,86 @@ mod external_xr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct RecordingSink {
+        alpha: std::collections::HashMap<usize, f32>,
+    }
+
+    impl MeshSink for RecordingSink {
+        fn set_mesh_visible(&mut self, _index: usize, _visible: bool) {}
+        fn set_mesh_model(&mut self, _index: usize, _model: Mat4) {}
+        fn set_mesh_emissive(&mut self, _index: usize, _emissive: [f32; 3]) {}
+        fn set_mesh_alpha(&mut self, index: usize, alpha: f32) {
+            self.alpha.insert(index, alpha);
+        }
+        fn set_shadow_decal(
+            &mut self,
+            _index: usize,
+            _base: [f32; 3],
+            _normal: [f32; 3],
+            _yaw: f32,
+            _width: f32,
+            _length: f32,
+            _light: [f32; 3],
+            _height: f32,
+        ) {
+        }
+        fn sun_direction(&self) -> [f32; 3] {
+            [0.0; 3]
+        }
+    }
+
+    fn sample_ghost_rig() -> CarRig {
+        CarRig {
+            body_mesh_index: 0,
+            body_local: Mat4::IDENTITY,
+            extra_body_meshes: vec![1],
+            glass_mesh_index: Some(2),
+            brake_light_mesh_index: Some(3),
+            reverse_light_mesh_index: Some(4),
+            dashboard_mesh_index: None,
+            dashboard_local: Mat4::IDENTITY,
+            speedometer_face_mesh_index: None,
+            rpm_face_mesh_index: None,
+            cockpit_needles: Vec::new(),
+            cockpit_covers: Vec::new(),
+            gear_segments: Vec::new(),
+            wheels: vec![crate::scene::RigWheel {
+                mesh_index: 5,
+                local_model: Mat4::IDENTITY,
+                is_front: true,
+                radius: 0.3,
+                width: 0.2,
+            }],
+            steering_mesh_index: None,
+            steering_local: Mat4::IDENTITY,
+            decal_mesh_index: Some(6),
+            decal_width: 0.5,
+            decal_length: 1.0,
+        }
+    }
+
+    #[test]
+    fn remote_ghost_toggles_rig_alpha() {
+        let rig = sample_ghost_rig();
+        let mut sink = RecordingSink::default();
+
+        set_rig_ghost(&mut sink, &rig, true);
+        assert_eq!(sink.alpha.len(), 7);
+        for index in 0..=6 {
+            let alpha = sink.alpha[&index];
+            assert!(
+                (alpha - REMOTE_GHOST_ALPHA).abs() < f32::EPSILON,
+                "mesh {index} alpha {alpha}"
+            );
+        }
+
+        set_rig_ghost(&mut sink, &rig, false);
+        for index in 0..=6 {
+            assert_eq!(sink.alpha[&index], 1.0, "mesh {index}");
+        }
+    }
 
     fn assert_vec3_close(actual: &serde_json::Value, expected: [f32; 3]) {
         let actual = actual.as_array().expect("coordinate array");

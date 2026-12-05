@@ -2,8 +2,8 @@
 
 - **Date:** 2026-11-30
 - **Status:** COMPLETE; desktop WMR, Samsung S25, and PCVR hardware passes
-  (2026-11-30 and 2026-12-04); promoted for release with deferred Quest-class
-  performance items
+  (2026-11-30 and 2026-12-04); released to production as `9e57c0b` with
+  deferred Quest-class performance items
 - **Branch:** `spike/vr-t3e`, from `spike/vr-t3d` at `8cce148`
 - **Renderer seam:** `crates/sim-render/src/presentation.rs`, `crates/sim-render/src/lib.rs`
 - **Page:** `web/drive/main.ts`

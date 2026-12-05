@@ -18,10 +18,12 @@ export interface WheelFeelState {
   speedMps: number;
   frontSlip: number;
   rearSlip: number;
+  yawRate: number;
+  steerAngle: number;
 }
 
 export const DEFAULT_FEEL: WheelFeelSettings = {
-  rearLightening: 0.7,
+  rearLightening: 0.5,
   rearSlipThreshold: 0.08,
   frontShudder: 0.8,
   frontSlipThreshold: 0.06,
@@ -29,8 +31,8 @@ export const DEFAULT_FEEL: WheelFeelSettings = {
   roadNoise: 0.55,
   roughness: 0.65,
   roughnessHz: 42,
-  looseness: 0.45,
-  looseSlipThreshold: 0.06,
+  looseness: 0.3,
+  looseSlipThreshold: 0.08,
 };
 
 const TAU = Math.PI * 2;
@@ -65,6 +67,10 @@ export function computeFfbOutput(
     0.95,
   );
   const scaledBase = baseTorque * (1 - lightening);
+  const yawMagnitude = clamp(Math.abs(state.yawRate) * 0.12, 0, 0.22);
+  const direction =
+    baseTorque !== 0 ? Math.sign(baseTorque) : Math.sign(state.steerAngle);
+  const yawWeight = direction * yawMagnitude;
   const shudder =
     Math.sin(TAU * settings.shudderHz * timeSeconds) *
     frontExcess *
@@ -76,5 +82,5 @@ export function computeFfbOutput(
     speed *
     (0.05 + 0.15 * combinedSlip);
   const road = noise * settings.roadNoise * speed * 0.12;
-  return clamp(scaledBase + shudder + rough + road, -1, 1);
+  return clamp(scaledBase + yawWeight + shudder + rough + road, -1, 1);
 }

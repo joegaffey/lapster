@@ -363,6 +363,7 @@
             <div class="select-wrap">
               <select id="drive-category" name="category" data-category-select>
                 <option value="road">Road</option>
+                <option value="drift">Drift</option>
                 <option value="gp67">GP 67</option>
               </select>
             </div>
@@ -417,6 +418,7 @@
             <div class="select-wrap">
               <select id="race-category" name="category" data-category-select>
                 <option value="road">Road</option>
+                <option value="drift">Drift</option>
                 <option value="gp67">GP 67</option>
               </select>
             </div>
@@ -523,6 +525,7 @@
         const DRIVE_TRACK_STORAGE_KEY = "lapster.track.v1";
         const RACE_TRACK_STORAGE_KEY = "lapster.race.track.v1";
         const RACE_LAPS_STORAGE_KEY = "lapster.race.laps.v1";
+        const PAINT_STORAGE_KEY = "lapster.garage.paint.v1";
         const DEFAULT_CAR_ID = "mazda-rx7";
         const DEFAULT_CATEGORY = "road";
         const DEFAULT_DRIVE_TRACK = "skidpad05";
@@ -532,10 +535,12 @@
         const MAX_RACE_LAPS = 10;
         const CATEGORY_NAMES = {
           road: "Road",
+          drift: "Drift",
           gp67: "GP 67",
         };
         const CAR_NAMES = {
           "mazda-rx7": "Mazda RX-7",
+          "mazda-rx7-drift": "Mazda RX-7 Drift",
           "67gp-cavallo-123": "Cavallo 123",
           "67gp-guthrie-eagle": "Guthrie Eagle",
           "67gp-kuiper-t81": "Kuiper T81",
@@ -547,6 +552,7 @@
         const CAR_CATEGORIES = {
           "mazda-rx7": "road",
           "sc-deckard-conejo": "road",
+          "mazda-rx7-drift": "drift",
           "67gp-cavallo-123": "gp67",
           "67gp-guthrie-eagle": "gp67",
           "67gp-kuiper-t81": "gp67",
@@ -554,8 +560,12 @@
           "67gp-murasama-37a": "gp67",
           "67gp-upping-ut19": "gp67",
         };
+        const CAR_DEFAULT_PAINTS = {
+          "mazda-rx7-drift": 4,
+        };
         const CARS_BY_CATEGORY = {
           road: ["mazda-rx7", "sc-deckard-conejo"],
+          drift: ["mazda-rx7-drift"],
           gp67: [
             "67gp-cavallo-123",
             "67gp-guthrie-eagle",
@@ -583,6 +593,21 @@
           } catch {
             // Navigation still works without storage.
           }
+        };
+        const storedCarPaint = (carId) => {
+          const fallback = CAR_DEFAULT_PAINTS[carId];
+          const raw = readStored(PAINT_STORAGE_KEY);
+          if (!raw) return fallback;
+          try {
+            const map = JSON.parse(raw);
+            if (map && typeof map === "object" && !Array.isArray(map)) {
+              const value = map[carId];
+              if (Number.isInteger(value) && value >= 0) return value;
+            }
+          } catch {
+            // Fall back to the car's default paint.
+          }
+          return fallback;
         };
 
         const storedCategory = readStored(CATEGORY_STORAGE_KEY);
@@ -724,6 +749,12 @@
             url.searchParams.set("track", track);
             url.searchParams.set("race", raceFlag);
             url.searchParams.set("category", selectedCategory);
+            const paint = storedCarPaint(selectedCar);
+            if (paint === undefined) {
+              url.searchParams.delete("paint");
+            } else {
+              url.searchParams.set("paint", String(paint));
+            }
             if (aiSelect) {
               url.searchParams.set("ai", aiSelect.value);
             }

@@ -1,6 +1,6 @@
 export type AssetKind = "Car" | "Track";
 
-export type CarCategory = "road" | "gp67";
+export type CarCategory = "road" | "gp67" | "drift";
 
 export type ChunkKind =
   | "Physics"
@@ -64,6 +64,8 @@ export interface AssetManifest {
   schema_version: number;
   kind: AssetKind;
   category?: CarCategory;
+  /** Differential lock: 0 open, 1 fully locked. */
+  differential?: number;
   id: string;
   source_hash: number[];
   units: UnitSystem;

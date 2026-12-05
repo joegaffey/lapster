@@ -1,6 +1,6 @@
 # Editor consolidation plan
 
-Status: active
+Status: active (legacy procedural editor removed per ADR-0025)
 Date: 2026-11-20
 Owner: architect
 

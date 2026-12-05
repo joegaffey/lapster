@@ -71,6 +71,9 @@ pub struct EngineTuning {
 pub struct DrivetrainTuning {
     pub gear_ratios: Vec<f32>,
     pub final_drive: f32,
+    /// Differential lock: 0.0 open, 1.0 fully locked.
+    #[serde(default)]
+    pub differential: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,6 +129,7 @@ impl CarTuning {
             drivetrain: DrivetrainTuning {
                 gear_ratios: physics.drivetrain.gear_ratios.clone(),
                 final_drive: physics.drivetrain.final_drive,
+                differential: 0.0,
             },
             brakes: BrakesTuning {
                 front: physics.brakes.max_torque[0],
@@ -181,6 +185,7 @@ impl CarTuning {
             self.drivetrain.gear_ratios.push(1.0);
         }
         self.drivetrain.final_drive = finite_clamp(self.drivetrain.final_drive, 1.0, 8.0, 3.7);
+        self.drivetrain.differential = finite_clamp(self.drivetrain.differential, 0.0, 1.0, 0.0);
         self.brakes.front = finite_clamp(self.brakes.front, 100.0, 10_000.0, 2_000.0);
         self.brakes.rear = finite_clamp(self.brakes.rear, 100.0, 10_000.0, 1_400.0);
         self.steering.max_angle = finite_clamp(self.steering.max_angle, 0.05, 1.2, 0.6);
@@ -406,6 +411,28 @@ mod tests {
                 downforce_coefficient: 0.0,
             },
         }
+    }
+
+    #[test]
+    fn setup_differential_is_additive_and_defaults_open() {
+        let mut setup = CarTuning::from_physics(&physics());
+        setup.drivetrain.differential = 0.8;
+        let json = serde_json::to_value(&setup).expect("serialize setup");
+        let parsed: CarTuning = serde_json::from_value(json.clone()).expect("parse setup");
+        assert_eq!(parsed.drivetrain.differential, 0.8);
+
+        let mut legacy = json;
+        legacy["drivetrain"]
+            .as_object_mut()
+            .expect("drivetrain object")
+            .remove("differential");
+        let decoded: CarTuning = serde_json::from_value(legacy).expect("decode legacy setup");
+        assert_eq!(decoded.drivetrain.differential, 0.0);
+
+        let mut clamped = setup;
+        clamped.drivetrain.differential = 2.0;
+        clamped.sanitize();
+        assert_eq!(clamped.drivetrain.differential, 1.0);
     }
 
     #[test]
