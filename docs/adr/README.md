@@ -59,3 +59,5 @@ Use `template.md`. Name files `NNNN-kebab-title.md` with a sequential number.
 | [0025](0025-remove-legacy-track-editor.md) | Remove the legacy procedural track editor | Accepted |
 | [0026](0026-pin-patched-wgpu-hal.md) | Pin a patched wgpu-hal for WebXR external framebuffers | Accepted |
 | [0027](0027-runtime-terrain-splat-blend.md) | Runtime terrain splat blend for imported dirt and grass | Accepted |
+| [0028](0028-drift-class-and-modified-rx7.md) | Drift class and a modified RX-7 pack | Accepted |
+| [0029](0029-generic-differential-setup.md) | Generic differential setup, no drift-specific physics | Accepted |

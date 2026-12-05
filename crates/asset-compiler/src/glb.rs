@@ -176,6 +176,29 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
             .cmp(&a.mesh.positions.len())
             .then_with(|| a.key.cmp(&b.key))
     });
+    // Without a baked texture atlas the per-material body split has no visual
+    // purpose and makes the renderer mistake `body_interior` for a cockpit.
+    // Merge every body group into a single `body` mesh so the stock body
+    // grouping is preserved. With textures we keep the per-group meshes and
+    // their generated atlases.
+    if !use_textures && body_groups.len() > 1 {
+        let mut merged = empty_mesh();
+        for group in body_groups.drain(..) {
+            let base = merged.positions.len() as u32;
+            merged.positions.extend(group.mesh.positions);
+            merged.normals.extend(group.mesh.normals);
+            merged.uvs.extend(group.mesh.uvs);
+            merged.colors.extend(group.mesh.colors);
+            merged
+                .indices
+                .extend(group.mesh.indices.into_iter().map(|index| base + index));
+        }
+        body_groups.push(BodyGroup {
+            key: (0, 0),
+            image: None,
+            mesh: merged,
+        });
+    }
     let body_bounds = body_groups
         .iter()
         .map(|group| bounds(&group.mesh))

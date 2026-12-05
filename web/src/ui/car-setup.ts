@@ -95,6 +95,7 @@ export const CAR_SETUP_SECTIONS: CarSetupSection[] = [
     fields: [
       number("drivetrain.finalDrive", "Final drive", 1, 8, 0.01, ":1"),
       json("drivetrain.gearRatios", "Gear ratios [..]"),
+      number("drivetrain.differential", "Differential lock (0 open, 1 welded)", 0, 1, 0.05),
     ],
   },
   {

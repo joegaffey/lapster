@@ -2264,7 +2264,9 @@ impl DriveViewer {
             .next()
             .expect("deduped slot packs include the local car");
         let car_id = local_pack.manifest.id;
+        let diff_lock = local_pack.manifest.differential.unwrap_or(0.0);
         let mut vehicle = Vehicle::new(local_pack.physics, collider, &spawn);
+        vehicle.set_default_diff_lock(diff_lock);
         vehicle.set_collision_box(collision_box);
         vehicle.set_physics_tuning(&tuning.physics);
         for _ in 0..500 {
@@ -2893,10 +2895,12 @@ impl DriveViewer {
             "speedKph": speed * 3.6,
             "speedMps": speed,
             "rpm": state.engine_rpm,
+            "revLimiterActive": self.vehicle.rev_limiter_active(),
             "gear": state.gear,
             "position": [state.position.x, state.position.y, state.position.z],
             "velocity": [state.velocity.x, state.velocity.y, state.velocity.z],
             "steeringRackTorque": state.steering_rack_torque,
+            "yawRate": state.angular_velocity.y,
             "tractionControl": self.vehicle.traction_control(),
             "tractionStrength": self.vehicle.traction_strength(),
             "absControl": self.vehicle.abs_control(),
@@ -3062,6 +3066,10 @@ impl DriveViewer {
 
     pub fn set_steering_sensitivity(&mut self, sensitivity: f32) {
         self.vehicle.set_steering_sensitivity(sensitivity);
+    }
+
+    pub fn set_direct_steering(&mut self, enabled: bool) {
+        self.vehicle.set_direct_steering(enabled);
     }
 
     pub fn set_debug_lines_visible(&mut self, visible: bool) {

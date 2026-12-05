@@ -35,12 +35,13 @@ test("wheel controls use the shared config panel", async ({ page }) => {
     }),
   ).toBe(true);
 
-  await expect(page.locator("#wheel-rear-lightening")).toHaveValue("0.7");
+  await expect(page.locator("#wheel-rear-lightening")).toHaveValue("0.5");
   await expect(page.locator("#wheel-rear-threshold")).toHaveValue("0.08");
   await expect(page.locator("#wheel-front-shudder")).toHaveValue("0.8");
   await expect(page.locator("#wheel-shudder-hz")).toHaveValue("22");
   await expect(page.locator("#wheel-road-noise")).toHaveValue("0.55");
   await expect(page.locator("#wheel-roughness")).toHaveValue("0.65");
+  await expect(page.locator("#wheel-looseness")).toHaveValue("0.3");
 
   await page.locator("#wheel-rear-lightening").evaluate((element) => {
     const input = element as HTMLInputElement;
@@ -50,6 +51,6 @@ test("wheel controls use the shared config panel", async ({ page }) => {
   await expect(page.locator("#wheel-rear-lightening-value")).toHaveText("90%");
 
   await page.locator("#wheel-feel-reset").click();
-  await expect(page.locator("#wheel-rear-lightening")).toHaveValue("0.7");
-  await expect(page.locator("#wheel-rear-lightening-value")).toHaveText("70%");
+  await expect(page.locator("#wheel-rear-lightening")).toHaveValue("0.5");
+  await expect(page.locator("#wheel-rear-lightening-value")).toHaveText("50%");
 });

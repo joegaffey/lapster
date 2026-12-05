@@ -1993,6 +1993,7 @@ mod tests {
             schema_version: 3,
             kind: AssetKind::Track,
             category: None,
+            differential: None,
             id: String::from("terrain-test"),
             source_hash: [0; 32],
             units: ENGINE_UNITS,

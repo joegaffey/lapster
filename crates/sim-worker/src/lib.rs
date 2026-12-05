@@ -39,10 +39,15 @@ struct AiCarSetup {
     upshift_rpm: f32,
     downshift_rpm: f32,
     max_gear: i32,
+    diff_lock: f32,
 }
 
 impl AiCarSetup {
-    fn from_physics(physics: sim_types::CarPhysics, collision_box: CollisionBox) -> Self {
+    fn from_physics(
+        physics: sim_types::CarPhysics,
+        collision_box: CollisionBox,
+        diff_lock: f32,
+    ) -> Self {
         let redline = physics.engine.redline_rpm;
         let idle = physics.engine.idle_rpm;
         let max_gear = physics.drivetrain.gear_ratios.len() as i32;
@@ -54,6 +59,7 @@ impl AiCarSetup {
             upshift_rpm,
             downshift_rpm,
             max_gear,
+            diff_lock,
         }
     }
 }
@@ -83,10 +89,12 @@ impl AiCar {
             upshift_rpm,
             downshift_rpm,
             max_gear,
+            diff_lock,
         } = setup;
         let driver = AiDriver::new(upshift_rpm, downshift_rpm, max_gear, pace);
         let mut vehicle = Vehicle::new(physics, collider, &spawn);
         vehicle.set_collision_box(collision_box);
+        vehicle.set_default_diff_lock(diff_lock);
         let mut car = Self {
             vehicle,
             tracker,
@@ -182,6 +190,7 @@ impl Simulation {
         let AiCarSetup {
             physics: player_physics,
             collision_box: player_collision_box,
+            diff_lock: player_diff_lock,
             ..
         } = player_setup;
 
@@ -196,6 +205,7 @@ impl Simulation {
         let collider = TrackCollider::from_collision(&track_collision, &track_metadata);
         let mut vehicle = Vehicle::new(player_physics, collider.clone(), &spawn);
         vehicle.set_collision_box(player_collision_box);
+        vehicle.set_default_diff_lock(player_diff_lock);
 
         let pace = AiPace::from_index(ai_pace);
         let available = race
@@ -583,6 +593,12 @@ impl Simulation {
         }
     }
 
+    /// Toggles the player's direct steering input mode. AI cars keep the
+    /// normal speed-sensitive falloff.
+    pub fn set_player_direct_steering(&mut self, enabled: bool) {
+        self.vehicle.set_direct_steering(enabled);
+    }
+
     pub fn snapshot(&self) -> Vec<f32> {
         snapshot_for(&self.vehicle, self.last_throttle, self.last_brake)
     }
@@ -722,7 +738,8 @@ fn car_setup_from_pack(bytes: &[u8]) -> Result<AiCarSetup, JsValue> {
     }
     let physics = pack.car_physics_owned().map_err(js_error)?;
     let collision_box = CollisionBox::from_aabb(&pack.manifest().bounds);
-    Ok(AiCarSetup::from_physics(physics, collision_box))
+    let diff_lock = pack.manifest().differential.unwrap_or(0.0);
+    Ok(AiCarSetup::from_physics(physics, collision_box, diff_lock))
 }
 
 fn js_error(error: impl std::fmt::Display) -> JsValue {
@@ -981,7 +998,7 @@ mod tests {
 
     fn setup_from_physics(physics: sim_types::CarPhysics) -> AiCarSetup {
         let collision_box = CollisionBox::from_car_physics(&physics);
-        AiCarSetup::from_physics(physics, collision_box)
+        AiCarSetup::from_physics(physics, collision_box, 0.0)
     }
 
     fn boxing(half_width: f32, half_length: f32) -> CollisionBox {
@@ -1006,6 +1023,7 @@ mod tests {
         let collider = collider();
         let mut vehicle = Vehicle::new(player.physics, collider.clone(), &race.grid[0]);
         vehicle.set_collision_box(player.collision_box);
+        vehicle.set_default_diff_lock(player.diff_lock);
         let mut ai_cars = Vec::new();
         for (index, setup) in ai_setups.into_iter().enumerate() {
             let Some(ai) = AiCar::new(setup, collider.clone(), &race, index, AiPace::default())
@@ -1472,7 +1490,7 @@ mod tests {
         let mut heavy_physics = physics();
         heavy_physics.mass = 2_100.0;
         heavy_physics.drivetrain.gear_ratios = vec![3.1, 1.9, 1.1];
-        let heavy = AiCarSetup::from_physics(heavy_physics, boxing(1.4, 2.8));
+        let heavy = AiCarSetup::from_physics(heavy_physics, boxing(1.4, 2.8), 0.0);
 
         let simulation =
             simulation_from_race_with_setups(race(), light.clone(), vec![light, heavy]);
@@ -1504,7 +1522,7 @@ mod tests {
         let player = setup_from_physics(physics());
         let mut large_physics = physics();
         large_physics.mass = 1_900.0;
-        let large = AiCarSetup::from_physics(large_physics, boxing(1.4, 2.8));
+        let large = AiCarSetup::from_physics(large_physics, boxing(1.4, 2.8), 0.0);
         let mut simulation = simulation_from_race_with_setups(race(), player, vec![large]);
 
         place_pairs(
@@ -1534,7 +1552,7 @@ mod tests {
         let mut ai_physics = physics();
         ai_physics.mass = 2_050.0;
         ai_physics.drivetrain.gear_ratios = vec![3.0, 1.9, 1.3];
-        let ai_setup = AiCarSetup::from_physics(ai_physics, boxing(1.3, 2.6));
+        let ai_setup = AiCarSetup::from_physics(ai_physics, boxing(1.3, 2.6), 0.0);
         let mut simulation = simulation_from_race_with_setups(race(), player, vec![ai_setup]);
 
         let ai_mass_before = simulation.ai_cars[0].vehicle.mass();

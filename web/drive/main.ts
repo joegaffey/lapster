@@ -67,6 +67,7 @@ import {
   type RemoteAudioOptions,
   type RemoteEngineState,
 } from "../src/audio/sample-engine-audio.ts";
+import { revLimiterCue } from "../src/audio/rev-limiter.ts";
 import {
   aiAudioFromVoices,
   clampAiVoices,
@@ -1712,7 +1713,12 @@ function updateAutoGear(delta: number, throttle: number, brake: number) {
   }
   const upRpm = redlineRpm * (0.62 + 0.3 * throttle);
   const downRpm = redlineRpm * (0.28 + 0.16 * throttle);
-  if (gear < maxGear && throttle > 0.05 && brake < 0.1 && lastRpm >= upRpm) {
+  if (
+    gear < maxGear &&
+    throttle > 0.05 &&
+    brake < 0.1 &&
+    lastRpm >= upRpm
+  ) {
     gear += 1;
     autoShiftCooldown = 0.35;
     return;
@@ -1908,6 +1914,12 @@ function createDriveFacade(target: DriveViewer, client: PhysicsClient): DriveVie
             object.set_steering_sensitivity(value);
             workerAssists.steeringSensitivity = value;
             queueAssists();
+          };
+        case "set_direct_steering":
+          return (value: boolean) => {
+            (object as unknown as { set_direct_steering?: (enabled: boolean) => void })
+              .set_direct_steering?.(value);
+            client.setPlayerDirectSteering(value);
           };
         default: {
           const value = Reflect.get(object, property, object);
@@ -3088,6 +3100,7 @@ async function boot() {
   if (typeof (navigator as any).hid?.requestDevice === "function") {
     wheel = new WheelFfb(ffbSab ?? undefined);
     window.__wheelFfb = wheel;
+    void wheel.reconnect();
   }
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
@@ -3095,12 +3108,26 @@ async function boot() {
     }
   });
   window.addEventListener("pagehide", () => wheel?.stop());
+  let directWheelSteering = true;
+  let appliedDirectSteering = false;
+  function syncDirectSteering(): void {
+    const enabled = directWheelSteering && wheel?.hasSteering === true;
+    if (enabled === appliedDirectSteering) {
+      return;
+    }
+    appliedDirectSteering = enabled;
+    (driver as unknown as { set_direct_steering?: (enabled: boolean) => void })
+      .set_direct_steering?.(enabled);
+  }
   const settings = setupAssistsDialog(driver, {
+    category: selectedCategory,
     wheel: wheel ?? undefined,
     onChange: (next) => {
       autoGears = next.autoGears;
       autoClutch = next.autoClutch;
+      directWheelSteering = next.directSteering;
       playerSteeringRate = next.steeringRate;
+      syncDirectSteering();
     },
     onRenderScale: (scale) => {
       renderScale = scale;
@@ -3192,6 +3219,7 @@ async function boot() {
   window.__driveViewerReady = true;
 
   const stepDrive = (nowMs: number): boolean => {
+    syncDirectSteering();
     const now = nowMs / 1000;
     const delta = Math.min(Math.max(now - lastFrame, 0), 0.05);
     lastFrame = now;
@@ -3374,6 +3402,9 @@ async function boot() {
           const telemetry = JSON.parse(driver.telemetry());
           lastSpeedMps = telemetry.speedMps;
           lastRpm = telemetry.rpm;
+          const limiterActive =
+            telemetry.revLimiterActive === true ||
+            revLimiterCue(telemetry.rpm, redlineRpm, throttle);
           audio?.update(
             delta,
             throttle,
@@ -3382,6 +3413,7 @@ async function boot() {
             telemetry.rpm,
             telemetry.speedMps,
             telemetry.wheels,
+            limiterActive,
           );
           wheel?.updateTelemetry(telemetry);
           updateHud(telemetry);
@@ -3391,6 +3423,9 @@ async function boot() {
         const telemetry = JSON.parse(driver.telemetry());
         lastSpeedMps = telemetry.speedMps;
         lastRpm = telemetry.rpm;
+        const limiterActive =
+          telemetry.revLimiterActive === true ||
+          revLimiterCue(telemetry.rpm, redlineRpm, throttle);
         audio?.update(
           delta,
           throttle,
@@ -3399,6 +3434,7 @@ async function boot() {
           telemetry.rpm,
           telemetry.speedMps,
           telemetry.wheels,
+          limiterActive,
         );
         wheel?.updateTelemetry(telemetry);
         updateHud(telemetry);

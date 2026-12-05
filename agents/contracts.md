@@ -18,9 +18,17 @@ packs stay readable, but new packs require a reader that knows
 `ChunkKind::Race`. See ADR-0011.
 
 `AssetManifest.category` is an additive optional JSON field carrying
-`CarCategory` (`road` | `gp67`). It is set on car assets and omitted on tracks
-and legacy car packs. Because the manifest is JSON and the field is optional,
-`SCHEMA_VERSION` remains 3 and old packs stay readable. See ADR-0022.
+`CarCategory` (`road` | `gp67` | `drift`). It is set on car assets and omitted
+on tracks and legacy car packs. Because the manifest is JSON and the field is
+optional, `SCHEMA_VERSION` remains 3 and old packs stay readable. See ADR-0022
+and ADR-0028.
+
+`AssetManifest.differential` is an additive optional JSON field carrying a
+generic differential lock (`0.0` open, intermediate LSD, `1.0` welded). It is
+set on car packs baked with a setup and omitted otherwise; old packs default to
+open. `CarTuning.drivetrain.differential` carries the same value in the setup
+JSON (`lapster/setup@1`, additive optional field with `serde(default)`). This is
+a generic car setup, not drift-specific physics. See ADR-0029.
 
 ## Rules
 

@@ -60,14 +60,17 @@ test("category values, names, and query parsing", () => {
   assert.equal(DEFAULT_CATEGORY, "road");
   assert.deepEqual(CAR_CATEGORIES, [
     { id: "road", name: "Road" },
+    { id: "drift", name: "Drift" },
     { id: "gp67", name: "GP 67" },
   ]);
   assert.equal(categoryFromQuery("?category=road"), "road");
+  assert.equal(categoryFromQuery("?category=drift"), "drift");
   assert.equal(categoryFromQuery("?category=gp67"), "gp67");
   assert.equal(categoryFromQuery("?category=ROAD"), null);
   assert.equal(categoryFromQuery("?category="), null);
   assert.equal(categoryFromQuery(""), null);
   assert.equal(isCarCategory("road"), true);
+  assert.equal(isCarCategory("drift"), true);
   assert.equal(isCarCategory("gp67"), true);
   assert.equal(isCarCategory("truck"), false);
   assert.equal(isCarCategory(null), false);
@@ -76,6 +79,9 @@ test("category values, names, and query parsing", () => {
 test("category persists and defaults to road", () => {
   reset();
   assert.equal(loadSelectedCategory(), "road");
+  assert.equal(saveSelectedCategory("drift"), "drift");
+  assert.equal(storage.getItem(CATEGORY_STORAGE_KEY), "drift");
+  assert.equal(loadSelectedCategory(), "drift");
   assert.equal(saveSelectedCategory("gp67"), "gp67");
   assert.equal(storage.getItem(CATEGORY_STORAGE_KEY), "gp67");
   assert.equal(loadSelectedCategory(), "gp67");
@@ -87,6 +93,10 @@ test("catalog filters by category in CAR_OPTIONS order", () => {
   assert.deepEqual(
     carsInCategory("road").map((car) => car.id),
     ["mazda-rx7", "sc-deckard-conejo"],
+  );
+  assert.deepEqual(
+    carsInCategory("drift").map((car) => car.id),
+    ["mazda-rx7-drift"],
   );
   assert.deepEqual(
     carsInCategory("gp67").map((car) => car.id),
@@ -102,9 +112,24 @@ test("catalog filters by category in CAR_OPTIONS order", () => {
   assert.equal(findCarInCategory("mazda-rx7", "road")?.name, "Mazda RX-7");
   assert.equal(findCarInCategory("mazda-rx7", "gp67"), null);
   assert.equal(
+    findCarInCategory("mazda-rx7-drift", "drift")?.name,
+    "Mazda RX-7 Drift",
+  );
+  assert.equal(findCarInCategory("mazda-rx7-drift", "road"), null);
+  assert.equal(findCarInCategory("mazda-rx7", "drift"), null);
+  assert.equal(
     findCarInCategory("67gp-cavallo-123", "gp67")?.name,
     "Cavallo 123",
   );
+});
+
+test("drift RX-7 is paintable with the orange default", () => {
+  const drift = findCarInCategory("mazda-rx7-drift", "drift");
+  assert.equal(drift?.paintable, true);
+  assert.equal(drift?.defaultPaint, 4);
+
+  const stock = findCarInCategory("mazda-rx7", "road");
+  assert.equal(stock?.paintable, undefined);
 });
 
 test("stored car from another category falls back to the category first car", () => {
@@ -138,13 +163,13 @@ test("bay normalisation uses the filtered category count", () => {
   assert.equal(normalizeBay(4, 2), 0);
   assert.equal(normalizeBay(-1, 2), 1);
   assert.equal(normalizeBay(5, 6), 5);
-  assert.equal(normalizeBay(7, 0), 7 % 8);
-  assert.equal(normalizeBay(9), 1);
+  assert.equal(normalizeBay(7, 0), 7 % 9);
+  assert.equal(normalizeBay(9), 0);
 
   assert.equal(bayFromQuery("?bay=2", 2), 1);
   assert.equal(bayFromQuery("?bay=3", 2), 0);
   assert.equal(bayFromQuery("?bay=2"), 1);
-  assert.equal(bayFromQuery("?bay=9"), 0);
+  assert.equal(bayFromQuery("?bay=9"), 8);
 
   storage.setItem("lapster.garage.car.v1", "5");
   assert.equal(loadSelectedBay(2), 1);

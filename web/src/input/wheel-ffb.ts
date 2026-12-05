@@ -22,6 +22,45 @@ const numberChannel = (channels: Record<string, number>, name: string) => {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 };
 
+const finiteOr = (value: unknown, fallback: number) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : fallback;
+};
+
+export interface FfbMailboxSample {
+  torque: number;
+  timestampSeconds: number;
+  active: boolean;
+}
+
+export interface FfbSourceSelection {
+  base: number;
+  fresh: boolean;
+  source: "mailbox" | "telemetry" | "none";
+}
+
+/**
+ * Pick the torque source for one FFB tick. A fresh, active mailbox sample wins;
+ * otherwise fall back to the telemetry-derived base torque while it is fresh.
+ */
+export function selectFfbBase(
+  mailbox: FfbMailboxSample | null,
+  nowSeconds: number,
+  telemetry: { base: number; ageMs: number },
+  staleMs: number,
+): FfbSourceSelection {
+  if (mailbox && mailbox.active) {
+    const ageMs = (nowSeconds - mailbox.timestampSeconds) * 1000;
+    if (ageMs <= staleMs) {
+      return { base: clamp(mailbox.torque, -1, 1), fresh: true, source: "mailbox" };
+    }
+  }
+  if (telemetry.ageMs <= staleMs) {
+    return { base: clamp(telemetry.base, -1, 1), fresh: true, source: "telemetry" };
+  }
+  return { base: 0, fresh: false, source: "none" };
+}
+
 export interface WheelFfbStatus {
   available: boolean;
   connected: boolean;
@@ -48,6 +87,8 @@ export class WheelFfb {
   private speedMps = 0;
   private frontSlip = 0;
   private rearSlip = 0;
+  private yawRate = 0;
+  private steerAngle = 0;
   private noise = 0;
   private lastBase = 0;
   private lastOutput = 0;
@@ -190,6 +231,33 @@ export class WheelFfb {
     }
   }
 
+  /**
+   * Reopen devices that the user already granted in an earlier session.
+   * `navigator.hid.getDevices()` returns authorized devices without a new
+   * permission prompt, so this can run on load without a user gesture.
+   */
+  async reconnect(): Promise<void> {
+    const hid =
+      typeof navigator !== "undefined" ? (navigator as any).hid : null;
+    if (!hid || typeof hid.getDevices !== "function") {
+      return;
+    }
+    let devices: HIDDevice[] = [];
+    try {
+      devices = await hid.getDevices();
+    } catch (error) {
+      console.warn("WebHID getDevices failed", error);
+      return;
+    }
+    for (const device of devices) {
+      try {
+        await this.manager.connect(device);
+      } catch (error) {
+        console.warn("WebHID reconnect failed", error);
+      }
+    }
+  }
+
   async disconnect(): Promise<void> {
     this.stopLoop();
     await this.manager.disconnectAll();
@@ -230,25 +298,27 @@ export class WheelFfb {
 
   updateTelemetry(telemetry: any): void {
     this.speedMps = Number(telemetry?.speedMps ?? 0);
+    this.yawRate = finiteOr(telemetry?.yawRate, 0);
     let frontSlip = 0;
     let rearSlip = 0;
+    let steerAngle = 0;
     const wheels = Array.isArray(telemetry?.wheels) ? telemetry.wheels : [];
     for (let index = 0; index < wheels.length; index += 1) {
       const wheel = wheels[index];
       if (wheel?.contact === false) continue;
       const slip = Math.abs(Number(wheel?.slipAngle ?? 0));
-      if (index < 2) frontSlip = Math.max(frontSlip, slip);
-      else rearSlip = Math.max(rearSlip, slip);
+      if (index < 2) {
+        frontSlip = Math.max(frontSlip, slip);
+        steerAngle = finiteOr(wheel?.steerAngle, steerAngle);
+      } else rearSlip = Math.max(rearSlip, slip);
     }
     this.frontSlip = frontSlip;
     this.rearSlip = rearSlip;
+    this.steerAngle = steerAngle;
     this.setTorque(Number(telemetry?.steeringRackTorque ?? 0));
   }
 
   setTorque(torqueNm: number): void {
-    if (this.ffbSab) {
-      return;
-    }
     this.baseTorque = clamp(torqueNm / TORQUE_REFERENCE_NM, -1, 1);
     this.torqueAt = performance.now();
   }
@@ -321,25 +391,26 @@ export class WheelFfb {
       return;
     }
     const now = performance.now();
-    let base = this.baseTorque;
-    if (this.ffbSab) {
-      const ffb = readFfb(this.ffbSab);
-      const ageSeconds = ffb ? Date.now() / 1000 - ffb.timestampSeconds : Infinity;
-      if (!ffb || !ffb.active || ageSeconds > FFB_STALE_MS / 1000) {
-        if (!this.stopped) {
-          this.stop();
-        }
-        return;
-      }
-      base = clamp(ffb.torque, -1, 1);
-      this.torqueAt = now;
-    }
-    if (now - this.torqueAt > FFB_STALE_MS) {
+    const mailbox = this.ffbSab ? readFfb(this.ffbSab) : null;
+    const selection = selectFfbBase(
+      mailbox
+        ? {
+            torque: mailbox.torque,
+            timestampSeconds: mailbox.timestampSeconds,
+            active: mailbox.active,
+          }
+        : null,
+      Date.now() / 1000,
+      { base: this.baseTorque, ageMs: now - this.torqueAt },
+      FFB_STALE_MS,
+    );
+    if (!selection.fresh) {
       if (!this.stopped) {
         this.stop();
       }
       return;
     }
+    const base = selection.base;
     this.noise = this.noise * 0.65 + (Math.random() * 2 - 1) * 0.35;
     this.lastBase = base;
     const output = computeFfbOutput(
@@ -348,6 +419,8 @@ export class WheelFfb {
         speedMps: this.speedMps,
         frontSlip: this.frontSlip,
         rearSlip: this.rearSlip,
+        yawRate: this.yawRate,
+        steerAngle: this.steerAngle,
       },
       this.feel,
       now / 1000,
