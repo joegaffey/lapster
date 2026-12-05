@@ -1,7 +1,7 @@
 # Project Progress
 
 Last updated: 2026-12-05
-Current phase: **Multiplayer contact accepted (ADR-0030): local collidable kinematic proxies; promotion in progress**
+Current phase: **Multiplayer contact merged to `dev` and deployed (ADR-0030): local collidable kinematic proxies**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
@@ -18,8 +18,8 @@ and this file before continuing. Detailed history is archived in
   pack; no snapshot or net-protocol change.
 - Validated on two real devices (mutual shove, ghost, stability); 50 ms felt
   slightly laggy, 30 ms reads right.
-- Promoted through the strict workflow: physics/web/render work on
-  `feat/multiplayer-contact`, full gate, PR to `dev`.
+- Merged to `dev` (PR #97, `6623789`) and deployed to the dev preview
+  (`dev-6623789`).
 
 ## Drift RX-7 demo (2026-12-04)
 
