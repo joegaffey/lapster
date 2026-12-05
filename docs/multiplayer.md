@@ -97,6 +97,21 @@ The invite link contains the room, car, and track. Share the password separately
 when one is set. Codespaces is suitable for development and short playtests; it
 sleeps when idle and is not a persistent production host.
 
+### Why use a Codespace for mobile testing
+
+The relay is served over HTTPS/WSS by the Codespace, and the client comes from
+the HTTPS dev preview. Both are secure contexts, so the browser starts the
+physics worker (multiplayer needs `crossOriginIsolated` and
+`SharedArrayBuffer`). A plain-HTTP LAN address such as
+`http://192.168.1.32:3000` is not a secure context: mobile browsers refuse the
+worker there even with the relay's COOP/COEP headers.
+
+The landing page hardcodes the dev preview as the client, so a Codespace tests
+the deployed `dev` build; deploy another branch to the preview with
+`ref=<branch>` if you need a different client. The landing preserves other
+query parameters (room, car, track, and a hidden `contact=observe`). Keep the
+Codespace awake during the test.
+
 ## Room Behaviour
 
 - The first join creates the room and fixes its car/track pair.
