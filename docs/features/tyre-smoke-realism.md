@@ -1,6 +1,6 @@
 # Tyre Smoke Realism
 
-- **Status:** implemented
+- **Status:** complete; merged to `dev` as PR #81
 - **Date:** 2026-11-25
 - **Owner:** architect
 - **Domain:** render

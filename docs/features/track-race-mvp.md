@@ -1,6 +1,6 @@
 # Track Race MVP — Layout as Race Route and the Race Chunk
 
-- **Status:** foundation complete; race-loop demo fixture and launcher entry landed; PR pending
+- **Status:** complete; merged to `dev` as PR #44
 - **Date:** 2026-11-21
 - **Owner:** architect
 - **Domains:** architect, assets, editor, render, web

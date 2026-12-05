@@ -1,6 +1,6 @@
 # 67GP Guthrie Eagle MVP plan
 
-Status: proposed
+Status: complete; merged to `dev` as PR #43
 Date: 2026-11-21
 Owner: architect
 

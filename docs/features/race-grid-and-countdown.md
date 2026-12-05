@@ -1,6 +1,6 @@
 # Race Grid and Pre-Countdown Visibility
 
-- **Status:** planned
+- **Status:** complete; merged as part of PR #72; field size later raised by ADR-0021
 - **Date:** 2026-11-23
 - **Owner:** architect
 - **Domains:** architect, physics, render, web
