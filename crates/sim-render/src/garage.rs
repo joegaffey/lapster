@@ -3247,6 +3247,7 @@ mod tests {
             schema_version: sim_types::SCHEMA_VERSION,
             kind: sim_types::AssetKind::Car,
             category: None,
+            differential: None,
             id: id.to_string(),
             source_hash: [0; 32],
             units: sim_types::ENGINE_UNITS,

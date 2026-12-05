@@ -273,6 +273,17 @@ test("/web/ no longer redirects to the root launcher", async ({ page }) => {
   await expect(page.locator("#race-form")).toHaveCount(0);
 });
 
+test("drive launcher carries the drift car default paint", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#drive-category").selectOption("drift");
+  await page.locator("#drive-form button[type=submit]").click();
+  await page.waitForURL(/\/web\/drive\//);
+
+  const url = new URL(page.url());
+  expect(url.searchParams.get("category")).toBe("drift");
+  expect(url.searchParams.get("paint")).toBe("4");
+});
+
 test("garage lists cars in the selected category", async ({ page }) => {
   await page.goto("/web/garage/");
   await waitForGarage(page);
@@ -348,4 +359,27 @@ test("garage lists cars in the selected category", async ({ page }) => {
     "67gp-upping-ut19",
   ]);
   expect(gp67.selected.carId).toBe("67gp-cavallo-123");
+});
+
+test("garage lists the drift car for the drift category", async ({ page }) => {
+  await page.goto("/web/garage/?category=drift");
+  await waitForGarage(page);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__garageViewer.bay_info()).loaded === true,
+    undefined,
+    { timeout: 30_000 },
+  );
+  const drift = await page.evaluate(() => {
+    const viewer = (window as any).__garageViewer;
+    return {
+      error: (window as any).__garageViewerError,
+      bays: JSON.parse(viewer.bay_list()),
+      selected: JSON.parse(viewer.bay_info()),
+      category: localStorage.getItem("lapster.category.v1"),
+    };
+  });
+  expect(drift.error).toBeUndefined();
+  expect(drift.category).toBe("drift");
+  expect(drift.bays.map((bay: any) => bay.carId)).toEqual(["mazda-rx7-drift"]);
+  expect(drift.selected.carId).toBe("mazda-rx7-drift");
 });

@@ -2,6 +2,27 @@ import { BUILD_CHANNEL } from "../version.generated.ts";
 import { setFpsCounterVisible } from "./fps.ts";
 import { setupWheelControls } from "./wheel-panel.ts";
 import type { WheelFfb } from "../input/wheel-ffb.ts";
+import type { CarCategory } from "../assets/types.ts";
+import {
+  DEFAULT_ASSIST_CATEGORY,
+  DEFAULT_ASSIST_PROFILE,
+  assistStorageKey,
+  defaultAssistProfile,
+  globalSettingsForStorage,
+  resolveAssistProfile,
+  type AssistProfile,
+} from "./assists-defaults.ts";
+
+export {
+  ASSIST_FIELDS,
+  DEFAULT_ASSIST_CATEGORY,
+  DEFAULT_ASSIST_PROFILE,
+  assistStorageKey,
+  defaultAssistProfile,
+  globalSettingsForStorage,
+  resolveAssistProfile,
+} from "./assists-defaults.ts";
+export type { AssistProfile } from "./assists-defaults.ts";
 
 export interface SettingsViewer {
   set_traction_control?(enabled: boolean): void;
@@ -39,6 +60,7 @@ export interface AssistSettings {
   escStrength: number;
   autoGears: boolean;
   autoClutch: boolean;
+  directSteering: boolean;
   steeringSensitivity: number;
   steeringRate: number;
   debugLines: boolean;
@@ -60,6 +82,7 @@ interface SettingsOptions {
   gameplay?: boolean;
   wheel?: WheelFfb;
   timeOfDay?: boolean;
+  category?: CarCategory;
   onChange?: (settings: AssistSettings) => void;
   onRenderScale?: (scale: number) => void;
 }
@@ -78,14 +101,10 @@ const LEGACY_STORAGE_KEY = DEV_BUILD ? "" : "lapster.assists.v1";
 const SETTINGS_STYLE_ID = "lapster-settings-style";
 
 const DEFAULTS: AssistSettings = {
-  tc: true,
-  tcStrength: 0.5,
-  abs: true,
-  esc: true,
-  escStrength: 0.5,
+  ...DEFAULT_ASSIST_PROFILE,
   autoGears: true,
   autoClutch: true,
-  steeringSensitivity: 1,
+  directSteering: true,
   steeringRate: 6,
   debugLines: false,
   environmentShadows: "hybrid",
@@ -243,6 +262,10 @@ function settingsDialogHtml(): string {
       <div class="assist-row">
         <span>Automatic clutch</span>
         <button id="auto-clutch-toggle" data-testid="auto-clutch-toggle" aria-pressed="true" type="button">Auto clutch: On</button>
+      </div>
+      <div class="assist-row">
+        <span>Wheel direct steering</span>
+        <button id="direct-steering-toggle" data-testid="direct-steering-toggle" aria-pressed="true" type="button">Wheel direct steering: On</button>
       </div>
       <label class="assist-slider">
         <span>Steering sensitivity</span>
@@ -458,6 +481,7 @@ function sanitize(value: Partial<AssistSettings> | null): AssistSettings {
     escStrength: clamp(value?.escStrength ?? 0.5, 0, 1, 1),
     autoGears: value?.autoGears !== false,
     autoClutch: value?.autoClutch !== false,
+    directSteering: value?.directSteering !== false,
     steeringSensitivity: clamp(value?.steeringSensitivity ?? 1, 0.25, 2, 1),
     steeringRate: clamp(value?.steeringRate ?? 6, 0, 20, 6),
     debugLines: value?.debugLines === true,
@@ -483,7 +507,20 @@ function sanitize(value: Partial<AssistSettings> | null): AssistSettings {
   };
 }
 
-function load(): AssistSettings {
+function profileFromSettings(settings: AssistSettings): AssistProfile {
+  return {
+    tc: settings.tc,
+    tcStrength: settings.tcStrength,
+    abs: settings.abs,
+    esc: settings.esc,
+    escStrength: settings.escStrength,
+    autoGears: settings.autoGears,
+    autoClutch: settings.autoClutch,
+    steeringSensitivity: settings.steeringSensitivity,
+  };
+}
+
+function loadBase(): AssistSettings {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored) {
@@ -514,9 +551,41 @@ function load(): AssistSettings {
   }
 }
 
+function load(category: CarCategory = DEFAULT_ASSIST_CATEGORY): AssistSettings {
+  const base = loadBase();
+  let stored: unknown = null;
+  try {
+    const raw = localStorage.getItem(assistStorageKey(category));
+    stored = raw ? JSON.parse(raw) : null;
+  } catch {
+    stored = null;
+  }
+  return {
+    ...base,
+    ...resolveAssistProfile(defaultAssistProfile(category), category, stored),
+  };
+}
+
 function save(settings: AssistSettings): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify(globalSettingsForStorage(settings)),
+    );
+  } catch {
+    // Storage may be unavailable in private or embedded contexts.
+  }
+}
+
+function saveAssistProfile(
+  category: CarCategory,
+  settings: AssistSettings,
+): void {
+  try {
+    localStorage.setItem(
+      assistStorageKey(category),
+      JSON.stringify(profileFromSettings(settings)),
+    );
   } catch {
     // Storage may be unavailable in private or embedded contexts.
   }
@@ -544,6 +613,7 @@ export function setupAssistsDialog(
   const gameplay = options.gameplay !== false;
   const hasWheel = Boolean(options.wheel);
   const showTimeOfDay = options.timeOfDay !== false;
+  const category = options.category ?? DEFAULT_ASSIST_CATEGORY;
   ensureSettingsUi(gameplay, hasWheel, showTimeOfDay);
 
   const dialog = document.querySelector<HTMLDialogElement>("#assists-dialog");
@@ -555,6 +625,7 @@ export function setupAssistsDialog(
   const escToggle = document.querySelector<HTMLButtonElement>("#esc-toggle");
   const autoGearsToggle = document.querySelector<HTMLButtonElement>("#auto-gears-toggle");
   const autoClutchToggle = document.querySelector<HTMLButtonElement>("#auto-clutch-toggle");
+  const directSteeringToggle = document.querySelector<HTMLButtonElement>("#direct-steering-toggle");
   const tcStrength = document.querySelector<HTMLInputElement>("#tc-strength");
   const escStrength = document.querySelector<HTMLInputElement>("#esc-strength");
   const steering = document.querySelector<HTMLInputElement>("#steering-sensitivity");
@@ -618,9 +689,10 @@ export function setupAssistsDialog(
     (!tcToggle ||
       !absToggle ||
       !escToggle ||
-      !autoGearsToggle ||
-      !autoClutchToggle ||
-      !tcStrength ||
+       !autoGearsToggle ||
+       !autoClutchToggle ||
+       !directSteeringToggle ||
+       !tcStrength ||
       !escStrength ||
       !steering ||
       !steeringRate ||
@@ -632,7 +704,7 @@ export function setupAssistsDialog(
     return null;
   }
 
-  let settings = load();
+  let settings = load(category);
   let actualMsaa = 1;
   let appliedEnvironment: "high" | "hybrid" | "baked" | "off" = "high";
 
@@ -651,6 +723,7 @@ export function setupAssistsDialog(
     viewer.set_stability_control?.(settings.esc);
     viewer.set_stability_strength?.(settings.escStrength);
     viewer.set_steering_sensitivity?.(settings.steeringSensitivity);
+    saveAssistProfile(category, settings);
   };
 
   const applyModes = () => {
@@ -691,7 +764,7 @@ export function setupAssistsDialog(
   };
 
   const refresh = () => {
-    if (gameplay && tcToggle && absToggle && escToggle && autoGearsToggle && autoClutchToggle && tcStrength && escStrength && steering && steeringRate && tcValue && escValue && steeringValue && steeringRateValue) {
+    if (gameplay && tcToggle && absToggle && escToggle && autoGearsToggle && autoClutchToggle && directSteeringToggle && tcStrength && escStrength && steering && steeringRate && tcValue && escValue && steeringValue && steeringRateValue) {
       tcToggle.textContent = settings.tc ? "TC: On" : "TC: Off";
       tcToggle.setAttribute("aria-pressed", String(settings.tc));
       absToggle.textContent = settings.abs ? "ABS: On" : "ABS: Off";
@@ -702,6 +775,10 @@ export function setupAssistsDialog(
       autoGearsToggle.setAttribute("aria-pressed", String(settings.autoGears));
       autoClutchToggle.textContent = settings.autoClutch ? "Auto clutch: On" : "Auto clutch: Off";
       autoClutchToggle.setAttribute("aria-pressed", String(settings.autoClutch));
+      directSteeringToggle.textContent = settings.directSteering
+        ? "Wheel direct steering: On"
+        : "Wheel direct steering: Off";
+      directSteeringToggle.setAttribute("aria-pressed", String(settings.directSteering));
       tcStrength.value = String(settings.tcStrength);
       escStrength.value = String(settings.escStrength);
       steering.value = String(settings.steeringSensitivity);
@@ -753,7 +830,10 @@ export function setupAssistsDialog(
   refresh();
 
   const resetAll = () => {
-    settings = { ...DEFAULTS };
+    settings = {
+      ...DEFAULTS,
+      ...defaultAssistProfile(category),
+    };
     if (showTimeOfDay) {
       viewer.set_time_of_day(settings.timeOfDay);
     }
@@ -839,6 +919,12 @@ export function setupAssistsDialog(
     });
     autoClutchToggle!.addEventListener("click", () => {
       settings.autoClutch = !settings.autoClutch;
+      apply();
+      refresh();
+      status.textContent = "Saved";
+    });
+    directSteeringToggle!.addEventListener("click", () => {
+      settings.directSteering = !settings.directSteering;
       apply();
       refresh();
       status.textContent = "Saved";

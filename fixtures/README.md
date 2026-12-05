@@ -8,6 +8,9 @@ safe to commit except where noted.
 - `cars/minimal/car.json`: one body box, four cylinder wheels, and a hand-authored physics
   configuration.
 - `cars/mazda-rx7/`: default demo car. CC BY 3.0; see its README for attribution.
+- `cars/mazda-rx7-drift/`: playable drift variant of the RX-7, baked from the stock GLB with
+  `cars/mazda-rx7/drift-setup.json`. No GLB is duplicated. CC BY 3.0; see its README for
+  attribution and rebuild steps.
 - `cars/sc-deckard-conejo/`: textured Speed Dreams demo car. Free Art License 1.3; see
   `docs/speed-dreams-pipeline.md` and its README for attribution and rebuild steps.
 - `sources/cars/sc-deckard-conejo/`: tracked Speed Dreams source, donor wheel, license text,
@@ -43,6 +46,9 @@ cargo run -p asset-compiler -- bake car fixtures/cars/minimal
 cargo run -p asset-compiler -- bake track fixtures/tracks/minimal
 cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb \
   --category road
+cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb \
+  fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima --id mazda-rx7-drift \
+  --setup fixtures/cars/mazda-rx7/drift-setup.json --livery drift --category drift
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/drift-sketchfab
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/race-loop
 tools/speed-dreams/build-car.sh fixtures/sources/cars/sc-deckard-conejo \

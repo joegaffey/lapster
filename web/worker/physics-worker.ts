@@ -369,6 +369,10 @@ self.onmessage = async (event: MessageEvent) => {
       simulation.set_steering_sensitivity(message.steeringSensitivity);
       post("ack", { id: message.id });
       break;
+    case "set_player_direct_steering":
+      simulation.set_player_direct_steering(Boolean(message.enabled));
+      post("ack", { id: message.id });
+      break;
     case "dispose":
       stopLoop();
       simulation = null;

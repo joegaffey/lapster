@@ -197,6 +197,10 @@ export class PhysicsClient {
     void this.command("set_assists", assists);
   }
 
+  setPlayerDirectSteering(enabled: boolean): void {
+    void this.command("set_player_direct_steering", { enabled });
+  }
+
   dispose(): void {
     void this.command("dispose", {});
     this.worker.terminate();

@@ -74,6 +74,11 @@ const CAR_MAPPINGS: Record<string, SampleMapping> = {
     rateLow: 0.3, rateHigh: 0.8, curve: 2.4,
     gain: 0.28, loadGain: 0.35,
   },
+  "mazda-rx7-drift": {
+    rpmLow: 900, rpmHigh: 8500,
+    rateLow: 0.3, rateHigh: 0.85, curve: 2.4,
+    gain: 0.28, loadGain: 0.35,
+  },
   "sc-deckard-conejo": {
     rpmLow: 1000, rpmHigh: 6930,
     rateLow: 0.6, rateHigh: 2, curve: 1.75,
@@ -152,6 +157,7 @@ const SAMPLE_DEFS: Record<string, SampleDef> = {
 const CAR_DEFS: Record<string, CarDef> = {
   "sc-deckard-conejo": { recorded: "speed-dreams/v8-ears68.wav" },
   "mazda-rx7": { recorded: "speed-dreams/rotary2.wav" },
+  "mazda-rx7-drift": { recorded: "speed-dreams/rotary2.wav" },
   "67gp-cavallo-123": { recorded: "speed-dreams/cars/f123bis.wav" },
   "67gp-guthrie-eagle": { recorded: "speed-dreams/cars/GT3O.wav" },
   "67gp-kuiper-t81": { recorded: "speed-dreams/cars/GT3O.wav" },
@@ -183,6 +189,7 @@ const ENGINE_TRIM =
     ? engineGainOverride
     : 0.55;
 const REMOTE_MASTER = 1.0;
+const LIMITER_PULSE_HZ = 7;
 
 const sampleCache = new WeakMap<
   AudioContext,
@@ -233,6 +240,15 @@ function playbackRate(
   if (mapping) return mappedRate(mapping, rpm);
   const [min, max] = rateRangeFor(car, engine);
   return clamp(rpm / refRpmFor(car, engine), min, max);
+}
+
+// Pure helper for tests: resolves a car/engine/rpm to the sample playback rate.
+export function samplePlaybackRate(
+  car: string | undefined,
+  engine: string | undefined,
+  rpm: number,
+): number {
+  return playbackRate(car, engine, rpm);
 }
 
 async function decode(
@@ -322,6 +338,9 @@ export class SampleEngineAudio {
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
   private gain: GainNode | null = null;
+  private limiterCut: GainNode | null = null;
+  private limiterDepth: GainNode | null = null;
+  private limiterOscillator: OscillatorNode | null = null;
   private source: AudioBufferSourceNode | null = null;
   private analyser: AnalyserNode | null = null;
   private surfaceAudio: SurfaceAudio | null = null;
@@ -333,6 +352,7 @@ export class SampleEngineAudio {
   private lastGear = 1;
   private lastLoad = 0;
   private lastSkid = 0;
+  private limiterActive = false;
 
   constructor(options: { engine?: string; vehicle?: string; car?: string } = {}) {
     this.engineId = options.engine ?? "rotary2";
@@ -382,8 +402,24 @@ export class SampleEngineAudio {
       source.loop = true;
       const engineTrim = context.createGain();
       engineTrim.gain.value = SAMPLE_ENGINE_TRIM;
+      // Fuel-cut stutter only affects the player engine sample. The surface
+      // bus connects to the shared gain node, so tyres stay clean.
+      const limiterCut = context.createGain();
+      limiterCut.gain.value = 1;
+      const limiterDepth = context.createGain();
+      limiterDepth.gain.value = 0;
+      const limiterOscillator = context.createOscillator();
+      // A high-frequency (26 Hz) square-wave gain stutter sounded like
+      // crackle; use a slow, shallow ~7 Hz sine pulse so it reads as a
+      // limiter bounce rather than a buzz.
+      limiterOscillator.type = "sine";
+      limiterOscillator.frequency.value = LIMITER_PULSE_HZ;
+      limiterOscillator.connect(limiterDepth);
+      limiterDepth.connect(limiterCut.gain);
+      limiterOscillator.start();
       source.connect(engineTrim);
-      engineTrim.connect(gain);
+      engineTrim.connect(limiterCut);
+      limiterCut.connect(gain);
       source.start();
       const analyser = context.createAnalyser();
       analyser.fftSize = 256;
@@ -391,6 +427,9 @@ export class SampleEngineAudio {
 
       this.master = master;
       this.gain = gain;
+      this.limiterCut = limiterCut;
+      this.limiterDepth = limiterDepth;
+      this.limiterOscillator = limiterOscillator;
       this.source = source;
       this.analyser = analyser;
       this.status = "running";
@@ -422,6 +461,7 @@ export class SampleEngineAudio {
     rpm: number,
     speedMps: number,
     wheels: SurfaceTireWheel[] = [],
+    limiterActive = false,
   ): void {
     if (this.status !== "running" || !this.context) return;
     const now = this.context.currentTime;
@@ -441,6 +481,15 @@ export class SampleEngineAudio {
     const load = clamp(Number(throttle) || 0, 0, 1);
     const target = this.muted ? 0 : this.engineTarget(load);
     if (this.gain) this.gain.gain.setTargetAtTime(target, now, 0.06);
+
+    const stutter = limiterActive && !this.muted;
+    this.limiterActive = limiterActive;
+    if (this.limiterCut) {
+      this.limiterCut.gain.setTargetAtTime(stutter ? 0.7 : 1, now, 0.03);
+    }
+    if (this.limiterDepth) {
+      this.limiterDepth.gain.setTargetAtTime(stutter ? 0.25 : 0, now, 0.03);
+    }
 
     this.surfaceAudio?.update(wheels, speedMps);
 
@@ -463,6 +512,8 @@ export class SampleEngineAudio {
       engine: this.engineId,
       car: this.carId ?? "",
       refRpm: this.refRpm,
+      limiterPulseHz: LIMITER_PULSE_HZ,
+      limiterActive: this.limiterActive ? 1 : 0,
       source: SOURCE,
     };
   }
@@ -561,10 +612,21 @@ export class SampleEngineAudio {
     this.gain?.disconnect();
     this.master?.disconnect();
     this.analyser?.disconnect();
+    try {
+      this.limiterOscillator?.stop();
+    } catch {
+      // Already stopped.
+    }
+    this.limiterOscillator?.disconnect();
+    this.limiterDepth?.disconnect();
+    this.limiterCut?.disconnect();
     this.source = null;
     this.gain = null;
     this.master = null;
     this.analyser = null;
+    this.limiterOscillator = null;
+    this.limiterDepth = null;
+    this.limiterCut = null;
     const context = this.context;
     this.context = null;
     this.status = "off";

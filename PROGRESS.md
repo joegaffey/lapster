@@ -7,6 +7,26 @@ This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
 
+## Drift RX-7 demo (2026-12-04)
+
+- Added a `Drift` car category, catalog filtering, and a separate
+  `mazda-rx7-drift` pack with a body livery and a drift setup/tyre compound.
+- No drift-specific physics: handling is chassis/suspension/engine/gearing,
+  the rear drift tyre, and a generic differential lock. The Drift car runs a
+  welded diff; the stock RX-7 stays open. Setup exposes `Differential lock`
+  (0 open, intermediate LSD, 1 welded).
+- Drift assist defaults are TC/ESC off, Auto gears/Auto clutch off, ABS on;
+  Road/GP keep their existing defaults. The stock RX-7 is untouched.
+- Added a generic per-car rev limiter at the existing redline with a fuel-cut
+  audio cue, and wheel FFB rear-slip/yaw cues with per-category feel defaults.
+- Fixed the drift GLB body grouping so the cockpit synthesises the dashboard,
+  brake/reverse lights, and stock dial layout; the cockpit camera matches the
+  stock RX-7.
+- `Wireless wheel` devices auto-reconnect on reload via granted WebHID
+  `getDevices()`; a saved wheel profile restores mappings/calibration.
+- Verified: cargo fmt/clippy/workspace tests, wasm check, web node tests, and
+  the Playwright viewer/XR gates (see the PR verification comment).
+
 ## Resume checklist
 
 ```bash

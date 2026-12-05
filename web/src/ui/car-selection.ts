@@ -33,6 +33,16 @@ export const CAR_OPTIONS: CarOption[] = [
     defaultPaint: 0,
   },
   {
+    id: "mazda-rx7-drift",
+    name: "Mazda RX-7 Drift",
+    url: "../../fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima",
+    engine: "rotary2",
+    vehicle: "sports",
+    category: "drift",
+    paintable: true,
+    defaultPaint: 4,
+  },
+  {
     id: "67gp-cavallo-123",
     name: "Cavallo 123",
     url: "../../fixtures/cars/67gp-cavallo-123/67gp-cavallo-123.sima",
@@ -90,6 +100,7 @@ export const CATEGORY_STORAGE_KEY = "lapster.category.v1";
 export const DEFAULT_CATEGORY: CarCategory = "road";
 export const CAR_CATEGORIES: ReadonlyArray<{ id: CarCategory; name: string }> = [
   { id: "road", name: "Road" },
+  { id: "drift", name: "Drift" },
   { id: "gp67", name: "GP 67" },
 ];
 
@@ -97,7 +108,7 @@ const BAY_COUNT = CAR_OPTIONS.length;
 const STORAGE_KEY = "lapster.garage.car.v1";
 
 export function isCarCategory(value: unknown): value is CarCategory {
-  return value === "road" || value === "gp67";
+  return value === "road" || value === "drift" || value === "gp67";
 }
 
 export function categoryFromQuery(search: string): CarCategory | null {

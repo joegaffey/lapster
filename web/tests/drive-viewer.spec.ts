@@ -112,6 +112,34 @@ test("automatic gearbox upshifts from a standstill", async ({ page }) => {
   await page.keyboard.up("w");
 });
 
+test("road launch upshifts past first with auto gears", async ({ page }) => {
+  await page.goto(
+    "/web/drive/?track=../../fixtures/tracks/skidpad05/pack.sima&car=../../fixtures/cars/mazda-rx7/mazda-rx7.sima&category=road&v=road-launch",
+  );
+  await page.bringToFront();
+  await waitForReady(page);
+
+  // The stock RX-7 should leave auto gears on by default from rest.
+  await clickMenuControl(page, "#assists-open");
+  const autoGears = page.locator("#auto-gears-toggle");
+  if (!(await autoGears.textContent())?.includes("On")) {
+    await autoGears.click();
+  }
+  await expect(autoGears).toHaveText("Auto gears: On");
+  await page.locator("#assists-close").click();
+
+  await page.locator("#view").click({ position: { x: 640, y: 360 } });
+  await page.keyboard.down("w");
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear > 1,
+    undefined,
+    { timeout: 20_000 },
+  );
+  const launched = await telemetry(page);
+  expect(launched.gear).toBeGreaterThan(1);
+  await page.keyboard.up("w");
+});
+
 test("manual gearbox option keeps the selected gear", async ({ page }) => {
   await page.goto("/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=manual-gears");
   await page.bringToFront();
@@ -173,6 +201,46 @@ test("manual clutch disengages drive torque", async ({ page }) => {
     { timeout: 10_000 },
   );
   await page.keyboard.up("w");
+});
+
+test("drift defaults disable auto gears and auto clutch", async ({ page }) => {
+  await page.goto(
+    "/web/drive/?track=../../fixtures/tracks/skidpad05/pack.sima&car=../../fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima&category=drift&v=drift-assists",
+  );
+  await page.bringToFront();
+  await waitForReady(page);
+  await page.evaluate(() => {
+    for (const key of [
+      "lapster.settings.v3",
+      "lapster.settings.v2",
+      "lapster.assists.drift.v1",
+      "lapster.assists.road.v1",
+    ]) {
+      localStorage.removeItem(key);
+    }
+  });
+  await page.reload();
+  await waitForReady(page);
+
+  await clickMenuControl(page, "#assists-open");
+  const autoGears = page.locator("#auto-gears-toggle");
+  const autoClutch = page.locator("#auto-clutch-toggle");
+  await expect(autoGears).toHaveText("Auto gears: Off");
+  await expect(autoGears).toHaveAttribute("aria-pressed", "false");
+  await expect(autoClutch).toHaveText("Auto clutch: Off");
+  await expect(autoClutch).toHaveAttribute("aria-pressed", "false");
+  await page.locator("#assists-close").click();
+
+  await page.goto(
+    "/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&category=road&v=road-assists",
+  );
+  await waitForReady(page);
+
+  await clickMenuControl(page, "#assists-open");
+  await expect(page.locator("#auto-gears-toggle")).toHaveText("Auto gears: On");
+  await expect(page.locator("#auto-gears-toggle")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#auto-clutch-toggle")).toHaveText("Auto clutch: On");
+  await expect(page.locator("#auto-clutch-toggle")).toHaveAttribute("aria-pressed", "true");
 });
 
 test("neutral revs the engine to the limiter", async ({ page }) => {
@@ -543,6 +611,21 @@ test("steering rate setting persists across reload", async ({ page }) => {
   await expect(page.locator("#steering-rate-value")).toHaveText("9.0 units/s");
 });
 
+test("gameplay settings expose a wheel direct steering toggle", async ({ page }) => {
+  await page.goto("/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=direct-steering");
+  await waitForReady(page);
+
+  await clickMenuControl(page, "#assists-open");
+  const toggle = page.locator("#direct-steering-toggle");
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText("Wheel direct steering: On");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+
+  await toggle.click();
+  await expect(toggle).toHaveText("Wheel direct steering: Off");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+});
+
 test("migrates automatic shadow settings to baked and dynamic", async ({ page }) => {
   await page.goto("/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=cp6");
   await waitForReady(page);
@@ -568,7 +651,8 @@ test("migrates automatic shadow settings to baked and dynamic", async ({ page })
   }));
   expect(migrated.telemetry.environmentShadowMode).toBe("hybrid");
   expect(migrated.telemetry.carShadowMode).toBe("dynamic");
-  expect(migrated.telemetry.tractionControl).toBe(false);
+  // Gameplay assists are per-category, so the legacy global tc value is ignored.
+  expect(migrated.telemetry.tractionControl).toBe(true);
   expect(migrated.telemetry.timeOfDay).toBeCloseTo(18);
   expect(migrated.stored.environmentShadows).toBe("hybrid");
   expect(migrated.stored.carShadow).toBe("dynamic");

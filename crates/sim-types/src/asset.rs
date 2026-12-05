@@ -73,6 +73,7 @@ impl AssetKind {
 pub enum CarCategory {
     Road,
     Gp67,
+    Drift,
 }
 
 #[derive(
@@ -442,6 +443,13 @@ pub struct AssetManifest {
     /// `SCHEMA_VERSION` does not change and old packs stay readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<CarCategory>,
+    /// Optional differential lock setup hint for car packs.
+    ///
+    /// `0.0` is an open differential and `1.0` is fully locked. The field is
+    /// additive JSON metadata, so old packs default to an open differential
+    /// and `SCHEMA_VERSION` does not change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub differential: Option<f32>,
     pub id: String,
     pub source_hash: [u8; 32],
     pub units: UnitSystem,
@@ -1143,6 +1151,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             kind,
             category: None,
+            differential: None,
             id: String::from("test"),
             source_hash: [0; 32],
             units: ENGINE_UNITS,
@@ -1230,9 +1239,46 @@ mod tests {
             serde_json::to_value(CarCategory::Gp67).expect("gp67 category"),
             serde_json::json!("gp67")
         );
+        assert_eq!(
+            serde_json::to_value(CarCategory::Drift).expect("drift category"),
+            serde_json::json!("drift")
+        );
         let decoded: CarCategory =
             serde_json::from_value(serde_json::json!("gp67")).expect("decode gp67");
         assert_eq!(decoded, CarCategory::Gp67);
+        let drift: CarCategory =
+            serde_json::from_value(serde_json::json!("drift")).expect("decode drift");
+        assert_eq!(drift, CarCategory::Drift);
+    }
+
+    #[test]
+    fn manifest_differential_is_optional_and_round_trips() {
+        let mut manifest = manifest(
+            AssetKind::Car,
+            EntryPoints {
+                physics: Some(0),
+                visual: Some(1),
+                collision: None,
+                metadata: None,
+                audio: None,
+                texture: None,
+                race: None,
+            },
+        );
+        let value = serde_json::to_value(&manifest).expect("serialize manifest");
+        assert!(
+            !value
+                .as_object()
+                .expect("manifest object")
+                .contains_key("differential"),
+            "an absent differential must be omitted from the manifest JSON"
+        );
+
+        manifest.differential = Some(0.75);
+        let value = serde_json::to_value(&manifest).expect("serialize manifest");
+        assert_eq!(value.get("differential"), Some(&serde_json::json!(0.75)));
+        let decoded: AssetManifest = serde_json::from_value(value).expect("decode manifest");
+        assert_eq!(decoded.differential, Some(0.75));
     }
 
     #[test]
