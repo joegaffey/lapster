@@ -1,7 +1,7 @@
 # Project Progress
 
 Last updated: 2026-12-05
-Current phase: **Multiplayer contact merged to `dev` and deployed (ADR-0030): local collidable kinematic proxies**
+Current phase: **Multiplayer contact and drift class released to production (`42d7cd3`)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
@@ -19,7 +19,7 @@ and this file before continuing. Detailed history is archived in
 - Validated on two real devices (mutual shove, ghost, stability); 50 ms felt
   slightly laggy, 30 ms reads right.
 - Merged to `dev` (PR #97, `6623789`) and deployed to the dev preview
-  (`dev-6623789`).
+  (`dev-6623789`). Released to production via PR #99 (`42d7cd3`).
 
 ## Drift RX-7 demo (2026-12-04)
 
@@ -40,6 +40,7 @@ and this file before continuing. Detailed history is archived in
   `getDevices()`; a saved wheel profile restores mappings/calibration.
 - Verified: cargo fmt/clippy/workspace tests, wasm check, web node tests, and
   the Playwright viewer/XR gates (see the PR verification comment).
+- Released to production via PR #99 (`42d7cd3`).
 
 ## Resume checklist
 
