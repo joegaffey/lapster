@@ -1079,3 +1079,69 @@ test("drift track loads, spawns, and drives", async ({ page }) => {
   expect(moving.speedKph).toBeGreaterThan(5);
   expect(moving.contacts).toBe(4);
 });
+
+test("contact=proxy applies a fresh remote pose; observe stays inert", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  async function run(mode: "observe" | "proxy") {
+    await page.goto(
+      `/web/drive/?physics=worker&contact=${mode}&track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=contact-${mode}`,
+    );
+    await page.bringToFront();
+    await waitForReady(page);
+    await page.waitForFunction(
+      () => (window as any).__driveContactProxy !== undefined,
+      undefined,
+      { timeout: 10_000 },
+    );
+    await page.waitForTimeout(600);
+    return page.evaluate(async () => {
+      const viewer = (window as any).__driveViewer;
+      const hook = (window as any).__driveContactProxy;
+      const start = JSON.parse(viewer.telemetry());
+      const [x, y, z] = start.position;
+      const before = window.__driveContactEvents ?? 0;
+      const push = () => {
+        hook.push([
+          {
+            slot: 1,
+            position: [x, y, z + 2.8],
+            rotation: [0, 0, 0, 1],
+            velocity: [0, 0, -4],
+            angular_velocity: [0, 0, 0],
+            fresh: true,
+          },
+        ]);
+      };
+      push();
+      const timer = setInterval(push, 40);
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      clearInterval(timer);
+      const end = JSON.parse(viewer.telemetry());
+      return {
+        events: (window.__driveContactEvents ?? 0) - before,
+        moved: Math.hypot(
+          end.position[0] - x,
+          end.position[1] - y,
+          end.position[2] - z,
+        ),
+        diagnostics: hook.diagnostics(),
+      };
+    });
+  }
+
+  const proxy = await run("proxy");
+  expect(proxy.events).toBeGreaterThan(0);
+  expect(proxy.moved).toBeGreaterThan(0.01);
+  expect(proxy.diagnostics.remoteProxies).toBe(1);
+  expect(proxy.diagnostics.contactMode).toBe("proxy");
+
+  const observe = await run("observe");
+  expect(observe.events).toBe(0);
+  expect(observe.moved).toBeLessThan(0.01);
+  expect(observe.diagnostics.contactMode).toBe("observe");
+  expect(errors).toEqual([]);
+});

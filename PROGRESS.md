@@ -1,11 +1,25 @@
 # Project Progress
 
-Last updated: 2026-12-04
-Current phase: **VR T3e.1 released to production (`9e57c0b`); legacy procedural editor removed (ADR-0025)**
+Last updated: 2026-12-05
+Current phase: **Multiplayer contact accepted (ADR-0030): local collidable kinematic proxies; promotion in progress**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Multiplayer contact (2026-12-05)
+
+- Accepted ADR-0030: each client simulates only its own car and treats remote
+  cars as collidable kinematic proxies; each client applies contact to itself.
+  Proxy is the multiplayer default; `?contact=observe` is a hidden rollback.
+- Shared multiplayer render/contact timeline is 30 ms; stale remotes (>250 ms)
+  become translucent non-colliding ghosts and recover after 500 ms.
+- One car per room; proxy mass/inertia/contact box come from the shared car
+  pack; no snapshot or net-protocol change.
+- Validated on two real devices (mutual shove, ghost, stability); 50 ms felt
+  slightly laggy, 30 ms reads right.
+- Promoted through the strict workflow: physics/web/render work on
+  `feat/multiplayer-contact`, full gate, PR to `dev`.
 
 ## Drift RX-7 demo (2026-12-04)
 

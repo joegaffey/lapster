@@ -1,4 +1,5 @@
 use glam::{Quat, Vec3};
+use sim_core::contact::{kinematic_body_from_vehicle, resolve_kinematic_contact, KinematicBody};
 use sim_core::{
     resolve_car_contact_with_slots, AiDriver, AiPace, CollisionBox, Controls, PhysicsTuning,
     RaceTracker, TrackCollider, Vehicle, FIXED_DT,
@@ -10,6 +11,24 @@ use wasm_bindgen::prelude::*;
 const MAX_AI: u32 = 9;
 /// At 500 Hz, one contact event per unordered pair per 100 ms.
 const CONTACT_COOLDOWN_TICKS: u64 = 50;
+
+/// Maximum remote proxy slots accepted from the web transport. Matches the
+/// Drive viewer's remote rig budget rather than the AI field size.
+const MAX_REMOTE_PROXIES: u32 = 8;
+/// A remote pose older than this (250 ms at 500 Hz) is not collidable. The web
+/// side normally sends `fresh: false` first; this is a worker-side backstop for
+/// a feed that stops without saying so.
+const REMOTE_STALE_TICKS: u64 = 125;
+/// Bound on constant-velocity projection between 30-60 Hz proxy updates.
+const REMOTE_MAX_EXTRAPOLATION_TICKS: u64 = 50;
+/// Suppress repeated impulses against a sustained proxy contact for 20 ms.
+/// Position separation still runs during the cooldown.
+const REMOTE_IMPULSE_COOLDOWN_TICKS: u64 = 10;
+/// Safety cap on one proxy contact's local velocity change. A stale proxy can
+/// otherwise keep applying a large impulse over consecutive ticks.
+const REMOTE_CONTACT_DV_CAP: f32 = 20.0;
+/// Safety cap on one proxy contact's local angular velocity change.
+const REMOTE_CONTACT_DW_CAP: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy)]
 struct ContactEvent {
@@ -26,6 +45,76 @@ enum RacePhase {
     Free,
     Held,
     Running,
+}
+
+/// Whether remote cars are observation-only or collidable kinematic proxies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RemoteContactMode {
+    /// No physical response from remote cars (the existing ghost behaviour).
+    Observe,
+    /// Resolve local contact against fresh remote proxies every fixed tick.
+    #[default]
+    Proxy,
+}
+
+impl RemoteContactMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Proxy => "proxy",
+        }
+    }
+}
+
+/// One remote car pose received from the web side. The pose is the rendered
+/// interpolated pose; the worker projects it forward between updates.
+#[derive(Debug, Clone, Copy)]
+struct RemoteProxy {
+    /// Viewer/world rig slot (distinct from the local car).
+    slot: u32,
+    position: Vec3,
+    rotation: Quat,
+    velocity: Vec3,
+    angular_velocity: Vec3,
+    /// Local vehicle tick when this update arrived.
+    updated_tick: u64,
+    fresh: bool,
+}
+
+impl RemoteProxy {
+    /// Pose projected to `tick`, bounded so a missed update cannot fling the
+    /// proxy across the track.
+    fn body_at(&self, vehicle: &Vehicle, tick: u64) -> KinematicBody {
+        let age = tick.saturating_sub(self.updated_tick);
+        let seconds = (age.min(REMOTE_MAX_EXTRAPOLATION_TICKS) as f32) * FIXED_DT;
+        let rotation = self.rotation * Quat::from_scaled_axis(self.angular_velocity * seconds);
+        kinematic_body_from_vehicle(
+            vehicle,
+            self.position + self.velocity * seconds,
+            rotation,
+            self.velocity,
+            self.angular_velocity,
+            tick,
+        )
+    }
+}
+
+/// Remote proxy list plus the two rate limits that keep a stale proxy from
+/// over-responding. Defaults are `Proxy` with no proxies, so it stays inert
+/// until proxies are fed.
+#[derive(Debug, Clone, Default)]
+struct RemoteContactState {
+    mode: RemoteContactMode,
+    proxies: Vec<RemoteProxy>,
+    /// Last tick an impulse was applied, keyed by proxy slot.
+    impulse_cooldowns: Vec<(u32, u64)>,
+}
+
+impl RemoteContactState {
+    fn clear(&mut self) {
+        self.proxies.clear();
+        self.impulse_cooldowns.clear();
+    }
 }
 
 /// Per-AI-car base physics, collision footprint, and gearbox shift points.
@@ -165,6 +254,7 @@ pub struct Simulation {
     race_laps: u32,
     contacts: Vec<ContactEvent>,
     contact_cooldowns: Vec<(u32, u32, u64)>,
+    remote_contact: RemoteContactState,
 }
 
 #[wasm_bindgen]
@@ -237,6 +327,7 @@ impl Simulation {
             race_laps: 0,
             contacts: Vec::new(),
             contact_cooldowns: Vec::new(),
+            remote_contact: RemoteContactState::default(),
         };
         simulation.settle();
         Ok(simulation)
@@ -271,6 +362,7 @@ impl Simulation {
             ai.step(phase);
         }
         self.resolve_contacts();
+        self.resolve_remote_contacts();
     }
 
     pub fn simulate(
@@ -303,6 +395,7 @@ impl Simulation {
                 ai.step(phase);
             }
             self.resolve_contacts();
+            self.resolve_remote_contacts();
         }
         self.vehicle.state.tick as f64
     }
@@ -314,6 +407,7 @@ impl Simulation {
         for ai in &mut self.ai_cars {
             ai.reset();
         }
+        self.remote_contact.clear();
         self.settle();
         self.clear_contacts();
     }
@@ -325,6 +419,7 @@ impl Simulation {
         for ai in &mut self.ai_cars {
             ai.reset();
         }
+        self.remote_contact.clear();
         self.settle();
         self.clear_contacts();
     }
@@ -368,6 +463,7 @@ impl Simulation {
 
         self.race_phase = RacePhase::Held;
         self.race_laps = 0;
+        self.remote_contact.clear();
         self.settle();
         for ai in &mut self.ai_cars {
             ai.arm_grid_start();
@@ -380,6 +476,93 @@ impl Simulation {
         self.race_laps = laps.max(1);
         self.race_phase = RacePhase::Running;
         self.clear_contacts();
+    }
+
+    /// Selects whether remote cars are observation-only (`observe`) or
+    /// collidable kinematic proxies (`proxy`). Any other value is `observe`.
+    pub fn set_remote_contact_mode(&mut self, mode: &str) {
+        self.remote_contact.mode = if mode.eq_ignore_ascii_case("proxy") {
+            RemoteContactMode::Proxy
+        } else {
+            RemoteContactMode::Observe
+        };
+    }
+
+    /// Replaces the collidable remote proxy list from a JSON array.
+    ///
+    /// Each entry carries the currently rendered pose and velocity for one
+    /// remote rig slot and a `fresh` flag. Malformed entries are skipped, and
+    /// slots beyond [`MAX_REMOTE_PROXIES`] are ignored. The list is replaced
+    /// wholesale, so omitting a slot (a player leaving) removes its proxy.
+    pub fn update_remote_proxies(&mut self, json: &str) -> Result<(), JsValue> {
+        let value: serde_json::Value = serde_json::from_str(json)
+            .map_err(|error| JsValue::from_str(&format!("invalid remote proxies: {error}")))?;
+        let Some(entries) = value.as_array() else {
+            return Err(JsValue::from_str("remote proxies must be a JSON array"));
+        };
+        let tick = self.vehicle.state.tick;
+        let mut proxies = Vec::with_capacity(entries.len().min(MAX_REMOTE_PROXIES as usize));
+        for entry in entries.iter().take(MAX_REMOTE_PROXIES as usize) {
+            let Some(proxy) = remote_proxy_from_json(entry, tick) else {
+                continue;
+            };
+            if proxies
+                .iter()
+                .any(|existing: &RemoteProxy| existing.slot == proxy.slot)
+            {
+                continue;
+            }
+            proxies.push(proxy);
+        }
+        self.remote_contact.proxies = proxies;
+        let slots: Vec<u32> = self
+            .remote_contact
+            .proxies
+            .iter()
+            .map(|proxy| proxy.slot)
+            .collect();
+        self.remote_contact
+            .impulse_cooldowns
+            .retain(|(slot, _)| slots.contains(slot));
+        Ok(())
+    }
+
+    /// Number of remote proxies currently stored, fresh or stale.
+    pub fn remote_proxy_count(&self) -> u32 {
+        self.remote_contact.proxies.len() as u32
+    }
+
+    /// Active remote contact mode as a string for diagnostics.
+    pub fn remote_contact_mode(&self) -> String {
+        self.remote_contact.mode.label().to_owned()
+    }
+
+    /// Small renderer-facing status snapshot: one entry per proxy.
+    pub fn remote_status(&self) -> String {
+        let tick = self.vehicle.state.tick;
+        let status: Vec<_> = self
+            .remote_contact
+            .proxies
+            .iter()
+            .map(|proxy| {
+                let age = tick.saturating_sub(proxy.updated_tick);
+                let colliding = self
+                    .remote_contact
+                    .impulse_cooldowns
+                    .iter()
+                    .find(|(slot, _)| *slot == proxy.slot)
+                    .is_some_and(|(_, last)| {
+                        tick.saturating_sub(*last) <= REMOTE_IMPULSE_COOLDOWN_TICKS
+                    });
+                serde_json::json!({
+                    "slot": proxy.slot,
+                    "fresh": proxy.fresh && age <= REMOTE_STALE_TICKS,
+                    "age_ms": age as f64 * FIXED_DT as f64 * 1000.0,
+                    "colliding": colliding,
+                })
+            })
+            .collect();
+        serde_json::to_string(&status).unwrap_or_else(|_| String::from("[]"))
     }
 
     /// Drains pending car-to-car contact events as a JSON array.
@@ -428,6 +611,51 @@ impl Simulation {
     fn clear_contacts(&mut self) {
         self.contacts.clear();
         self.contact_cooldowns.clear();
+        self.remote_contact.impulse_cooldowns.clear();
+    }
+
+    /// Pushes a contact event unless the pair already emitted within the
+    /// 100 ms event cooldown. Cooldowns are shared by AI and remote proxies;
+    /// a session has one or the other, and remote pairs use slot ids above the
+    /// local car so they cannot alias an AI pair.
+    fn push_contact_event(
+        &mut self,
+        a: u32,
+        b: u32,
+        point: Vec3,
+        normal: Vec3,
+        speed: f32,
+        tick: u64,
+    ) {
+        let a = a.min(b);
+        let b = a.max(b);
+        let last = self
+            .contact_cooldowns
+            .iter()
+            .find(|(ca, cb, _)| *ca == a && *cb == b)
+            .map(|(_, _, last)| *last);
+        if let Some(last) = last {
+            if tick.saturating_sub(last) < CONTACT_COOLDOWN_TICKS {
+                return;
+            }
+        }
+        self.contacts.push(ContactEvent {
+            a,
+            b,
+            point: point.to_array(),
+            normal: normal.to_array(),
+            speed,
+            tick,
+        });
+        if let Some(entry) = self
+            .contact_cooldowns
+            .iter_mut()
+            .find(|(ca, cb, _)| *ca == a && *cb == b)
+        {
+            entry.2 = tick;
+        } else {
+            self.contact_cooldowns.push((a, b, tick));
+        }
     }
 
     /// Resolves car-to-car contact for the player and every AI in slot order.
@@ -465,36 +693,75 @@ impl Simulation {
         }
 
         for contact in found {
-            let a = contact.a.min(contact.b);
-            let b = contact.a.max(contact.b);
-            let tick = contact.tick;
-            let last = self
-                .contact_cooldowns
+            self.push_contact_event(
+                contact.a,
+                contact.b,
+                contact.point,
+                contact.normal,
+                contact.relative_speed,
+                contact.tick,
+            );
+        }
+    }
+
+    /// Resolves the local car against every fresh remote proxy.
+    ///
+    /// Remote cars never receive a response. A proxy older than 250 ms or
+    /// marked stale by the web side is skipped. Impulses are capped and rate
+    /// limited per pair; during the cooldown the resolver still separates the
+    /// boxes but its velocity/angular response is discarded.
+    fn resolve_remote_contacts(&mut self) {
+        if self.remote_contact.mode != RemoteContactMode::Proxy
+            || self.remote_contact.proxies.is_empty()
+        {
+            return;
+        }
+        let tick = self.vehicle.state.tick;
+        let bodies: Vec<(u32, KinematicBody)> = self
+            .remote_contact
+            .proxies
+            .iter()
+            .filter(|proxy| {
+                proxy.fresh && tick.saturating_sub(proxy.updated_tick) <= REMOTE_STALE_TICKS
+            })
+            .map(|proxy| (proxy.slot, proxy.body_at(&self.vehicle, tick)))
+            .collect();
+
+        for (slot, body) in bodies {
+            let cooling = self
+                .remote_contact
+                .impulse_cooldowns
                 .iter()
-                .find(|(ca, cb, _)| *ca == a && *cb == b)
-                .map(|(_, _, last)| *last);
-            if let Some(last) = last {
-                if tick.saturating_sub(last) < CONTACT_COOLDOWN_TICKS {
-                    continue;
-                }
-            }
-            self.contacts.push(ContactEvent {
-                a,
-                b,
-                point: contact.point.to_array(),
-                normal: contact.normal.to_array(),
-                speed: contact.relative_speed,
-                tick,
-            });
-            if let Some(entry) = self
-                .contact_cooldowns
-                .iter_mut()
-                .find(|(ca, cb, _)| *ca == a && *cb == b)
-            {
-                entry.2 = tick;
+                .find(|(entry_slot, _)| *entry_slot == slot)
+                .is_some_and(|(_, last)| {
+                    tick.saturating_sub(*last) < REMOTE_IMPULSE_COOLDOWN_TICKS
+                });
+            let prior_velocity = self.vehicle.state.velocity;
+            let prior_angular = self.vehicle.state.angular_velocity;
+            let Some(contact) = resolve_kinematic_contact(&mut self.vehicle, &body) else {
+                continue;
+            };
+            if cooling {
+                // Separation already happened; do not stack another impulse.
+                self.vehicle.state.velocity = prior_velocity;
+                self.vehicle.state.angular_velocity = prior_angular;
             } else {
-                self.contact_cooldowns.push((a, b, tick));
+                cap_contact_response(&mut self.vehicle, prior_velocity, prior_angular);
+                self.remote_contact
+                    .impulse_cooldowns
+                    .retain(|(entry_slot, _)| *entry_slot != slot);
+                self.remote_contact.impulse_cooldowns.push((slot, tick));
             }
+            // Slot 0 is the local car; remote event slots start above it so
+            // they never alias the player.
+            self.push_contact_event(
+                0,
+                slot + 1,
+                contact.point,
+                contact.normal,
+                contact.relative_speed,
+                contact.tick,
+            );
         }
     }
 
@@ -602,6 +869,82 @@ impl Simulation {
     pub fn snapshot(&self) -> Vec<f32> {
         snapshot_for(&self.vehicle, self.last_throttle, self.last_brake)
     }
+}
+
+/// Caps one proxy contact's local velocity/angular change in place while
+/// preserving the direction of the response.
+fn cap_contact_response(vehicle: &mut Vehicle, prior_velocity: Vec3, prior_angular: Vec3) {
+    let dv = vehicle.state.velocity - prior_velocity;
+    let dw = vehicle.state.angular_velocity - prior_angular;
+    let dv_length = dv.length();
+    let dw_length = dw.length();
+    let scale = if dv_length > REMOTE_CONTACT_DV_CAP {
+        REMOTE_CONTACT_DV_CAP / dv_length
+    } else if dw_length > REMOTE_CONTACT_DW_CAP {
+        REMOTE_CONTACT_DW_CAP / dw_length
+    } else {
+        return;
+    };
+    vehicle.state.velocity = prior_velocity + dv * scale;
+    vehicle.state.angular_velocity = prior_angular + dw * scale;
+}
+
+fn remote_proxy_from_json(value: &serde_json::Value, tick: u64) -> Option<RemoteProxy> {
+    let object = value.as_object()?;
+    let slot = object.get("slot")?.as_u64()?;
+    if slot > MAX_REMOTE_PROXIES as u64 {
+        return None;
+    }
+    let position = vec3_from_json(object.get("position")?)?;
+    let rotation = quat_from_json(object.get("rotation")?)?;
+    let velocity = vec3_from_json(object.get("velocity")?)?;
+    let angular_velocity = vec3_from_json(object.get("angular_velocity")?)?;
+    let fresh = object.get("fresh")?.as_bool()?;
+    Some(RemoteProxy {
+        slot: slot as u32,
+        position,
+        rotation,
+        velocity,
+        angular_velocity,
+        updated_tick: tick,
+        fresh,
+    })
+}
+
+fn vec3_from_json(value: &serde_json::Value) -> Option<Vec3> {
+    let array = value.as_array()?;
+    if array.len() != 3 {
+        return None;
+    }
+    let mut out = [0.0f32; 3];
+    for (index, item) in array.iter().enumerate() {
+        let component = item.as_f64()? as f32;
+        if !component.is_finite() {
+            return None;
+        }
+        out[index] = component;
+    }
+    Some(Vec3::from_array(out))
+}
+
+fn quat_from_json(value: &serde_json::Value) -> Option<Quat> {
+    let array = value.as_array()?;
+    if array.len() != 4 {
+        return None;
+    }
+    let mut out = [0.0f32; 4];
+    for (index, item) in array.iter().enumerate() {
+        let component = item.as_f64()? as f32;
+        if !component.is_finite() {
+            return None;
+        }
+        out[index] = component;
+    }
+    let rotation = Quat::from_xyzw(out[0], out[1], out[2], out[3]);
+    if rotation.length_squared() <= 1e-8 {
+        return None;
+    }
+    Some(rotation.normalize())
 }
 
 fn race_controls(phase: RacePhase, driving: Controls) -> Controls {
@@ -1042,6 +1385,7 @@ mod tests {
             race_laps: 0,
             contacts: Vec::new(),
             contact_cooldowns: Vec::new(),
+            remote_contact: RemoteContactState::default(),
         }
     }
 
@@ -1575,6 +1919,143 @@ mod tests {
         assert_eq!(simulation.vehicle.gear_count(), 6);
         assert_eq!(simulation.ai_cars[0].vehicle.mass(), ai_mass_before);
         assert_eq!(simulation.ai_cars[0].vehicle.setup(), ai_setup_before);
+    }
+
+    fn proxy_json(slot: u32, position: Vec3, velocity: Vec3, fresh: bool) -> String {
+        serde_json::json!([{
+            "slot": slot,
+            "position": position.to_array(),
+            "rotation": [0.0, 0.0, 0.0, 1.0],
+            "velocity": velocity.to_array(),
+            "angular_velocity": [0.0, 0.0, 0.0],
+            "fresh": fresh,
+        }])
+        .to_string()
+    }
+
+    fn stage_overlapping_proxy(
+        simulation: &mut Simulation,
+        slot: u32,
+        velocity: Vec3,
+        fresh: bool,
+    ) {
+        simulation.vehicle.state.position = Vec3::new(0.0, 0.25, 0.0);
+        simulation.vehicle.state.velocity = Vec3::ZERO;
+        simulation.vehicle.state.angular_velocity = Vec3::ZERO;
+        simulation.vehicle.state.rotation = Quat::IDENTITY;
+        simulation
+            .update_remote_proxies(&proxy_json(
+                slot,
+                Vec3::new(0.0, 0.25, 3.3),
+                velocity,
+                fresh,
+            ))
+            .expect("remote proxies");
+    }
+
+    #[test]
+    fn remote_proxy_contact_is_inert_in_observe_mode() {
+        let mut simulation = simulation_with_ai(0);
+        simulation.set_remote_contact_mode("observe");
+        simulation.vehicle.state.tick = 100;
+        stage_overlapping_proxy(&mut simulation, 1, Vec3::new(0.0, 0.0, -5.0), true);
+
+        simulation.resolve_remote_contacts();
+
+        assert!(simulation.vehicle.state.velocity.length() < 1e-4);
+        assert!(simulation.contacts.is_empty());
+    }
+
+    #[test]
+    fn remote_proxy_contact_pushes_only_the_local_car() {
+        let mut simulation = simulation_with_ai(0);
+        simulation.set_remote_contact_mode("proxy");
+        simulation.vehicle.state.tick = 100;
+        stage_overlapping_proxy(&mut simulation, 1, Vec3::new(0.0, 0.0, -5.0), true);
+
+        simulation.resolve_remote_contacts();
+
+        assert!(
+            simulation.vehicle.state.velocity.z < -0.1,
+            "local car was not pushed away: {:?}",
+            simulation.vehicle.state.velocity
+        );
+        assert_eq!(simulation.remote_proxy_count(), 1);
+        let events = contact_events(&mut simulation);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["a"], 0);
+        assert_eq!(events[0]["b"], 2);
+    }
+
+    #[test]
+    fn stale_or_unfresh_proxies_are_skipped() {
+        let mut simulation = simulation_with_ai(0);
+        simulation.set_remote_contact_mode("proxy");
+        simulation.vehicle.state.tick = 100;
+        stage_overlapping_proxy(&mut simulation, 1, Vec3::new(0.0, 0.0, -5.0), false);
+        simulation.resolve_remote_contacts();
+        assert!(simulation.vehicle.state.velocity.length() < 1e-4);
+
+        // A feed that stops without sending fresh=false ages out at 250 ms.
+        stage_overlapping_proxy(&mut simulation, 1, Vec3::new(0.0, 0.0, -5.0), true);
+        simulation.vehicle.state.tick += REMOTE_STALE_TICKS + 1;
+        simulation.resolve_remote_contacts();
+        assert!(simulation.vehicle.state.velocity.length() < 1e-4);
+    }
+
+    #[test]
+    fn proxy_impulse_is_capped_and_cools_down() {
+        let mut simulation = simulation_with_ai(0);
+        simulation.set_remote_contact_mode("proxy");
+        simulation.vehicle.state.tick = 100;
+        stage_overlapping_proxy(&mut simulation, 1, Vec3::new(0.0, 0.0, -80.0), true);
+
+        simulation.resolve_remote_contacts();
+        assert!(
+            simulation.vehicle.state.velocity.length() <= REMOTE_CONTACT_DV_CAP + 1e-3,
+            "impulse exceeded cap: {:?}",
+            simulation.vehicle.state.velocity
+        );
+        let after_first = simulation.vehicle.state.velocity;
+
+        // Same tick: separation may continue, but no second impulse.
+        simulation.resolve_remote_contacts();
+        assert!(
+            (simulation.vehicle.state.velocity - after_first).length() < 1e-4,
+            "cooldown did not suppress the second impulse"
+        );
+    }
+
+    #[test]
+    fn proxy_contact_is_deterministic_for_same_inputs() {
+        let run = || {
+            let mut simulation = simulation_with_ai(0);
+            simulation.set_remote_contact_mode("proxy");
+            simulation.vehicle.state.tick = 100;
+            stage_overlapping_proxy(&mut simulation, 1, Vec3::new(0.5, 0.0, -12.0), true);
+            simulation.resolve_remote_contacts();
+            (
+                simulation.vehicle.state.velocity,
+                simulation.vehicle.state.angular_velocity,
+                contact_events(&mut simulation),
+            )
+        };
+
+        assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn removing_a_proxy_drops_its_state() {
+        let mut simulation = simulation_with_ai(0);
+        simulation.set_remote_contact_mode("proxy");
+        simulation.vehicle.state.tick = 100;
+        stage_overlapping_proxy(&mut simulation, 1, Vec3::new(0.0, 0.0, -5.0), true);
+        simulation.resolve_remote_contacts();
+        assert_eq!(simulation.remote_proxy_count(), 1);
+
+        simulation.update_remote_proxies("[]").expect("clear");
+        assert_eq!(simulation.remote_proxy_count(), 0);
+        assert!(simulation.remote_contact.impulse_cooldowns.is_empty());
     }
 
     #[test]

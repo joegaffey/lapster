@@ -79,6 +79,7 @@ pub(crate) trait MeshSink {
     fn set_mesh_visible(&mut self, index: usize, visible: bool);
     fn set_mesh_model(&mut self, index: usize, model: Mat4);
     fn set_mesh_emissive(&mut self, index: usize, emissive: [f32; 3]);
+    fn set_mesh_alpha(&mut self, index: usize, alpha: f32);
     #[allow(clippy::too_many_arguments)]
     fn set_shadow_decal(
         &mut self,
@@ -103,6 +104,9 @@ impl MeshSink for Renderer {
     }
     fn set_mesh_emissive(&mut self, index: usize, emissive: [f32; 3]) {
         Renderer::set_mesh_emissive(self, index, emissive);
+    }
+    fn set_mesh_alpha(&mut self, index: usize, alpha: f32) {
+        Renderer::set_mesh_alpha(self, index, alpha);
     }
     #[allow(clippy::too_many_arguments)]
     fn set_shadow_decal(
@@ -531,6 +535,9 @@ impl MeshSink for RendererSet {
     }
     fn set_mesh_emissive(&mut self, index: usize, emissive: [f32; 3]) {
         RendererSet::set_mesh_emissive(self, index, emissive);
+    }
+    fn set_mesh_alpha(&mut self, index: usize, alpha: f32) {
+        RendererSet::set_mesh_alpha(self, index, alpha);
     }
     #[allow(clippy::too_many_arguments)]
     fn set_shadow_decal(

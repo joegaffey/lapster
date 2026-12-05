@@ -11,9 +11,29 @@ vehicle physics.
 - Up to four players.
 - Optional room password.
 - Local physics at 500 Hz, state upload at 30 Hz.
-- Remote cars interpolate a 100 ms tick-based snapshot timeline.
-- Cars are ghosts: no car-to-car collision and no server correction.
+- Remote cars render from a 30 ms multiplayer snapshot timeline and are
+  collidable kinematic contact proxies resolved locally, so both drivers feel
+  contact without server authority (ADR-0030).
+- A stale remote stream (>250 ms) becomes a translucent, non-colliding ghost and
+  recovers after 500 ms of fresh data.
 - Offline Pages deployment and the single-player physics worker are unchanged.
+
+## Contact
+
+- Each client simulates only its own car. Remote cars are collidable kinematic
+  proxies driven by the rendered 64-float snapshot; a contact impulse moves only
+  the local car, so both clients resolve their own side.
+- The proxy uses the same interpolated pose that is drawn. The web client sends
+  it to the physics worker at 30 Hz; the worker extrapolates between updates and
+  resolves at 500 Hz.
+- Contact is rate-limited per pair (20 ms cooldown) and capped (about ±20 m/s
+  and ±3 rad/s). The remote car is never moved or corrected by another client,
+  so outcomes can diverge; this is accepted (ADR-0030).
+- `?contact=observe` is a hidden rollback (render/audio only, no physical
+  response). The multiplayer default is `proxy`.
+- `?contactDelay=30|50|100` is a debug override; the default is 30 ms.
+- One car per room: the proxy mass, inertia, and contact box come from the
+  shared car pack. No snapshot or net-protocol change is involved.
 
 ## Run Locally
 
@@ -128,6 +148,13 @@ Use two separate browser profiles or two machines so both pages remain active.
 10. Leave one client and confirm the other roster drops back to one player.
 11. Join with a wrong password and confirm the room rejects it.
 12. Reload the offline Drive page and confirm single-player behaviour is unchanged.
+13. With two clients, drive into each other and confirm both cars are pushed
+    (proxy is the default).
+14. Reload one client with `?contact=observe` and confirm remote cars pass
+    through (no physical response).
+15. Background one client for more than 250 ms; confirm the other draws a
+    translucent ghost and stops colliding, then recovers after fresh data.
+16. Try `?contactDelay=30|50|100` and confirm the shared timeline changes.
 
 The automated suite covers the relay room logic and client protocol helpers. The
 two-browser game test is kept manual for now because headless Chromium throttles
@@ -139,6 +166,10 @@ This is not an authoritative or cheat-resistant implementation. A client can
 send arbitrary positions, teleport, or impersonate a room member if it knows the
 password. Do not use it for competitive results. The room password is access
 control only, not authentication.
+
+Contact is resolved locally and is not validated by the relay, so clients can
+disagree about a bump, and a client can apply unrealistic contact to its own
+car. Contact does not change race state.
 
 The websocket must be reached over `wss://` when the page is served over HTTPS.
 Serving the page and relay from the same origin avoids CORS and mixed-content
