@@ -18,6 +18,7 @@ owned_paths:
   - Cargo.lock
   - .github/**
   - .devcontainer/**
+  - scripts/check-agent-sync.py
   - serve.json
   - index.html
   - crates/sim-types/**

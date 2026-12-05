@@ -19,6 +19,7 @@ permission:
     "Cargo.lock": allow
     ".github/**": allow
     ".devcontainer/**": allow
+    "scripts/check-agent-sync.py": allow
     "serve.json": allow
     "index.html": allow
     "crates/sim-types/**": allow

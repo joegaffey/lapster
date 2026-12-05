@@ -68,7 +68,9 @@ approval.
 - The architect has no step cap.
 - The built-in plan agent is overridden to 200 steps so long analysis is not
   truncated; architect remains the default workflow agent.
-- Workers, the editor, reviewer and spike use an 80-step cap per user input.
+- Workers, the editor and reviewer use an 80-step cap per user input.
+- The spike is exempt from the default cap; the architect sets its scope and the
+  spike checkpoints its report at phase boundaries.
 - `spike` is subagent-only and is dispatched by the architect.
 - Read permissions are broad and centralised in `opencode.json`; generated,
   vendor, lockfile and secret paths remain denied.

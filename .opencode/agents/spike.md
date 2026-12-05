@@ -2,7 +2,6 @@
 description: Isolated prototype and architecture-spike agent. Tests interface changes, reports to the architect, never pushes.
 mode: subagent
 model: opencode-go/deepseek-v4.1-flash
-steps: 80
 permission:
   edit:
     "*": deny

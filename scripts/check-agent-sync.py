@@ -99,12 +99,13 @@ def check_runtime_policy():
         if scalar_field(adapter, "steps") != "80":
             errors.append(f"{card.stem}: expected steps: 80")
 
-    for name in ("reviewer", "spike"):
-        adapter = frontmatter(OPENCODE_DIR / f"{name}.md")
-        if scalar_field(adapter, "steps") != "80":
-            errors.append(f"{name}: expected steps: 80")
+    reviewer = frontmatter(OPENCODE_DIR / "reviewer.md")
+    if scalar_field(reviewer, "steps") != "80":
+        errors.append("reviewer: expected steps: 80")
 
     spike = frontmatter(OPENCODE_DIR / "spike.md")
+    if scalar_field(spike, "steps") is not None:
+        errors.append("spike: steps must be omitted for build parity")
     if scalar_field(spike, "mode") != "subagent":
         errors.append("spike: expected mode: subagent")
 

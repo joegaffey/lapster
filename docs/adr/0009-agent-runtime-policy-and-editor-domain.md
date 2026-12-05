@@ -31,7 +31,8 @@ The existing adapters also duplicated the same read deny list in every file.
 
 - Set the Lapster project default agent to `architect`.
 - Remove the architect step cap for build parity.
-- Set the editor, all workers, reviewer and spike to 80 steps.
+- Set the editor, all workers and the reviewer to 80 steps. The spike is exempt
+  from the cap; see the 2026-12-05 amendment.
 - Make `spike` a subagent-only role, dispatched by the architect. It is never a
   primary session.
 - Add an `editor` worker domain covering all web-side editor aspects:
@@ -86,6 +87,17 @@ The existing adapters also duplicated the same read deny list in every file.
   a distinct editor stack and the web worker is already broad.
 - **Migrate to V2 permissions in the same change** — deferred; it would mix a
   behaviour change with a schema migration and make rollback harder.
+
+## Amendment — 2026-12-05
+
+The spike is exempt from the 80-step cap. Spike work is exploratory and
+iterative, and it is already isolated: it runs in a `spike/<name>` worktree or
+branch, never pushes or deploys, and cannot edit CI, build config, or agent
+config. A fixed turn cap truncated the work that needs the most iteration, so
+the architect now sets each spike's scope in the task packet and the spike
+checkpoints `docs/spikes/<name>.md` at phase boundaries so a follow-up dispatch
+can resume. Workers, the editor and the reviewer keep the 80-step cap; the
+architect remains uncapped.
 
 ## Follow-up
 

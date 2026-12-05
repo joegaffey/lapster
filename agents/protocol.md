@@ -95,7 +95,10 @@ Rules:
 ## Step budget
 
 - The architect has no step cap.
-- Workers, the editor, reviewer and spike have an 80-step cap per user input.
+- Workers, the editor and reviewer have an 80-step cap per user input.
+- The spike is exempt from the default cap. The architect sets its scope in the
+  task packet, and the spike checkpoints `docs/spikes/<name>.md` at phase
+  boundaries so a follow-up dispatch can resume.
 - Batch related work into one coherent packet. Do not create one worker session
   per micro-slice.
 - If the work cannot finish within the budget, return `BLOCKED` with the
