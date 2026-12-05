@@ -1,6 +1,6 @@
 # Online Contact — Co-Simulated Contact and Relay Observation
 
-- **Status:** 3A in progress; 3B proposed (ADR-0020)
+- **Status:** 3A accepted; 3B superseded by ADR-0030 (local collidable proxies)
 - **Date:** 2026-11-23
 - **Owner:** architect
 - **Domains:** architect, physics, render, web (3A); multiplayer, web (3B)
@@ -26,7 +26,7 @@ product decision in ADR-0020.
 | Stage | Scope | Decision |
 |---|---|---|
 | 3A | player/AI contact solver, worker events, render effect, web feedback | ADR-0019 accepted |
-| 3B | local-vs-ghost detection, relay `contact` messages, observer feedback | ADR-0020 proposed |
+| 3B | local collidable kinematic proxies + self-applied response; observation-only retained as the `observe` rollback | ADR-0030 accepted |
 
 The field stays at three AI for 3A. A larger grid (20+) is a later product
 direction; the solver is written to be field-size-agnostic so that change is a
@@ -209,7 +209,12 @@ together.
   the observable feedback.
 - `?physics=main` and Skidpad are unchanged.
 
-## 7. Online observation (3B)
+## 7. Online contact (3B)
+
+> **Decision (2026-12-05):** the product chose local collidable kinematic
+> proxies with self-applied response instead of observation-only or server
+> authority. See ADR-0030. The observation-only design below is retained only as
+> the hidden `?contact=observe` rollback; the relay carries no contact messages.
 
 - Only when `mp=1` and the relay is connected.
 - Each animation frame, after the local snapshot and each remote buffer frame

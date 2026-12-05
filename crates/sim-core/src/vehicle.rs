@@ -352,10 +352,15 @@ impl Vehicle {
         )
     }
 
+    /// Local-frame inverse inertia diagonal used by kinematic contact proxies.
+    pub(crate) fn inverse_inertia_diagonal(&self) -> Vec3 {
+        let inertia = Vec3::from_array(self.physics.inertia).max(Vec3::splat(1.0));
+        Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z)
+    }
+
     /// Applies the inverse body inertia to a world-space angular vector.
     pub(crate) fn inv_inertia_apply(&self, vector: Vec3) -> Vec3 {
-        let inertia = Vec3::from_array(self.physics.inertia).max(Vec3::splat(1.0));
-        let inverse = Vec3::new(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z);
+        let inverse = self.inverse_inertia_diagonal();
         let local = self.state.rotation.inverse() * vector;
         self.state.rotation * (local * inverse)
     }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { RemoteStateBuffer } from "../src/net/remote-state.ts";
+import { MULTIPLAYER_INTERPOLATION_MS, RemoteStateBuffer } from "../src/net/remote-state.ts";
 import { SNAPSHOT_STATE } from "../src/types/asset-layout.ts";
 
 function state(x: number): number[] {
@@ -113,4 +113,15 @@ test("large clock jumps reset the timeline instead of smoothing across it", () =
   assert.equal(buffer.frame(6150)?.[SNAPSHOT_STATE.position], 1050);
   assert.equal(buffer.frame(6200)?.[SNAPSHOT_STATE.position], 1075);
   assert.equal(buffer.depth, 4);
+});
+
+test("multiplayer interpolation delay is the shared 30 ms timeline", () => {
+  assert.equal(MULTIPLAYER_INTERPOLATION_MS, 30);
+  const buffer = new RemoteStateBuffer(MULTIPLAYER_INTERPOLATION_MS);
+  buffer.push(1, 0, state(0), 1000);
+  buffer.push(2, 25, state(25), 1050);
+  buffer.push(3, 50, state(50), 1100);
+  // The clock offset is 1000 ms, so now=1100 targets 70 ms: 40% of the way
+  // from tick 25 (offset 50 ms) to tick 50 (offset 100 ms).
+  assert.equal(buffer.frame(1100)?.[SNAPSHOT_STATE.position], 35);
 });
