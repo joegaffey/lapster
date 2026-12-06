@@ -25,6 +25,12 @@ async function waitForCountdown(page: import("@playwright/test").Page) {
   );
 }
 
+async function readyRace(page: import("@playwright/test").Page) {
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await page.locator("#race-ready").click();
+  await expect(page.locator("#race-prerace")).toBeHidden();
+}
+
 async function waitForCountdownFinished(
   page: import("@playwright/test").Page,
 ) {
@@ -195,6 +201,7 @@ test("launcher opens race-loop with the race layout available", async ({ page })
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
 
+  await readyRace(page);
   await waitForCountdown(page);
   await expect(page.locator("#race-overlay")).toBeVisible();
   await expect(page.locator("#race-overlay")).toHaveAttribute(
@@ -371,15 +378,13 @@ test("reset during a local race re-grids and restarts the countdown", async ({
   await page.goto("/web/drive/?track=race-loop&ai=1");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
   await waitForCountdown(page);
   await waitForCountdownFinished(page);
 
   await clickMenuControl(page, "[data-testid=reset]");
-  await waitForCountdown(page);
-  await expect(page.locator("#race-overlay")).toHaveAttribute(
-    "data-state",
-    /^(1|2|3|4|5|GO)$/,
-  );
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toBeHidden();
 
   const drive = await page.evaluate(() => {
     const viewer = (window as any).__driveViewer;
@@ -404,6 +409,12 @@ test("reset during a local race re-grids and restarts the countdown", async ({
   // With one AI opponent the player starts in grid slot 1, so P2/2.
   await expect(page.locator("#race-position")).toHaveText("P2/2");
 
+  await readyRace(page);
+  await waitForCountdown(page);
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(1|2|3|4|5|GO)$/,
+  );
   await waitForCountdownFinished(page);
   expect(pageErrors).toEqual([]);
 });
@@ -417,6 +428,7 @@ test("race over draws the shared overlay and restart hides it", async ({
   await page.goto("/web/drive/?track=race-loop&ai=1&laps=1&overlayTest=1");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
   await waitForCountdownFinished(page);
   await expect(page.locator("#race-results")).toBeHidden();
   await expect(page.locator("#race-overlay")).toBeHidden();
@@ -443,6 +455,7 @@ test("race over draws the shared overlay and restart hides it", async ({
 
   await page.getByTestId("race-results-restart").click();
   await expect(page.locator("#race-results")).toBeHidden();
+  await readyRace(page);
   await waitForCountdown(page);
   await expect(page.locator("#race-lap")).toHaveText("1/1");
   await expect(page.locator("#race-position")).toHaveText(/^P\d+\/2$/);
@@ -457,6 +470,7 @@ test("?ai=1 requests a single AI opponent", async ({ page }) => {
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await expect(page.locator("#race-panel")).toBeVisible();
+  await readyRace(page);
   await waitForCountdownFinished(page);
 
   await expect(page.getByTestId("race-ai")).toBeVisible();
@@ -483,6 +497,7 @@ test("?ai=9 fills the ten-slot race grid", async ({ page }) => {
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await expect(page.locator("#race-panel")).toBeVisible();
+  await readyRace(page);
   await waitForCountdown(page);
   await expect(page.getByTestId("race-ai")).toBeVisible();
   await expect(page.locator("#race-ai")).toHaveText("9");
@@ -542,6 +557,7 @@ test("?ai=0 keeps the race field empty", async ({ page }) => {
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await expect(page.locator("#race-panel")).toBeVisible();
+  await readyRace(page);
   await waitForCountdownFinished(page);
   await expect(page.getByTestId("race-ai")).toBeHidden();
   await page.waitForTimeout(750);
@@ -586,6 +602,7 @@ test("?physics=main starts the race countdown without AI", async ({ page }) => {
   await page.goto("/web/drive/?track=race-loop&physics=main");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
   await waitForCountdown(page);
   await expect(page.locator("#race-overlay")).toHaveAttribute(
     "data-state",
@@ -632,6 +649,7 @@ test("?aiPace=fast keeps the three AI field on the road", async ({ page }) => {
   await expect(page.locator("#race-panel")).toBeVisible();
   await expect(page.getByTestId("race-ai")).toBeVisible();
   await expect(page.locator("#race-ai")).toHaveText("3");
+  await readyRace(page);
   await waitForCountdownFinished(page);
 
   await waitForField(page, 3);
@@ -661,6 +679,7 @@ test("?aiDebug=1 on race-loop captures bounded raw and rendered AI samples", asy
   await page.goto("/web/drive/?track=race-loop&ai=1&aiDebug=1");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
   await waitForCountdownFinished(page);
   await waitForField(page, 1);
 

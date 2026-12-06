@@ -1,11 +1,26 @@
 # Project Progress
 
-Last updated: 2026-12-05
-Current phase: **Multiplayer contact and drift class released to production (`42d7cd3`)**
+Last updated: 2026-12-06
+Current phase: **Multiplayer races implemented (ADR-0031); promotion in progress**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Multiplayer races (2026-12-06)
+
+- Accepted ADR-0031: ready/unanimous start, room laps (creator, default 5,
+  1-10), a 5 s countdown, spectators, shared client-ranked standings/results, a
+  strict-majority quit vote, a rematch ready cycle, and the same manual Ready
+  gate for single-player AI races.
+- Room mode: free drive (default, garage bays, no ready/standings) or race,
+  fixed by the creator at room creation; free drive preserves the prior
+  multiplayer behavior.
+- The relay coordinates the race lifecycle and relays client-reported progress;
+  it does not rank. Clients rank with the AI race director's ordering rules.
+- Inputs: Enter, on-screen/touch, and a configurable WebHID wheel button;
+  gamepad support is deferred.
+- Implemented on `feat/multiplayer-races`; full gate green; PR pending.
 
 ## Multiplayer contact (2026-12-05)
 

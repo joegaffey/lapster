@@ -49,6 +49,34 @@ interface InternalCar extends RaceCarState {
 
 const PLAYER_SLOT = 0;
 
+export interface RaceOrderKeys {
+  finished: boolean;
+  finishTime: number | null;
+  totalDistanceM: number;
+  startRank: number;
+}
+
+/**
+ * Shared ordering rule for race standings. Finished cars rank by finish time,
+ * then grid order; unfinished cars rank by distance covered, then grid order.
+ * Both the local AI race director and the multiplayer shared standings use
+ * this so every client sees the same order.
+ */
+export function compareRaceOrder(a: RaceOrderKeys, b: RaceOrderKeys): number {
+  if (a.finished && b.finished) {
+    const timeA = a.finishTime ?? Number.POSITIVE_INFINITY;
+    const timeB = b.finishTime ?? Number.POSITIVE_INFINITY;
+    return timeA - timeB || a.startRank - b.startRank;
+  }
+  if (a.finished) {
+    return -1;
+  }
+  if (b.finished) {
+    return 1;
+  }
+  return b.totalDistanceM - a.totalDistanceM || a.startRank - b.startRank;
+}
+
 /** Total centreline length of a race layout in metres. */
 export function raceLayoutLength(layout: Layout): number {
   const points = layout.points;
@@ -220,22 +248,19 @@ export class RaceDirector {
   }
 
   private compareStandings(a: RaceStanding, b: RaceStanding): number {
-    if (a.finished && b.finished) {
-      const timeA = a.finishTime ?? Number.POSITIVE_INFINITY;
-      const timeB = b.finishTime ?? Number.POSITIVE_INFINITY;
-      return (
-        timeA - timeB || this.startRank(a.slot) - this.startRank(b.slot)
-      );
-    }
-    if (a.finished) {
-      return -1;
-    }
-    if (b.finished) {
-      return 1;
-    }
-    return (
-      b.totalDistanceM - a.totalDistanceM ||
-      this.startRank(a.slot) - this.startRank(b.slot)
+    return compareRaceOrder(
+      {
+        finished: a.finished,
+        finishTime: a.finishTime,
+        totalDistanceM: a.totalDistanceM,
+        startRank: this.startRank(a.slot),
+      },
+      {
+        finished: b.finished,
+        finishTime: b.finishTime,
+        totalDistanceM: b.totalDistanceM,
+        startRank: this.startRank(b.slot),
+      },
     );
   }
 

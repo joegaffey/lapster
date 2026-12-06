@@ -14,7 +14,7 @@ use axum::routing::get;
 use axum::Router;
 use clap::Parser;
 use hub::{Hub, JoinRequest};
-use protocol::{ClientMessage, ServerMessage};
+use protocol::{ClientMessage, RaceProgressInfo, ServerMessage};
 use tokio::sync::broadcast;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -107,12 +107,16 @@ async fn handle_socket(mut socket: WebSocket, hub: Arc<Hub>) {
             name,
             car,
             track,
+            mode,
+            laps,
         }) => JoinRequest {
             room,
             password,
             name,
             car,
             track,
+            mode,
+            laps,
         },
         Ok(_) => {
             let _ = send_json(
@@ -169,6 +173,42 @@ async fn handle_socket(mut socket: WebSocket, hub: Arc<Hub>) {
                         match ClientMessage::parse(text.as_str()) {
                             Ok(ClientMessage::State { seq, tick, state }) => {
                                 hub.update_state(&room, player_id, seq, tick, state);
+                            }
+                            Ok(ClientMessage::Ready { ready }) => {
+                                let _ = ready;
+                                hub.set_ready(&room, player_id);
+                            }
+                            Ok(ClientMessage::RaceProgress {
+                                race_id,
+                                lap,
+                                sector,
+                                progress,
+                                distance_m,
+                                started,
+                                finished,
+                                finish_time,
+                                best_lap_time,
+                            }) => {
+                                hub.race_progress(
+                                    &room,
+                                    player_id,
+                                    race_id,
+                                    RaceProgressInfo {
+                                        player_id,
+                                        lap,
+                                        sector,
+                                        progress,
+                                        distance_m,
+                                        started,
+                                        finished,
+                                        finish_time,
+                                        best_lap_time,
+                                    },
+                                );
+                            }
+                            Ok(ClientMessage::RaceQuitVote { race_id, vote }) => {
+                                let _ = vote;
+                                hub.race_quit_vote(&room, player_id, race_id);
                             }
                             Ok(ClientMessage::Ping) => {
                                 if !send_json(&mut socket, &ServerMessage::Pong).await {

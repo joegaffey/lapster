@@ -62,3 +62,4 @@ Use `template.md`. Name files `NNNN-kebab-title.md` with a sequential number.
 | [0028](0028-drift-class-and-modified-rx7.md) | Drift class and a modified RX-7 pack | Accepted |
 | [0029](0029-generic-differential-setup.md) | Generic differential setup, no drift-specific physics | Accepted |
 | [0030](0030-multiplayer-contact-kinematic-proxies.md) | Multiplayer car contact with local collidable kinematic proxies | Accepted |
+| [0031](0031-multiplayer-races.md) | Multiplayer races: ready vote, lifecycle, and client-ranked standings | Accepted |
