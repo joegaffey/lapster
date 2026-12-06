@@ -13,12 +13,18 @@ import {
   loadRelayUrl,
   lobbyInviteUrl,
   makeRoomCode,
+  normalizeRaceLaps,
   normalizeRelayUrl,
   normalizeRoomCode,
   savePlayerName,
   saveRelayUrl,
   saveRoomPassword,
 } from "../src/net/room.ts";
+import {
+  DEFAULT_RACE_LAPS,
+  MAX_RACE_LAPS,
+  MIN_RACE_LAPS,
+} from "../src/net/protocol.ts";
 
 const params = new URLSearchParams(window.location.search);
 const category = saveSelectedCategory(
@@ -31,9 +37,11 @@ const roomInput = document.querySelector<HTMLInputElement>("#room")!;
 const nameInput = document.querySelector<HTMLInputElement>("#name")!;
 const passwordInput = document.querySelector<HTMLInputElement>("#password")!;
 const relayInput = document.querySelector<HTMLInputElement>("#relay")!;
+const lapsSelect = document.querySelector<HTMLSelectElement>("#laps")!;
 const carName = document.querySelector<HTMLElement>("#car-name")!;
 const categoryName = document.querySelector<HTMLElement>("#category-name")!;
 const trackName = document.querySelector<HTMLElement>("#track-name")!;
+const lapsName = document.querySelector<HTMLElement>("#laps-name")!;
 const serverName = document.querySelector<HTMLElement>("#server-name")!;
 const status = document.querySelector<HTMLElement>("#status")!;
 const form = document.querySelector<HTMLFormElement>("#join-form")!;
@@ -51,9 +59,29 @@ if (params.get("ws")) {
 }
 roomInput.value = normalizeRoomCode(params.get("room")) ?? makeRoomCode();
 nameInput.value = loadPlayerName();
+for (let laps = MIN_RACE_LAPS; laps <= MAX_RACE_LAPS; laps += 1) {
+  const option = document.createElement("option");
+  option.value = String(laps);
+  option.textContent = `${laps} ${laps === 1 ? "lap" : "laps"}`;
+  lapsSelect.append(option);
+}
+lapsSelect.value = String(
+  params.has("laps")
+    ? normalizeRaceLaps(params.get("laps"))
+    : DEFAULT_RACE_LAPS,
+);
 
 function currentRelay(): string | null {
   return normalizeRelayUrl(relayInput.value, window.location.href);
+}
+
+function currentLaps(): number {
+  return normalizeRaceLaps(lapsSelect.value);
+}
+
+function updateLapsName(): void {
+  const laps = currentLaps();
+  lapsName.textContent = `${laps} ${laps === 1 ? "lap" : "laps"}`;
 }
 
 function updateServerName(): void {
@@ -78,6 +106,7 @@ function syncUrl(): void {
     url.searchParams.set("car", selectedCar.id);
     url.searchParams.set("track", selectedTrack.id);
     url.searchParams.set("category", category);
+    url.searchParams.set("laps", String(currentLaps()));
     const relay = currentRelay();
     if (relay) {
       url.searchParams.set("ws", relay);
@@ -97,8 +126,7 @@ function setStatus(message: string, error = false): void {
 
 relayInput.addEventListener("input", () => {
   updateServerName();
-  updateServerName();
-syncUrl();
+  syncUrl();
 });
 
 roomInput.addEventListener("input", () => {
@@ -107,7 +135,7 @@ roomInput.addEventListener("input", () => {
     roomInput.value = room;
   }
   updateServerName();
-syncUrl();
+  syncUrl();
 });
 
 newRoomButton.addEventListener("click", () => {
@@ -117,6 +145,12 @@ syncUrl();
   roomInput.focus();
   roomInput.select();
   setStatus("New room code generated. Copy the invite link when ready.");
+});
+
+lapsSelect.addEventListener("change", () => {
+  lapsSelect.value = String(currentLaps());
+  updateLapsName();
+  syncUrl();
 });
 
 copyInviteButton.addEventListener("click", async () => {
@@ -131,6 +165,7 @@ syncUrl();
       selectedTrack.id,
       currentRelay(),
       category,
+      currentLaps(),
     );
     saveRelayUrl(currentRelay());
     await navigator.clipboard.writeText(url);
@@ -161,6 +196,7 @@ syncUrl();
       selectedTrack.id,
       currentRelay(),
       category,
+      currentLaps(),
     );
     window.location.assign(driveUrl);
   } catch (error) {
@@ -169,4 +205,5 @@ syncUrl();
 });
 
 updateServerName();
+updateLapsName();
 syncUrl();

@@ -1,7 +1,19 @@
 import { loadRelayUrl } from "./room.ts";
 import {
+  DEFAULT_RACE_LAPS,
   parseServerMessage,
+  type ClientMessage,
+  type JoinMessage,
   type PlayerInfo,
+  type RaceFinishedMessage,
+  type RaceProgressClientMessage,
+  type RaceProgressInfo,
+  type RaceProgressMessage,
+  type RaceQuitVoteClientMessage,
+  type RaceQuitVoteMessage,
+  type RaceSnapshot,
+  type RaceStartMessage,
+  type ReadyMessage,
   type ServerMessage,
   type StateMessage,
   type WelcomeMessage,
@@ -13,18 +25,66 @@ export interface RelayOptions {
   name: string;
   car: string;
   track: string;
+  laps?: number;
   url?: string;
+}
+
+export function joinMessage(options: RelayOptions): JoinMessage {
+  return {
+    type: "join",
+    room: options.room,
+    password: options.password,
+    name: options.name,
+    car: options.car,
+    track: options.track,
+    laps: options.laps ?? DEFAULT_RACE_LAPS,
+  };
+}
+
+export function readyMessage(ready: boolean): ReadyMessage {
+  return { type: "ready", ready };
+}
+
+export function raceProgressMessage(
+  raceId: number,
+  progress: RaceProgressInfo,
+): RaceProgressClientMessage {
+  return {
+    type: "race_progress",
+    race_id: raceId,
+    lap: progress.lap,
+    sector: progress.sector,
+    progress: progress.progress,
+    distance_m: progress.distance_m,
+    started: progress.started,
+    finished: progress.finished,
+    finish_time: progress.finish_time,
+    best_lap_time: progress.best_lap_time,
+  };
+}
+
+export function raceQuitVoteMessage(
+  raceId: number,
+  vote: boolean,
+): RaceQuitVoteClientMessage {
+  return { type: "race_quit_vote", race_id: raceId, vote };
 }
 
 export class RelayClient {
   playerId = 0;
   slot = 0;
   room = "";
+  laps = DEFAULT_RACE_LAPS;
   maxPlayers = 4;
   players: PlayerInfo[] = [];
+  race: RaceSnapshot | null = null;
   onRoster: ((players: PlayerInfo[]) => void) | null = null;
   onState: ((message: StateMessage) => void) | null = null;
   onPlayerLeft: ((playerId: number) => void) | null = null;
+  onRaceStart: ((message: RaceStartMessage) => void) | null = null;
+  onRaceProgress: ((message: RaceProgressMessage) => void) | null = null;
+  onRaceQuitVote: ((message: RaceQuitVoteMessage) => void) | null = null;
+  onRaceFinished: ((message: RaceFinishedMessage) => void) | null = null;
   onError: ((message: string) => void) | null = null;
   onClose: ((event: CloseEvent) => void) | null = null;
 
@@ -34,19 +94,10 @@ export class RelayClient {
   private welcomeTimer: ReturnType<typeof setTimeout> | null = null;
   private intentionalClose = false;
 
-  constructor(private readonly options: RelayOptions) {
+  constructor(options: RelayOptions) {
     this.socket = new WebSocket(options.url ?? resolveRelayUrl());
     this.socket.onopen = () => {
-      this.socket.send(
-        JSON.stringify({
-          type: "join",
-          room: options.room,
-          password: options.password,
-          name: options.name,
-          car: options.car,
-          track: options.track,
-        }),
-      );
+      this.socket.send(JSON.stringify(joinMessage(options)));
     };
     this.socket.onmessage = (event) => this.handleMessage(event.data);
     this.socket.onerror = () => {
@@ -85,9 +136,25 @@ export class RelayClient {
     );
   }
 
+  sendReady(ready: boolean): void {
+    this.send(readyMessage(ready));
+  }
+
+  sendRaceProgress(raceId: number, progress: RaceProgressInfo): void {
+    this.send(raceProgressMessage(raceId, progress));
+  }
+
+  sendRaceQuitVote(raceId: number, vote: boolean): void {
+    this.send(raceQuitVoteMessage(raceId, vote));
+  }
+
   sendPing(): void {
+    this.send({ type: "ping" });
+  }
+
+  private send(message: ClientMessage): void {
     if (this.socket.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify({ type: "ping" }));
+      this.socket.send(JSON.stringify(message));
     }
   }
 
@@ -113,6 +180,8 @@ export class RelayClient {
         this.playerId = message.player_id;
         this.slot = message.slot;
         this.room = message.room;
+        this.laps = message.laps;
+        this.race = message.race;
         this.maxPlayers = message.max_players;
         this.players = message.players;
         if (this.welcomeTimer !== null) {
@@ -130,6 +199,18 @@ export class RelayClient {
         break;
       case "state":
         this.onState?.(message);
+        break;
+      case "race_start":
+        this.onRaceStart?.(message);
+        break;
+      case "race_progress":
+        this.onRaceProgress?.(message);
+        break;
+      case "race_quit_vote":
+        this.onRaceQuitVote?.(message);
+        break;
+      case "race_finished":
+        this.onRaceFinished?.(message);
         break;
       case "player_left":
         this.onPlayerLeft?.(message.player_id);

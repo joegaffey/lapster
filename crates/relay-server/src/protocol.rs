@@ -171,6 +171,13 @@ pub fn valid_laps(laps: u32) -> bool {
     (MIN_RACE_LAPS..=MAX_RACE_LAPS).contains(&laps)
 }
 
+fn non_negative_finite(value: Option<f64>) -> bool {
+    match value {
+        Some(value) => value.is_finite() && value >= 0.0,
+        None => true,
+    }
+}
+
 pub fn valid_race_progress(progress: &RaceProgressInfo) -> bool {
     progress.lap >= 1
         && progress.sector >= 1
@@ -178,11 +185,7 @@ pub fn valid_race_progress(progress: &RaceProgressInfo) -> bool {
         && (0.0..=1.0).contains(&progress.progress)
         && progress.distance_m.is_finite()
         && progress.distance_m >= 0.0
-        && progress
-            .finish_time
-            .map_or(true, |value| value.is_finite() && value >= 0.0)
-        && progress
-            .best_lap_time
-            .map_or(true, |value| value.is_finite() && value >= 0.0)
+        && non_negative_finite(progress.finish_time)
+        && non_negative_finite(progress.best_lap_time)
         && (!progress.finished || progress.finish_time.is_some())
 }

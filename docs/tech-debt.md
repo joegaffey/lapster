@@ -60,6 +60,9 @@ needs an ADR in `docs/adr/`.
 | TD-0037 | web | The multiplayer render/contact timeline is a fixed 30 ms. | Tight on jittery or lossy links; contact can lag or feel unstable as latency rises. | P3 | ADR-0030 | web | open | Measure real-network jitter and consider an adaptive delay. | 2027-03-01 |
 | TD-0038 | physics | Remote contact samples discrete proxy poses; there is no swept detection. | High-speed crossings can tunnel through a remote car. | P3 | ADR-0030 | physics | open | Add swept detection if high-speed crossings are observed. | 2027-03-01 |
 | TD-0039 | multiplayer/web | Proxy mass/inertia/contact box assume one car per room. | Mixed-car rooms would need per-player car ids in the roster and multiple pack loading. | P3 | ADR-0030 | architect | open | Decide mixed-car rooms separately; add roster metadata and a contract change if required. | 2027-03-01 |
+| TD-0040 | multiplayer/web | Race progress is client-reported and relayed verbatim. | A client can spoof a lap or finish; results are not competitive. | P3 | ADR-0031 | architect | accepted | Prototype only; no anti-cheat or competitive ranking. | 2027-03-01 |
+| TD-0041 | multiplayer | A stuck racer blocks the finish until a strict majority votes to quit; there is no per-player finish timeout. | Races can hang if players are idle. | P3 | ADR-0031 | multiplayer | open | Consider a finish grace timeout. | 2027-03-01 |
+| TD-0042 | web/input | Standard gamepad support (ready and driving) is deferred. | Gamepad players need keyboard, touch, or a WebHID wheel. | P3 | ADR-0031 | web | open | Add Gamepad API support later. | 2027-03-01 |
 
 ## Lifecycle
 

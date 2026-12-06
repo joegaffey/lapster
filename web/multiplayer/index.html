@@ -83,9 +83,20 @@
         font: inherit;
         font-size: 13px;
       }
-      input:focus {
+      input:focus,
+      select:focus {
         outline: 1px solid #38bdf8;
         border-color: #38bdf8;
+      }
+      select {
+        width: 100%;
+        border: 1px solid #3a4350;
+        border-radius: 3px;
+        background: #151a21;
+        color: #e6e8eb;
+        padding: 9px 10px;
+        font: inherit;
+        font-size: 13px;
       }
       .row {
         display: grid;
@@ -178,6 +189,7 @@
         <span class="chip" id="category-name">Category</span>
         <span class="chip" id="car-name">Car</span>
         <span class="chip" id="track-name">Track</span>
+        <span class="chip" id="laps-name">5 laps</span>
         <span class="chip" id="server-name">Server: this page</span>
       </div>
       <form id="join-form">
@@ -205,6 +217,10 @@
         <label>
           Room password <span class="chip">optional</span>
           <input id="password" name="password" type="password" autocomplete="off" maxlength="64" />
+        </label>
+        <label>
+          Race laps
+          <select id="laps" name="laps"></select>
         </label>
         <div class="actions">
           <button class="primary" type="submit" data-testid="join">Join room</button>

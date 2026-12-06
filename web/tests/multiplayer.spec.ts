@@ -33,3 +33,228 @@ test("multiplayer lobby defaults to the road category", async ({ page }) => {
     await page.evaluate(() => localStorage.getItem("lapster.category.v1")),
   ).toBe("road");
 });
+
+test("multiplayer lobby carries and clamps the room laps", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/web/multiplayer/?car=mazda-rx7&track=skidpad05&laps=7");
+  await expect(page.locator("#laps")).toHaveValue("7");
+  await expect(page.locator("#laps-name")).toHaveText("7 laps");
+  expect(new URL(page.url()).searchParams.get("laps")).toBe("7");
+
+  await page.locator("#laps").selectOption("9");
+  await expect(page.locator("#laps-name")).toHaveText("9 laps");
+  expect(new URL(page.url()).searchParams.get("laps")).toBe("9");
+
+  await page.goto("/web/multiplayer/?car=mazda-rx7&track=skidpad05&laps=99");
+  await expect(page.locator("#laps")).toHaveValue("10");
+  await expect(page.locator("#laps-name")).toHaveText("10 laps");
+  expect(new URL(page.url()).searchParams.get("laps")).toBe("10");
+
+  await page.goto("/web/multiplayer/?car=mazda-rx7&track=skidpad05");
+  await expect(page.locator("#laps")).toHaveValue("5");
+  await expect(page.locator("#laps-name")).toHaveText("5 laps");
+  expect(pageErrors).toEqual([]);
+});
+
+test("multiplayer drive shows the pre-race roster, ready gate, votes, and results", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const sent: any[] = [];
+  const players = [
+    { id: 1, slot: 0, name: "Alice", ready: false, spectating: false },
+    { id: 2, slot: 1, name: "Bob", ready: false, spectating: false },
+  ];
+  await page.routeWebSocket("**/ws", (ws) => {
+    ws.onMessage((message) => {
+      const text = typeof message === "string" ? message : message.toString();
+      let msg: any;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+      sent.push(msg);
+      if (msg.type === "join") {
+        ws.send(
+          JSON.stringify({
+            type: "welcome",
+            player_id: 1,
+            slot: 0,
+            room: msg.room,
+            car: msg.car,
+            track: msg.track,
+            laps: msg.laps,
+            max_players: 4,
+            players,
+            states: [],
+            race: {
+              phase: "lobby",
+              race_id: 0,
+              countdown_ms: 0,
+              progress: [],
+            },
+          }),
+        );
+      } else if (msg.type === "ready") {
+        players[0].ready = msg.ready === true;
+        players[1].ready = msg.ready === true;
+        ws.send(JSON.stringify({ type: "roster", players }));
+        if (players[0].ready) {
+          ws.send(
+            JSON.stringify({
+              type: "race_start",
+              race_id: 7,
+              laps: 5,
+              countdown_ms: 5000,
+            }),
+          );
+        }
+      } else if (msg.type === "race_quit_vote") {
+        players[0].ready = false;
+        players[1].ready = false;
+        ws.send(
+          JSON.stringify({
+            type: "race_finished",
+            race_id: 7,
+            reason: "quit",
+            progress: [
+              {
+                player_id: 1,
+                lap: 2,
+                sector: 1,
+                progress: 0.5,
+                distance_m: 50,
+                started: true,
+                finished: true,
+                finish_time: 30,
+                best_lap_time: 20,
+              },
+              {
+                player_id: 2,
+                lap: 1,
+                sector: 1,
+                progress: 0.1,
+                distance_m: 10,
+                started: true,
+                finished: false,
+                finish_time: null,
+                best_lap_time: null,
+              },
+            ],
+          }),
+        );
+        ws.send(JSON.stringify({ type: "roster", players }));
+      }
+    });
+  });
+
+  await page.goto("/web/drive/?mp=1&room=ABC123&track=race-loop&laps=5");
+  await page.waitForFunction(
+    () =>
+      (window as any).__driveViewerReady === true ||
+      (window as any).__driveViewerError,
+    undefined,
+    { timeout: 30_000 },
+  );
+  expect(await page.evaluate(() => (window as any).__driveViewerError)).toBeUndefined();
+
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await expect(page.locator("#race-prerace-meta")).toHaveText("5 laps · 2 racers");
+  await expect(
+    page.locator("#race-prerace-field [data-testid=race-prerace-row]"),
+  ).toHaveCount(2);
+  await expect(page.locator("#race-prerace-field")).toContainText("Alice (you)");
+  await expect(page.locator("#race-prerace-field")).toContainText("Bob");
+  await expect(page.locator("#race-ready")).toHaveText("Ready");
+  await expect(page.locator("#race-overlay")).toBeHidden();
+
+  await page.locator("#race-ready").click();
+  await expect(page.locator("#race-prerace")).toBeHidden();
+  await expect(page.locator("#race-overlay")).toHaveAttribute("data-state", /^(1|2|3|4|5|GO)$/);
+  expect(sent.some((msg) => msg.type === "ready" && msg.ready === true)).toBe(true);
+
+  await expect(page.locator("#race-quit-vote")).toBeVisible();
+  await page.locator("#race-quit-vote").click();
+  expect(
+    sent.some((msg) => msg.type === "race_quit_vote" && msg.race_id === 7),
+  ).toBe(true);
+
+  await expect(page.locator("#race-results")).toBeVisible();
+  const resultRows = page.locator(
+    "#race-results-rows [data-testid=race-result-row]",
+  );
+  await expect(resultRows).toHaveCount(2);
+  await expect(resultRows.nth(0)).toContainText("Alice");
+  await expect(resultRows.nth(0)).toContainText("0:30.00");
+  await expect(resultRows.nth(1)).toContainText("Bob");
+  await expect(resultRows.nth(1)).toContainText("—");
+
+  await page.getByTestId("race-results-restart").click();
+  await expect(page.locator("#race-results")).toBeHidden();
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toBeHidden();
+  expect(pageErrors).toEqual([]);
+});
+
+test("multiplayer spectator does not broadcast car state or show race controls", async ({
+  page,
+}) => {
+  const sent: any[] = [];
+  const players = [
+    { id: 1, slot: 0, name: "Watcher", ready: false, spectating: true },
+    { id: 2, slot: 1, name: "Racer", ready: false, spectating: false },
+  ];
+  await page.routeWebSocket("**/ws", (ws) => {
+    ws.onMessage((message) => {
+      const text = typeof message === "string" ? message : message.toString();
+      let msg: any;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+      sent.push(msg);
+      if (msg.type === "join") {
+        ws.send(
+          JSON.stringify({
+            type: "welcome",
+            player_id: 1,
+            slot: 0,
+            room: msg.room,
+            car: msg.car,
+            track: msg.track,
+            laps: msg.laps,
+            max_players: 4,
+            players,
+            states: [],
+            race: {
+              phase: "running",
+              race_id: 5,
+              countdown_ms: 0,
+              progress: [],
+            },
+          }),
+        );
+      }
+    });
+  });
+
+  await page.goto("/web/drive/?mp=1&room=SPECT&track=race-loop&laps=5");
+  await page.waitForFunction(
+    () =>
+      (window as any).__driveViewerReady === true ||
+      (window as any).__driveViewerError,
+    undefined,
+    { timeout: 30_000 },
+  );
+  expect(await page.evaluate(() => (window as any).__driveViewerError)).toBeUndefined();
+
+  await expect(page.locator("#race-prerace")).toBeHidden();
+  await expect(page.locator("#race-quit-vote")).toBeHidden();
+  await page.waitForTimeout(1200);
+  expect(sent.some((msg) => msg.type === "state")).toBe(false);
+});

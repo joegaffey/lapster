@@ -12,6 +12,10 @@ import { setupMenu } from "../src/ui/menu.ts";
 import { isRaceStateView, type RaceStateView } from "../src/contracts/race-state.ts";
 import { RaceDirector, raceLayoutLength, type RaceView } from "../src/race/race-director.ts";
 import {
+  computeRaceStandings,
+  standingsToResultRows,
+} from "../src/race/race-standings.ts";
+import {
   buildRaceResultRows,
   type RaceResultRow,
 } from "../src/race/race-results.ts";
@@ -95,11 +99,27 @@ import {
 import {
   loadPlayerName,
   loadRoomPassword,
+  normalizeRaceLaps,
   normalizeRelayUrl,
   normalizeRoomCode,
   saveRelayUrl,
 } from "../src/net/room.ts";
 import type { PlayerInfo, StateMessage } from "../src/net/protocol.ts";
+import type {
+  RaceFinishedMessage,
+  RacePhase,
+  RaceProgressInfo,
+  RaceProgressMessage,
+  RaceQuitVoteMessage,
+  RaceStartMessage,
+} from "../src/net/protocol.ts";
+import {
+  canToggleReady,
+  isRacingRemote,
+  lobbyRows,
+  nextReadyValue,
+  racingPlayerCount,
+} from "../src/net/race-lobby.ts";
 import { SNAPSHOT_STATE } from "../src/types/asset-layout.ts";
 import { versionedWasmUrl } from "../src/wasm-init.ts";
 
@@ -375,7 +395,13 @@ const raceBestLabel = document.querySelector<HTMLElement>("#race-best")!;
 const raceWrongWayLabel = document.querySelector<HTMLElement>("#race-wrong-way")!;
 const raceAiStat = document.querySelector<HTMLElement>("#race-ai-stat")!;
 const raceAiValue = document.querySelector<HTMLElement>("#race-ai")!;
+const raceQuitVoteButton = document.querySelector<HTMLButtonElement>("#race-quit-vote")!;
+const raceQuitVotesLabel = document.querySelector<HTMLElement>("#race-quit-votes")!;
 const raceCountdown = document.querySelector<HTMLElement>("#race-countdown")!;
+const racePrerace = document.querySelector<HTMLElement>("#race-prerace")!;
+const racePreraceMeta = document.querySelector<HTMLElement>("#race-prerace-meta")!;
+const racePreraceField = document.querySelector<HTMLElement>("#race-prerace-field")!;
+const raceReadyButton = document.querySelector<HTMLButtonElement>("#race-ready")!;
 const raceResults = document.querySelector<HTMLElement>("#race-results")!;
 const raceResultsRows = document.querySelector<HTMLElement>("#race-results-rows")!;
 const raceRestartButton = document.querySelector<HTMLButtonElement>("#race-results-restart")!;
@@ -470,6 +496,25 @@ let inputLocked = false;
 let spectatorMode = false;
 let countdownTimers: ReturnType<typeof setTimeout>[] = [];
 let resultsShown = false;
+let preraceShown = false;
+// Multiplayer race lifecycle mirrored from the relay.
+let mpPhase: RacePhase = "lobby";
+let mpRaceId = 0;
+let mpRaceLocked = false;
+let mpSpectating = false;
+let mpLocalFinished = false;
+let mpLocalFinishTime: number | null = null;
+let mpLocalStartMs: number | null = null;
+let mpFinalProgressSent = false;
+let mpProgressLastSentMs = 0;
+let mpQuitVoted = false;
+let mpQuitVotes = 0;
+let mpQuitTotal = 0;
+const mpProgress = new Map<number, RaceProgressInfo>();
+let mpLayoutLength = 0;
+let mpSpectatorTimer: ReturnType<typeof setInterval> | null = null;
+let mpSpectatorCursor = 0;
+const MP_PROGRESS_INTERVAL_MS = 250;
 
 type RaceOverlayCountdownStep = "1" | "2" | "3" | "4" | "5" | "GO";
 
@@ -513,6 +558,7 @@ interface RemotePlayer {
   id: number;
   name: string;
   rig: number;
+  spectating: boolean;
   buffer: RemoteStateBuffer;
   freshness: RemoteFreshness;
 }
@@ -587,6 +633,10 @@ function updateRaceHud(telemetry: any) {
     racePanel.hidden = true;
     return;
   }
+  if (mpMode) {
+    updateMultiplayerRaceHud(telemetry);
+    return;
+  }
   const race = telemetry?.raceState;
   if (!isRaceStateView(race) || !race.available) {
     racePanel.hidden = true;
@@ -621,6 +671,36 @@ function updateRaceHud(telemetry: any) {
       : 0;
   raceAiStat.hidden = aiCount <= 0;
   raceAiValue.textContent = String(aiCount);
+}
+
+function updateMultiplayerRaceHud(telemetry: any): void {
+  const race = telemetry?.raceState;
+  const standings = multiplayerStandings();
+  const self = standings.find((car) => car.isPlayer);
+  racePanel.hidden = false;
+  if (self) {
+    racePositionStat.hidden = false;
+    racePositionLabel.textContent = `P${self.position}/${standings.length}`;
+  } else {
+    racePositionStat.hidden = true;
+  }
+  raceAiStat.hidden = true;
+  if (isRaceStateView(race) && race.available) {
+    const displayLap = Math.min(Math.max(1, race.lap), raceLaps);
+    raceLapLabel.textContent = `${displayLap}/${raceLaps}`;
+    raceSectorLabel.textContent =
+      raceSectorCount > 0
+        ? `S${race.sector}/${raceSectorCount}`
+        : `S${race.sector}`;
+    raceCurrentLabel.textContent = formatRaceTime(race.current_lap_time);
+    raceLastLabel.textContent = formatRaceTime(race.last_lap_time);
+    raceBestLabel.textContent = formatRaceTime(race.best_lap_time);
+    raceWrongWayLabel.hidden = !race.wrong_way;
+  } else {
+    raceLapLabel.textContent = `${Math.max(1, self?.lap ?? 1)}/${raceLaps}`;
+    raceWrongWayLabel.hidden = true;
+  }
+  updateQuitVoteUi();
 }
 
 function updateHud(telemetry: any) {
@@ -666,6 +746,9 @@ function updateHud(telemetry: any) {
     wheelsLabel.append(item);
   }
   updateRaceHud(telemetry);
+  if (mpMode) {
+    sendMpRaceProgress(telemetry?.raceState, performance.now());
+  }
 }
 
 function setBodyVisible(visible: boolean) {
@@ -875,7 +958,13 @@ function syncRemoteRoster(players: PlayerInfo[]): void {
     }
   }
   for (const player of players) {
-    if (player.id === relay.playerId || remotePlayers.has(player.id)) {
+    if (player.id === relay.playerId) {
+      continue;
+    }
+    const existing = remotePlayers.get(player.id);
+    if (existing) {
+      existing.name = player.name;
+      existing.spectating = player.spectating;
       continue;
     }
     if (player.slot < 0 || player.slot > REMOTE_SLOTS) {
@@ -885,9 +974,30 @@ function syncRemoteRoster(players: PlayerInfo[]): void {
       id: player.id,
       name: player.name,
       rig: player.slot,
+      spectating: player.spectating,
       buffer: new RemoteStateBuffer(mpInterpolationMs),
       freshness: new RemoteFreshness(),
     });
+  }
+  if (mpMode) {
+    const self = players.find((player) => player.id === relay.playerId);
+    if (self) {
+      const wasSpectating = mpSpectating;
+      mpSpectating = self.spectating;
+      if (mpSpectating) {
+        inputLocked = true;
+        startMpSpectatorCamera();
+      } else if (wasSpectating) {
+        stopMpSpectatorCamera();
+      }
+      if (preraceShown) {
+        showMultiplayerPreRace();
+      }
+    }
+    if (!mpSpectating && mpSpectatorTimer !== null) {
+      stopMpSpectatorCamera();
+    }
+    updateQuitVoteUi();
   }
   setNetBadge(
     `Room ${relay.room} · ${players.length}/${relay.maxPlayers} · linked`,
@@ -898,9 +1008,11 @@ function handleRelayState(message: StateMessage): void {
   if (!relay || message.player_id === relay.playerId) {
     return;
   }
-  remotePlayers
-    .get(message.player_id)
-    ?.buffer.push(message.seq, message.tick, message.state, performance.now());
+  const remote = remotePlayers.get(message.player_id);
+  if (!isRacingRemote(remote)) {
+    return;
+  }
+  remote.buffer.push(message.seq, message.tick, message.state, performance.now());
 }
 
 function frameToRemoteState(frame: Float32Array): RemoteEngineState {
@@ -937,6 +1049,12 @@ function renderRemotePlayers(
   const localX = localState[SNAPSHOT_STATE.position];
   const localZ = localState[SNAPSHOT_STATE.position + 2];
   for (const remote of remotePlayers.values()) {
+    if (!isRacingRemote(remote)) {
+      // A spectator's snapshot must never appear as a car or make sound.
+      remoteAudio?.silence(remote.rig);
+      viewer.set_remote_visible(remote.rig, false);
+      continue;
+    }
     const fresh = remote.freshness.update(remote.buffer.age(now), now);
     const frame = remote.buffer.frame(now);
     if (frame) {
@@ -981,6 +1099,9 @@ function feedRemoteProxies(now: number): void {
   lastRemoteProxyFeedMs = now;
   const updates: RemoteProxyUpdate[] = [];
   for (const remote of remotePlayers.values()) {
+    if (!isRacingRemote(remote)) {
+      continue;
+    }
     const frame = remote.buffer.frame(now);
     const update = buildRemoteProxyUpdate(
       remote.rig,
@@ -992,6 +1113,239 @@ function feedRemoteProxies(now: number): void {
     }
   }
   physics.updateRemoteProxies(updates);
+}
+
+function resetMpRaceProgress(): void {
+  mpProgress.clear();
+  mpLocalFinished = false;
+  mpLocalFinishTime = null;
+  mpLocalStartMs = null;
+  mpFinalProgressSent = false;
+  mpProgressLastSentMs = 0;
+  mpQuitVoted = false;
+  mpQuitVotes = 0;
+  mpQuitTotal = 0;
+}
+
+/**
+ * Sends the local car's race progress at ~4 Hz while the room race is active.
+ * A finished car sends one final update. Spectators never report progress.
+ */
+function sendMpRaceProgress(raceState: unknown, nowMs: number): void {
+  if (!mpMode || !relay || mpSpectating) {
+    return;
+  }
+  if (mpPhase !== "countdown" && mpPhase !== "running") {
+    return;
+  }
+  if (!isRaceStateView(raceState) || !raceState.available) {
+    return;
+  }
+  if (!mpLocalFinished && raceState.started && raceState.lap > raceLaps) {
+    mpLocalFinished = true;
+    mpLocalFinishTime =
+      mpLocalStartMs !== null
+        ? Math.max(0, (nowMs - mpLocalStartMs) / 1000)
+        : Math.max(0, raceState.current_lap_time);
+  }
+  const finished = mpLocalFinished;
+  if (finished) {
+    if (mpFinalProgressSent) {
+      return;
+    }
+    mpFinalProgressSent = true;
+  } else if (nowMs - mpProgressLastSentMs < MP_PROGRESS_INTERVAL_MS) {
+    return;
+  }
+  mpProgressLastSentMs = nowMs;
+  const info: RaceProgressInfo = {
+    player_id: relay.playerId,
+    lap: Math.max(1, raceState.lap),
+    sector: Math.max(1, raceState.sector),
+    progress: Math.min(1, Math.max(0, raceState.progress)),
+    distance_m: Math.max(0, raceState.distance_m),
+    started: raceState.started,
+    finished,
+    finish_time: finished ? mpLocalFinishTime : null,
+    best_lap_time: raceState.best_lap_time,
+  };
+  relay.sendRaceProgress(mpRaceId, info);
+  mpProgress.set(relay.playerId, info);
+}
+
+function racingRemoteRigs(): number[] {
+  return [...remotePlayers.values()]
+    .filter((remote) => !remote.spectating)
+    .map((remote) => remote.rig)
+    .sort((a, b) => a - b);
+}
+
+function applyMpSpectatorSlot(): void {
+  const viewer = window.__driveViewer;
+  const rigs = racingRemoteRigs();
+  if (!viewer || rigs.length === 0) {
+    return;
+  }
+  const slot = rigs[mpSpectatorCursor % rigs.length];
+  viewer.set_spectator_slot(slot);
+  setBodyVisible(false);
+}
+
+/** Cycles the spectator camera across racing players' remote rigs. */
+function startMpSpectatorCamera(): void {
+  if (!mpMode || !mpSpectating) {
+    return;
+  }
+  mpSpectatorCursor = 0;
+  applyMpSpectatorSlot();
+  if (mpSpectatorTimer !== null) {
+    return;
+  }
+  mpSpectatorTimer = setInterval(() => {
+    if (!mpSpectating) {
+      stopMpSpectatorCamera();
+      return;
+    }
+    const rigs = racingRemoteRigs();
+    if (rigs.length === 0) {
+      return;
+    }
+    mpSpectatorCursor = (mpSpectatorCursor + 1) % rigs.length;
+    applyMpSpectatorSlot();
+  }, 4_000);
+}
+
+function stopMpSpectatorCamera(): void {
+  if (mpSpectatorTimer !== null) {
+    clearInterval(mpSpectatorTimer);
+    mpSpectatorTimer = null;
+  }
+  window.__driveViewer?.set_spectator_slot(-1);
+}
+
+function prepareMultiplayerLobby(): void {
+  raceGeneration += 1;
+  clearCountdownTimers();
+  raceCountdown.hidden = true;
+  raceCountdown.textContent = "";
+  clearRaceResults();
+  const viewer = window.__driveViewer;
+  const slot = relay?.slot ?? 0;
+  if (viewer && !mpSpectating) {
+    viewer.place_on_grid(slot);
+    if (physics) {
+      void physics.placeOnGrid(slot).finally(() => playerState?.clear());
+    }
+  }
+  if (mpSpectating && (mpPhase === "countdown" || mpPhase === "running")) {
+    clearPreRace();
+    startMpSpectatorCamera();
+    inputLocked = true;
+    updateQuitVoteUi();
+    return;
+  }
+  if (mpSpectating) {
+    stopMpSpectatorCamera();
+  }
+  showPreRace();
+  updateQuitVoteUi();
+}
+
+function handleMultiplayerRaceProgress(message: RaceProgressMessage): void {
+  if (!mpMode) {
+    return;
+  }
+  mpProgress.set(message.progress.player_id, message.progress);
+}
+
+function handleMultiplayerRaceQuitVote(message: RaceQuitVoteMessage): void {
+  if (!mpMode) {
+    return;
+  }
+  mpQuitVotes = message.votes;
+  mpQuitTotal = message.total;
+  updateQuitVoteUi();
+}
+
+async function prepareMultiplayerRaceCountdown(generation: number): Promise<void> {
+  const viewer = window.__driveViewer;
+  if (!viewer) {
+    return;
+  }
+  try {
+    if (physics) {
+      await physics.pause();
+      if (generation !== raceGeneration) {
+        return;
+      }
+    }
+    resetAiBuffers();
+    playerState?.clear();
+    aiIgnoreFrames = false;
+    const slot = relay?.slot ?? 0;
+    viewer.place_on_race_grid(slot);
+    if (physics) {
+      await physics.placeOnRaceGrid(slot);
+      if (generation !== raceGeneration) {
+        return;
+      }
+      playerState?.clear();
+    }
+  } catch (error) {
+    console.warn("multiplayer race grid placement failed", error);
+    return;
+  }
+  if (generation !== raceGeneration) {
+    return;
+  }
+  runRaceCountdown(generation);
+}
+
+function handleMultiplayerRaceStart(message: RaceStartMessage): void {
+  if (!mpMode) {
+    return;
+  }
+  mpPhase = "countdown";
+  mpRaceId = message.race_id;
+  raceLaps = message.laps;
+  mpRaceLocked = true;
+  resetMpRaceProgress();
+  clearRaceResults();
+  clearPreRace();
+  updateQuitVoteUi();
+  const generation = raceGeneration + 1;
+  raceGeneration = generation;
+  clearCountdownTimers();
+  inputLocked = true;
+  if (mpSpectating) {
+    clearPreRace();
+    startMpSpectatorCamera();
+    return;
+  }
+  stopMpSpectatorCamera();
+  void prepareMultiplayerRaceCountdown(generation);
+}
+
+function handleMultiplayerRaceFinished(message: RaceFinishedMessage): void {
+  if (!mpMode) {
+    return;
+  }
+  mpPhase = "finished";
+  mpRaceLocked = false;
+  clearCountdownTimers();
+  raceCountdown.hidden = true;
+  raceCountdown.textContent = "";
+  if (raceOverlayContent.kind === "countdown") {
+    applyRaceOverlay({ kind: "none" });
+  }
+  inputLocked = true;
+  stopMpSpectatorCamera();
+  mpQuitVoted = false;
+  updateQuitVoteUi();
+  showMultiplayerResults(message.progress);
+  // Stage the next ready gate beneath the results; dismissing results returns
+  // to this overlay with all players unready for the next race.
+  showMultiplayerPreRace();
 }
 
 function resetAiBuffers(): void {
@@ -1140,7 +1494,7 @@ function renderAiFrames(
 function startRelayUpload(): void {
   stopRelayUpload();
   relayUploadTimer = setInterval(() => {
-    if (!relay || !physics) {
+    if (!relay || !physics || mpSpectating) {
       return;
     }
     const snapshot = physics.reader.readLatest();
@@ -1188,23 +1542,44 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
     name: loadPlayerName() || "Driver",
     car: info.car.id,
     track: info.asset.id,
+    laps: normalizeRaceLaps(params.get("laps")),
   });
   relay = client;
   window.__relay = client;
   client.onRoster = syncRemoteRoster;
   client.onState = handleRelayState;
   client.onPlayerLeft = removeRemotePlayer;
+  client.onRaceStart = handleMultiplayerRaceStart;
+  client.onRaceProgress = handleMultiplayerRaceProgress;
+  client.onRaceQuitVote = handleMultiplayerRaceQuitVote;
+  client.onRaceFinished = handleMultiplayerRaceFinished;
   client.onError = (message) => setNetBadge(`Multiplayer: ${message}`, true);
   client.onClose = () => setNetBadge("Multiplayer disconnected", true);
   setNetBadge(`Room ${room} · connecting…`);
 
   try {
     const welcome = await client.connect();
+    const self = welcome.players.find(
+      (player) => player.id === welcome.player_id,
+    );
+    mpSpectating = self?.spectating ?? false;
+    mpPhase = welcome.race.phase;
+    mpRaceId = welcome.race.race_id;
+    mpRaceLocked = mpPhase === "countdown" || mpPhase === "running";
+    raceLaps = welcome.laps;
+    mpProgress.clear();
+    for (const entry of welcome.race.progress) {
+      mpProgress.set(entry.player_id, entry);
+    }
     viewer.set_local_slot(welcome.slot);
-    viewer.place_on_grid(welcome.slot);
-    await physics?.placeOnGrid(welcome.slot);
-    // Grid placement keeps the tick; reset the player timeline around it.
-    playerState?.clear();
+    if (mpSpectating) {
+      setBodyVisible(false);
+    } else {
+      viewer.place_on_grid(welcome.slot);
+      await physics?.placeOnGrid(welcome.slot);
+      // Grid placement keeps the tick; reset the player timeline around it.
+      playerState?.clear();
+    }
     for (const state of welcome.states) {
       handleRelayState({
         type: "state",
@@ -1216,6 +1591,15 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
     }
     lastRelayTick = -1;
     startRelayUpload();
+    if (mpPhase === "countdown" || mpPhase === "running") {
+      clearPreRace();
+      inputLocked = true;
+      if (mpSpectating) {
+        startMpSpectatorCamera();
+      }
+    } else {
+      prepareMultiplayerLobby();
+    }
     setNetBadge(
       `Room ${welcome.room} · ${client.players.length}/${welcome.max_players} · linked`,
     );
@@ -1504,13 +1888,217 @@ function clearRaceResults(): void {
   applyRaceOverlay({ kind: "none" });
 }
 
+function clearPreRace(): void {
+  preraceShown = false;
+  racePrerace.hidden = true;
+  racePreraceField.replaceChildren();
+}
+
+/**
+ * Shows the ready gate. In single-player this is the grid/field; in
+ * multiplayer it is the live room roster with ready ticks and the room laps.
+ * The worker stays paused in its Held phase until the countdown starts.
+ */
+function showPreRace(): void {
+  if (mpMode) {
+    showMultiplayerPreRace();
+    return;
+  }
+  if (!raceDirector) {
+    clearPreRace();
+    return;
+  }
+  const view = raceDirector.view();
+  racePreraceField.replaceChildren();
+  for (const car of view.cars) {
+    const item = preraceRow(
+      `P${car.position}`,
+      car.isPlayer ? "You" : `AI ${car.slot}`,
+      car.isPlayer,
+      "",
+    );
+    racePreraceField.append(item);
+  }
+  const laps = view.totalLaps;
+  const cars = view.cars.length;
+  racePreraceMeta.textContent = `${laps} ${laps === 1 ? "lap" : "laps"} · ${cars} ${
+    cars === 1 ? "car" : "cars"
+  }`;
+  raceReadyButton.textContent = "Ready / Start";
+  raceReadyButton.disabled = false;
+  raceReadyButton.setAttribute("aria-pressed", "false");
+  racePrerace.hidden = false;
+  preraceShown = true;
+  inputLocked = true;
+}
+
+function preraceRow(
+  position: string,
+  name: string,
+  isPlayer: boolean,
+  status: string,
+): HTMLLIElement {
+  const item = document.createElement("li");
+  item.className = "race-prerace-row";
+  if (isPlayer) {
+    item.classList.add("is-player");
+  }
+  item.setAttribute("data-testid", "race-prerace-row");
+
+  const positionLabel = document.createElement("span");
+  positionLabel.className = "race-prerace-position";
+  positionLabel.textContent = position;
+
+  const nameLabel = document.createElement("span");
+  nameLabel.className = "race-prerace-name";
+  nameLabel.textContent = name;
+
+  const statusLabel = document.createElement("span");
+  statusLabel.className = "race-prerace-status";
+  statusLabel.textContent = status;
+
+  item.append(positionLabel, nameLabel, statusLabel);
+  return item;
+}
+
+function showMultiplayerPreRace(): void {
+  if (!relay) {
+    clearPreRace();
+    return;
+  }
+  const rows = lobbyRows(relay.players, relay.playerId);
+  racePreraceField.replaceChildren();
+  for (const row of rows) {
+    const status = row.spectating
+      ? "watching"
+      : row.ready
+        ? "ready"
+        : "—";
+    const item = preraceRow(
+      `P${row.slot + 1}`,
+      row.isSelf ? `${row.name} (you)` : row.name,
+      row.isSelf,
+      status,
+    );
+    item.setAttribute("data-ready", row.ready ? "1" : "0");
+    item.setAttribute("data-spectating", row.spectating ? "1" : "0");
+    racePreraceField.append(item);
+  }
+  const racing = racingPlayerCount(relay.players);
+  racePreraceMeta.textContent = `${relay.laps} ${
+    relay.laps === 1 ? "lap" : "laps"
+  } · ${racing} ${racing === 1 ? "racer" : "racers"}`;
+  const self = relay.players.find((player) => player.id === relay.playerId);
+  const allowed = canToggleReady(self, mpPhase, mpRaceLocked);
+  raceReadyButton.textContent = self?.ready ? "Cancel ready" : "Ready";
+  raceReadyButton.disabled = !allowed;
+  raceReadyButton.setAttribute("aria-pressed", self?.ready ? "true" : "false");
+  racePrerace.hidden = false;
+  preraceShown = true;
+  inputLocked = true;
+}
+
+function toggleMultiplayerReady(): void {
+  if (!mpMode || !relay || resultsShown) {
+    return;
+  }
+  const self = relay.players.find((player) => player.id === relay.playerId);
+  const next = nextReadyValue(self, mpPhase, mpRaceLocked);
+  if (next === null) {
+    return;
+  }
+  relay.sendReady(next);
+  if (self) {
+    self.ready = next;
+  }
+  if (preraceShown) {
+    showMultiplayerPreRace();
+  }
+}
+
+function updateQuitVoteUi(
+  votes = mpQuitVotes,
+  total = mpQuitTotal,
+): void {
+  raceQuitVoteButton.hidden = !(
+    mpMode &&
+    !mpSpectating &&
+    (mpPhase === "countdown" || mpPhase === "running")
+  );
+  raceQuitVoteButton.disabled = mpQuitVoted;
+  raceQuitVoteButton.classList.toggle("is-voted", mpQuitVoted);
+  raceQuitVotesLabel.hidden = !raceQuitVoteButton.hidden;
+  raceQuitVotesLabel.textContent =
+    total > 0 ? `Quit ${votes}/${total}` : mpQuitVoted ? "Quit vote sent" : "";
+}
+
+function requestQuitVote(): void {
+  if (!relay || !mpMode || mpQuitVoted) {
+    return;
+  }
+  if (mpPhase !== "countdown" && mpPhase !== "running") {
+    return;
+  }
+  mpQuitVoted = true;
+  relay.sendRaceQuitVote(mpRaceId, true);
+  updateQuitVoteUi();
+}
+
+function multiplayerStandings() {
+  if (!relay) {
+    return [];
+  }
+  return computeRaceStandings({
+    totalLaps: raceLaps,
+    layoutLength: mpLayoutLength,
+    selfId: relay.playerId,
+    players: relay.players,
+    progress: [...mpProgress.values()],
+  });
+}
+
+function showMultiplayerResults(
+  progress: RaceProgressInfo[],
+): void {
+  mpProgress.clear();
+  for (const entry of progress) {
+    mpProgress.set(entry.player_id, entry);
+  }
+  const standings = multiplayerStandings();
+  showResultRows(standingsToResultRows(standings, raceLaps));
+}
+
+function requestRaceReady(): void {
+  if (!preraceShown) {
+    return;
+  }
+  if (mpMode) {
+    toggleMultiplayerReady();
+    return;
+  }
+  if (!localRace) {
+    return;
+  }
+  clearPreRace();
+  const generation = raceGeneration + 1;
+  raceGeneration = generation;
+  clearCountdownTimers();
+  raceCountdown.hidden = true;
+  raceCountdown.textContent = "";
+  inputLocked = true;
+  runRaceCountdown(generation);
+}
+
 function showRaceResults(view: RaceView): void {
-  const rows = buildRaceResultRows(view);
+  showResultRows(buildRaceResultRows(view));
+}
+
+function showResultRows(rows: RaceResultRow[]): void {
   raceResultsRows.replaceChildren();
   for (const row of rows) {
     const item = document.createElement("li");
     item.className = "race-result-row";
-    if (row.name === "You") {
+    if (row.isPlayer === true || row.name === "You") {
       item.classList.add("is-player");
     }
     item.setAttribute("data-testid", "race-result-row");
@@ -1649,12 +2237,22 @@ function runRaceCountdown(generation: number): void {
 }
 
 async function startRace(generation: number): Promise<void> {
-  if (!spectatorMode) {
+  if (!spectatorMode && !mpSpectating) {
     inputLocked = false;
+  }
+  if (mpMode && mpSpectating) {
+    // Spectators keep watching; they never start a local race or report input.
+    inputLocked = true;
+    return;
   }
   if (!physics) {
     if (generation === raceGeneration) {
       raceDirector?.start();
+      if (mpMode) {
+        mpPhase = "running";
+        mpLocalStartMs = performance.now();
+        updateQuitVoteUi();
+      }
     }
     return;
   }
@@ -1668,17 +2266,23 @@ async function startRace(generation: number): Promise<void> {
       return;
     }
     raceDirector?.start();
+    if (mpMode) {
+      mpPhase = "running";
+      mpLocalStartMs = performance.now();
+      updateQuitVoteUi();
+    }
   } catch (error) {
     console.warn("race start failed", error);
   }
 }
 
-async function startLocalRaceCountdown(): Promise<void> {
+async function prepareLocalRace(): Promise<void> {
   const generation = raceGeneration + 1;
   raceGeneration = generation;
   clearCountdownTimers();
   raceCountdown.hidden = true;
   raceCountdown.textContent = "";
+  clearPreRace();
   inputLocked = true;
   clearRaceResults();
   const viewer = window.__driveViewer;
@@ -1689,7 +2293,7 @@ async function startLocalRaceCountdown(): Promise<void> {
   if (physics) {
     try {
       // Pause before re-gridding so the placement frames are the only fresh AI
-      // frames published before GO.
+      // frames published before the ready gate.
       await physics.pause();
       if (generation !== raceGeneration) {
         return;
@@ -1702,7 +2306,7 @@ async function startLocalRaceCountdown(): Promise<void> {
   }
   raceDirector?.reset();
   // Drop any frames from a previous run after the worker is paused, then let
-  // the placement frames through so the AI are visible during the countdown.
+  // the placement frames through so the AI are visible on the grid.
   resetAiBuffers();
   playerState?.clear();
   aiIgnoreFrames = false;
@@ -1726,7 +2330,7 @@ async function startLocalRaceCountdown(): Promise<void> {
   if (generation !== raceGeneration) {
     return;
   }
-  runRaceCountdown(generation);
+  showPreRace();
 }
 
 function reset() {
@@ -1753,7 +2357,13 @@ function reset() {
   keys.clear();
   lastFrame = performance.now() / 1000;
   if (localRace) {
-    void startLocalRaceCountdown();
+    void prepareLocalRace();
+  } else if (mpMode) {
+    if (mpPhase === "lobby" || mpPhase === "finished") {
+      prepareMultiplayerLobby();
+    } else if (relay && physics) {
+      void physics.placeOnGrid(relay.slot).finally(() => playerState?.clear());
+    }
   } else if (relay && physics) {
     void physics.placeOnGrid(relay.slot).finally(() => playerState?.clear());
   }
@@ -2463,6 +3073,10 @@ async function boot() {
     raceView.available && Array.isArray(raceView.sectors)
       ? raceView.sectors.length
       : 0;
+  mpLayoutLength =
+    raceView.available && raceView.layout
+      ? raceLayoutLength(raceView.layout)
+      : 0;
   const gridCount =
     raceView.available && Array.isArray(raceView.grid)
       ? raceView.grid.length
@@ -3135,6 +3749,15 @@ async function boot() {
       return;
     }
     const key = event.key.toLowerCase();
+    if (key === "enter") {
+      if (preraceShown) {
+        event.preventDefault();
+        if (!event.repeat) {
+          requestRaceReady();
+        }
+      }
+      return;
+    }
     if ([
       "w",
       "a",
@@ -3184,6 +3807,12 @@ async function boot() {
   window.addEventListener("blur", () => keys.clear());
   resetButton.addEventListener("click", reset);
   raceRestartButton.addEventListener("click", reset);
+  raceReadyButton.addEventListener("click", requestRaceReady);
+  raceReadyButton.addEventListener("touchend", (event) => {
+    event.preventDefault();
+    requestRaceReady();
+  });
+  raceQuitVoteButton.addEventListener("click", requestQuitVote);
   cameraButton.addEventListener("click", toggleCameraMode);
   bodyToggle.addEventListener("click", () => setBodyVisible(!bodyVisible));
   setCameraMode(loadCameraMode());
@@ -3302,7 +3931,7 @@ async function boot() {
   }
 
   if (localRace) {
-    await startLocalRaceCountdown();
+    await prepareLocalRace();
   }
 
   status.textContent = "ready";
@@ -3386,6 +4015,9 @@ async function boot() {
     const gearDown = wheelButtonPressed("gearDown");
     const neutral = wheelButtonPressed("neutral");
     const reverse = wheelButtonPressed("reverse");
+    if (wheelButtonPressed("ready")) {
+      requestRaceReady();
+    }
     let manualGear = false;
 
     if (neutral || keyNeutral) {

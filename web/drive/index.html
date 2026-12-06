@@ -252,6 +252,36 @@
       #race-position-stat[hidden] {
         display: none;
       }
+      #race-quit-vote {
+        pointer-events: auto;
+        border: 1px solid #3a4350;
+        border-radius: 3px;
+        background: #151a21;
+        color: #e6e8eb;
+        padding: 4px 8px;
+        font: inherit;
+        font-size: 11px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      #race-quit-vote:hover {
+        background: #1c2430;
+      }
+      #race-quit-vote.is-voted,
+      #race-quit-vote:disabled {
+        border-color: #f87171;
+        color: #f87171;
+        cursor: default;
+      }
+      #race-quit-vote[hidden],
+      #race-quit-votes[hidden] {
+        display: none;
+      }
+      #race-quit-votes {
+        color: #cbd5e1;
+        font-size: 11px;
+        white-space: nowrap;
+      }
       #race-countdown {
         position: fixed;
         inset: 0;
@@ -350,6 +380,108 @@
         color: #cbd5e1;
         text-align: right;
         white-space: nowrap;
+      }
+      #race-prerace {
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        z-index: 16;
+        width: min(460px, calc(100vw - 32px));
+        max-height: min(70vh, 560px);
+        overflow: auto;
+        padding: 18px 18px 16px;
+        border: 1px solid #3a4350;
+        border-radius: 4px;
+        background: rgba(10, 13, 17, 0.96);
+        color: #e6e8eb;
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+        transform: translate(-50%, -50%);
+      }
+      #race-prerace[hidden] {
+        display: none;
+      }
+      .race-prerace-eyebrow {
+        color: #38bdf8;
+        font-size: 10px;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+      #race-prerace h2 {
+        margin: 6px 0 4px;
+        color: #f8fafc;
+        font-size: 22px;
+        letter-spacing: -0.02em;
+        text-transform: none;
+      }
+      .race-prerace-meta {
+        margin: 0 0 12px;
+        color: #8f9bab;
+        font-size: 12px;
+      }
+      .race-prerace-field {
+        display: grid;
+        gap: 4px;
+        margin: 0 0 14px;
+        padding: 0;
+        list-style: none;
+      }
+      .race-prerace-row {
+        display: grid;
+        grid-template-columns: 2.5rem minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: baseline;
+        padding: 6px 7px;
+        border: 1px solid #202630;
+        background: #0d1117;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .race-prerace-row.is-player {
+        border-color: #38bdf8;
+      }
+      .race-prerace-row[data-ready="1"] .race-prerace-status {
+        color: #22c55e;
+      }
+      .race-prerace-position {
+        color: #8f9bab;
+      }
+      .race-prerace-name {
+        overflow: hidden;
+        color: #f8fafc;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .race-prerace-status {
+        color: #8f9bab;
+        text-align: right;
+        white-space: nowrap;
+      }
+      #race-ready {
+        width: 100%;
+        border: 1px solid #38bdf8;
+        border-radius: 3px;
+        background: #38bdf8;
+        color: #081018;
+        padding: 11px 14px;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      #race-ready:hover {
+        background: #7dd3fc;
+      }
+      #race-ready:disabled {
+        border-color: #3a4350;
+        background: #151a21;
+        color: #667080;
+        cursor: default;
+      }
+      .race-prerace-hint {
+        margin: 10px 0 0;
+        color: #667080;
+        font-size: 11px;
+        text-align: center;
       }
       #touch-controls {
         display: none;
@@ -736,9 +868,19 @@
         <span class="race-label">AI</span>
         <span class="race-value" id="race-ai" data-testid="race-ai-count">0</span>
       </div>
+      <button id="race-quit-vote" data-testid="race-quit-vote" type="button" hidden>Quit vote</button>
+      <span id="race-quit-votes" data-testid="race-quit-votes" hidden></span>
       <span id="race-wrong-way" data-testid="race-wrong-way" hidden>WRONG WAY</span>
     </div>
     <div id="race-countdown" data-testid="race-countdown" role="status" aria-live="assertive" hidden></div>
+    <section id="race-prerace" data-testid="race-prerace" role="dialog" aria-labelledby="race-prerace-title" hidden>
+      <div class="race-prerace-eyebrow">Race</div>
+      <h2 id="race-prerace-title">Ready to race</h2>
+      <p id="race-prerace-meta" class="race-prerace-meta" data-testid="race-prerace-meta">5 laps · 4 cars</p>
+      <ol id="race-prerace-field" class="race-prerace-field" data-testid="race-prerace-field"></ol>
+      <button id="race-ready" data-testid="race-ready" type="button">Ready / Start</button>
+      <p class="race-prerace-hint">Press Enter, tap Ready, or press your wheel's Ready button.</p>
+    </section>
     <canvas
       id="race-overlay"
       data-testid="race-overlay"

@@ -6,6 +6,7 @@ export interface RaceResultRow {
   laps: number;
   time: number | null;
   timeText: string;
+  isPlayer?: boolean;
 }
 
 /** Formats a race result time as `m:ss.ss`, or a dash when unavailable. */
@@ -35,6 +36,7 @@ export function buildRaceResultRows(view: RaceView): RaceResultRow[] {
         laps,
         time: finished ? car.finishTime : null,
         timeText: formatRaceResultTime(finished ? car.finishTime : null),
+        isPlayer: car.isPlayer,
       };
     });
 }

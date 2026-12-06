@@ -1,9 +1,42 @@
 import type { CarCategory } from "../assets/types.ts";
+import {
+  DEFAULT_RACE_LAPS,
+  MAX_RACE_LAPS,
+  MIN_RACE_LAPS,
+} from "./protocol.ts";
 
 const NAME_STORAGE_KEY = "lapster.net.name.v1";
 const PASSWORD_STORAGE_KEY = "lapster.net.password.v1";
 const RELAY_STORAGE_KEY = "lapster.net.relay.v1";
 const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/**
+ * Parses a laps value from a URL or form field. Missing or non-numeric values
+ * fall back to the default; numbers are truncated and clamped to the room
+ * range so a shared link can never request an invalid race length.
+ */
+export function normalizeRaceLaps(
+  value: string | number | null | undefined,
+  fallback: number = DEFAULT_RACE_LAPS,
+): number {
+  const raw =
+    typeof value === "number" ? String(value) : (value?.trim() ?? "");
+  if (raw === "") {
+    return fallback;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return fallback;
+  }
+  const laps = Math.trunc(parsed);
+  if (laps < MIN_RACE_LAPS) {
+    return MIN_RACE_LAPS;
+  }
+  if (laps > MAX_RACE_LAPS) {
+    return MAX_RACE_LAPS;
+  }
+  return laps;
+}
 
 export function makeRoomCode(length = 6): string {
   const bytes = new Uint8Array(length);
@@ -114,6 +147,7 @@ export function lobbyInviteUrl(
   track: string,
   relayUrl?: string | null,
   category?: CarCategory | null,
+  laps?: number | null,
 ): string {
   const url = new URL(baseHref);
   url.search = "";
@@ -123,6 +157,9 @@ export function lobbyInviteUrl(
   url.searchParams.set("track", track);
   if (category) {
     url.searchParams.set("category", category);
+  }
+  if (typeof laps === "number" && Number.isFinite(laps)) {
+    url.searchParams.set("laps", String(normalizeRaceLaps(laps)));
   }
   if (relayUrl) {
     url.searchParams.set("ws", relayUrl);
@@ -137,6 +174,7 @@ export function driveRoomUrl(
   track: string,
   relayUrl?: string | null,
   category?: CarCategory | null,
+  laps?: number | null,
 ): string {
   const url = new URL(baseHref);
   url.search = "";
@@ -147,6 +185,9 @@ export function driveRoomUrl(
   url.searchParams.set("track", track);
   if (category) {
     url.searchParams.set("category", category);
+  }
+  if (typeof laps === "number" && Number.isFinite(laps)) {
+    url.searchParams.set("laps", String(normalizeRaceLaps(laps)));
   }
   if (relayUrl) {
     url.searchParams.set("ws", relayUrl);

@@ -13,7 +13,8 @@ export const BUTTON_ACTIONS = [
   ['gear6', 'Gear 6'],
   ['gear7', 'Gear 7'],
   ['gear8', 'Gear 8'],
-  ['handbrake', 'Handbrake']
+  ['handbrake', 'Handbrake'],
+  ['ready', 'Ready / start']
 ];
 
 const HAT_DIRECTIONS = ['up', 'up-right', 'right', 'down-right', 'down', 'down-left', 'left', 'up-left'];

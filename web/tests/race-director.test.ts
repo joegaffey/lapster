@@ -262,3 +262,132 @@ test("raceLayoutLength follows closed and open layouts", () => {
   assert.equal(raceLayoutLength(closed), 12);
   assert.equal(raceLayoutLength(open), 7);
 });
+
+import {
+  compareRaceOrder,
+} from "../src/race/race-director.ts";
+import {
+  computeRaceStandings,
+  standingsToResultRows,
+} from "../src/race/race-standings.ts";
+import type { PlayerInfo, RaceProgressInfo } from "../src/net/protocol.ts";
+
+const mpPlayers = (): PlayerInfo[] => [
+  { id: 1, slot: 0, name: "Alice", ready: false, spectating: false },
+  { id: 2, slot: 1, name: "Bob", ready: false, spectating: false },
+  { id: 3, slot: 2, name: "Cara", ready: false, spectating: false },
+];
+
+const report = (
+  playerId: number,
+  overrides: Partial<RaceProgressInfo> = {},
+): RaceProgressInfo => ({
+  player_id: playerId,
+  lap: 1,
+  sector: 1,
+  progress: 0,
+  distance_m: 0,
+  started: true,
+  finished: false,
+  finish_time: null,
+  best_lap_time: null,
+  ...overrides,
+});
+
+test("compareRaceOrder ranks finishes then distance then grid", () => {
+  assert.ok(
+    compareRaceOrder(
+      { finished: true, finishTime: 60, totalDistanceM: 300, startRank: 2 },
+      { finished: true, finishTime: 61, totalDistanceM: 400, startRank: 0 },
+    ) < 0,
+  );
+  assert.ok(
+    compareRaceOrder(
+      { finished: false, finishTime: null, totalDistanceM: 210, startRank: 2 },
+      { finished: false, finishTime: null, totalDistanceM: 150, startRank: 0 },
+    ) < 0,
+  );
+  assert.ok(
+    compareRaceOrder(
+      { finished: false, finishTime: null, totalDistanceM: 100, startRank: 1 },
+      { finished: false, finishTime: null, totalDistanceM: 100, startRank: 0 },
+    ) > 0,
+  );
+});
+
+test("multiplayer standings agree for every client's self id", () => {
+  const progress = [
+    report(1, { lap: 2, progress: 0.5, distance_m: 50 }),
+    report(2, { lap: 3, progress: 0.1, distance_m: 10 }),
+    report(3, {
+      lap: 3,
+      progress: 0.2,
+      distance_m: 20,
+      finished: true,
+      finish_time: 90,
+    }),
+  ];
+  const fromA = computeRaceStandings({
+    totalLaps: 3,
+    layoutLength: 100,
+    selfId: 1,
+    players: mpPlayers(),
+    progress,
+  });
+  const fromB = computeRaceStandings({
+    totalLaps: 3,
+    layoutLength: 100,
+    selfId: 2,
+    players: mpPlayers(),
+    progress,
+  });
+  assert.deepEqual(
+    fromA.map((car) => [car.position, car.playerId, car.name]),
+    [
+      [1, 3, "Cara"],
+      [2, 2, "Bob"],
+      [3, 1, "Alice"],
+    ],
+  );
+  assert.deepEqual(
+    fromA.map((car) => car.playerId),
+    fromB.map((car) => car.playerId),
+  );
+  assert.equal(fromA.find((car) => car.playerId === 1)?.isPlayer, true);
+  assert.equal(fromB.find((car) => car.playerId === 2)?.isPlayer, true);
+});
+
+test("multiplayer standings exclude spectators and mark missing racers DNF", () => {
+  const players = [
+    ...mpPlayers(),
+    { id: 4, slot: 3, name: "Watcher", ready: false, spectating: true },
+  ];
+  const standings = computeRaceStandings({
+    totalLaps: 3,
+    layoutLength: 100,
+    selfId: 1,
+    players,
+    progress: [
+      report(1, { finished: true, finish_time: 61 }),
+      report(4, { lap: 3, progress: 0.9, distance_m: 90 }),
+    ],
+  });
+  assert.deepEqual(
+    standings.map((car) => car.playerId),
+    [1, 2, 3],
+  );
+  assert.equal(standings.find((car) => car.playerId === 4), undefined);
+  assert.equal(standings.find((car) => car.playerId === 2)?.dnf, true);
+  assert.equal(standings.find((car) => car.playerId === 3)?.dnf, true);
+
+  const rows = standingsToResultRows(standings, 3);
+  assert.deepEqual(
+    rows.map((row) => [row.position, row.name, row.timeText]),
+    [
+      [1, "Alice", "1:01.00"],
+      [2, "Bob", "—"],
+      [3, "Cara", "—"],
+    ],
+  );
+  assert.equal(rows[0].isPlayer, true);
+});

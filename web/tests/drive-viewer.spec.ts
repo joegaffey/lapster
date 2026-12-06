@@ -1145,3 +1145,53 @@ test("contact=proxy applies a fresh remote pose; observe stays inert", async ({
   expect(observe.diagnostics.contactMode).toBe("observe");
   expect(errors).toEqual([]);
 });
+
+test("single-player race waits for Ready and starts by click or Enter", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/web/drive/?track=race-loop&ai=1");
+  await page.bringToFront();
+  await waitForReady(page);
+
+  // No automatic countdown on load: the car and AI hold on the grid.
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await expect(page.locator("#race-ready")).toBeVisible();
+  await expect(page.locator("#race-prerace-meta")).toContainText("lap");
+  await expect(
+    page.locator("#race-prerace-field [data-testid=race-prerace-row]"),
+  ).toHaveCount(2);
+  await expect(page.locator("#race-overlay")).toBeHidden();
+  await page.waitForTimeout(1200);
+  await expect(page.locator("#race-overlay")).toBeHidden();
+  const held = await telemetry(page);
+  expect(held.raceState.started).toBe(false);
+
+  // Clicking Ready starts the existing five-second countdown.
+  await page.locator("#race-ready").click();
+  await expect(page.locator("#race-prerace")).toBeHidden();
+  await expect(page.locator("#race-overlay")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(1|2|3|4|5|GO)$/,
+  );
+
+  // Reset cancels the countdown and returns to the pre-race gate.
+  await page.keyboard.press("r");
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toBeHidden();
+  expect((await telemetry(page)).raceState.started).toBe(false);
+
+  // Enter also triggers the countdown from the gate.
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#race-prerace")).toBeHidden();
+  await expect(page.locator("#race-overlay")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(1|2|3|4|5|GO)$/,
+  );
+
+  expect(pageErrors).toEqual([]);
+});

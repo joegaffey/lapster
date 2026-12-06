@@ -176,6 +176,9 @@ test("race launcher starts a three-AI race on the loop", async ({ page }) => {
 
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await page.locator("#race-ready").click();
+  await expect(page.locator("#race-prerace")).toBeHidden();
   await page.waitForFunction(
     () => {
       const overlay = document.querySelector("#race-overlay");
