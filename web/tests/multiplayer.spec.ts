@@ -101,6 +101,10 @@ test("customise session saves mode, laps, category, car, and track", async ({
   );
   await page.locator("#customise-session").click();
   await expect(page.locator("#session-dialog")).toBeVisible();
+  await expect(
+    page.locator('#session-track option[value="race-loop"]'),
+  ).toHaveCount(0);
+  await expect(page.locator("#session-track option")).toHaveCount(3);
   expect(await page.evaluate(() => document.activeElement?.id)).toBe(
     "session-mode",
   );
@@ -114,7 +118,7 @@ test("customise session saves mode, laps, category, car, and track", async ({
   await page.selectOption("#session-category", "gp67");
   await expect(page.locator("#session-car option")).toHaveCount(6);
   await page.selectOption("#session-car", "67gp-guthrie-eagle");
-  await page.selectOption("#session-track", "race-loop");
+  await page.selectOption("#session-track", "loop-spline-point-terrain");
   await page.locator("#session-save").click();
   await expect(page.locator("#session-dialog")).toBeHidden();
 
@@ -122,14 +126,14 @@ test("customise session saves mode, laps, category, car, and track", async ({
   await expect(page.locator("#laps-name")).toHaveText("8 laps");
   await expect(page.locator("#category-name")).toHaveText("GP 67");
   await expect(page.locator("#car-name")).toHaveText("Guthrie Eagle");
-  await expect(page.locator("#track-name")).toHaveText("Race Loop");
+  await expect(page.locator("#track-name")).toHaveText("Loop Spline Point Terrain");
 
   const url = new URL(page.url());
   expect(url.searchParams.get("mode")).toBe("race");
   expect(url.searchParams.get("laps")).toBe("8");
   expect(url.searchParams.get("category")).toBe("gp67");
   expect(url.searchParams.get("car")).toBe("67gp-guthrie-eagle");
-  expect(url.searchParams.get("track")).toBe("race-loop");
+  expect(url.searchParams.get("track")).toBe("loop-spline-point-terrain");
 
   expect(
     await page.evaluate(() => localStorage.getItem("lapster.category.v1")),
@@ -139,7 +143,7 @@ test("customise session saves mode, laps, category, car, and track", async ({
   ).toBe("67gp-guthrie-eagle");
   expect(
     await page.evaluate(() => localStorage.getItem("lapster.track.v1")),
-  ).toBe("race-loop");
+  ).toBe("loop-spline-point-terrain");
 
   await page.locator("#copy-invite").click();
   const copied = await page.evaluate(() => (window as any).__copied);
@@ -149,7 +153,7 @@ test("customise session saves mode, laps, category, car, and track", async ({
   expect(invite.searchParams.get("laps")).toBe("8");
   expect(invite.searchParams.get("category")).toBe("gp67");
   expect(invite.searchParams.get("car")).toBe("67gp-guthrie-eagle");
-  expect(invite.searchParams.get("track")).toBe("race-loop");
+  expect(invite.searchParams.get("track")).toBe("loop-spline-point-terrain");
 
   await page.locator("#customise-session").click();
   await page.selectOption("#session-mode", "free");

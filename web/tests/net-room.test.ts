@@ -16,6 +16,11 @@ import {
   type RaceProgressInfo,
 } from "../src/net/protocol.ts";
 import {
+  findTrack,
+  loadSelectedTrack,
+  USER_TRACK_OPTIONS,
+} from "../src/ui/track-selection.ts";
+import {
   joinMessage,
   raceProgressMessage,
   raceQuitVoteMessage,
@@ -392,4 +397,32 @@ test("room mode defaults to free and round-trips through room URLs", () => {
   assert.equal(drive.searchParams.get("mp"), "1");
   assert.equal(drive.searchParams.get("mode"), "free");
   assert.equal(drive.searchParams.get("laps"), "5");
+});
+
+test("race-loop is hidden from user track lists but still resolves for tests", () => {
+  const ids = USER_TRACK_OPTIONS.map((track) => track.id);
+  assert.deepEqual(ids, [
+    "skidpad05",
+    "drift-sketchfab",
+    "loop-spline-point-terrain",
+  ]);
+  assert.equal(ids.includes("race-loop"), false);
+  assert.equal(findTrack("race-loop")?.id, "race-loop");
+  assert.equal(findTrack("race-loop")?.testOnly, true);
+  assert.equal(findTrack("loop-spline-point-terrain")?.testOnly, undefined);
+
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: () => "race-loop" },
+  });
+  try {
+    assert.equal(loadSelectedTrack().id, "skidpad05");
+  } finally {
+    if (original) {
+      Object.defineProperty(globalThis, "localStorage", original);
+    } else {
+      delete (globalThis as any).localStorage;
+    }
+  }
 });

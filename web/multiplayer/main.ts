@@ -13,7 +13,7 @@ import {
   findTrack,
   loadSelectedTrack,
   saveSelectedTrack,
-  TRACK_OPTIONS,
+  USER_TRACK_OPTIONS,
 } from "../src/ui/track-selection.ts";
 import {
   driveRoomUrl,
@@ -88,7 +88,7 @@ for (const entry of CAR_CATEGORIES) {
   option.textContent = entry.name;
   dialogCategory.append(option);
 }
-for (const track of TRACK_OPTIONS) {
+for (const track of USER_TRACK_OPTIONS) {
   const option = document.createElement("option");
   option.value = track.id;
   option.textContent = track.name;
