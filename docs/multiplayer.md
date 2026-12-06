@@ -16,8 +16,10 @@ vehicle physics.
   contact without server authority (ADR-0030).
 - A stale remote stream (>250 ms) becomes a translucent, non-colliding ghost and
   recovers after 500 ms of fresh data.
-- Races: the room creator sets laps; all racers ready up and a 5 s countdown
-  starts, with shared standings/results computed by each client (ADR-0031).
+- Rooms are **free drive** (default) or **race**, chosen by the creator at room
+  creation and fixed like car/track (ADR-0031).
+- Races: the creator sets laps; all racers ready up and a 5 s countdown starts,
+  with shared standings/results computed by each client.
 - Late joiners spectate the current race.
 - Offline Pages deployment and the single-player physics worker are unchanged.
 
@@ -40,8 +42,14 @@ vehicle physics.
 
 ## Races
 
-- The room creator sets laps when creating the room (1-10, default 5); the room
-  fixes them like car and track. The lobby, invite, and Drive URL carry `laps`.
+- A room is **free drive** (default) or **race**. Free drive keeps the previous
+  garage-bay driving and contact with no ready/countdown/standings; race uses
+  the flow below. The creator sets the mode at room creation; it is fixed, and
+  the relay ignores ready/race messages in free rooms. The lobby, invite, and
+  Drive URL carry `mode`.
+- The room creator sets laps when creating a race room (1-10, default 5); the
+  room fixes them like car and track. The lobby, invite, and Drive URL carry
+  `laps`.
 - Each player toggles Ready with Enter, the on-screen button, or a configured
   WebHID wheel button. When at least two racers are present and every racer is
   ready, the relay broadcasts one `race_start`; clients run a 5 s countdown and
@@ -138,8 +146,8 @@ Codespace awake during the test.
 
 ## Room Behaviour
 
-- The first join creates the room and fixes its car/track pair and laps.
-- Later joins must use the same car/track; the room's laps win.
+- The first join creates the room and fixes its car/track pair, mode, and laps.
+- Later joins must use the same car/track; the room's mode and laps win.
 - Ready and spectating are per player. Readiness resets after every race.
 - Slots follow the garage bay layout, spaced 8 m apart across five bays per row.
 - Empty rooms are removed immediately.
@@ -153,7 +161,7 @@ Control and state messages are JSON over `/ws`.
 Client to server:
 
 ```json
-{"type":"join","room":"TEST","password":"","name":"Driver","car":"mazda-rx7","track":"skidpad05","laps":5}
+{"type":"join","room":"TEST","password":"","name":"Driver","car":"mazda-rx7","track":"skidpad05","mode":"race","laps":5}
 {"type":"state","seq":1,"tick":123,"state":[0.0,0.0,0.0,0.0]}
 {"type":"ready","ready":true}
 {"type":"race_progress","race_id":1,"lap":1,"sector":2,"progress":0.31,"distance_m":240.5,"started":true,"finished":false,"finish_time":null,"best_lap_time":null}
@@ -164,7 +172,7 @@ Client to server:
 Server to client:
 
 ```json
-{"type":"welcome","player_id":1,"slot":0,"room":"TEST","car":"mazda-rx7","track":"skidpad05","laps":5,"max_players":4,"players":[],"states":[],"race":{"phase":"lobby","race_id":0,"countdown_ms":5000,"progress":[]}}
+{"type":"welcome","player_id":1,"slot":0,"room":"TEST","car":"mazda-rx7","track":"skidpad05","mode":"race","laps":5,"max_players":4,"players":[],"states":[],"race":{"phase":"lobby","race_id":0,"countdown_ms":5000,"progress":[]}}
 {"type":"roster","players":[]}
 {"type":"state","player_id":1,"seq":1,"tick":123,"state":[]}
 {"type":"race_start","race_id":1,"laps":5,"countdown_ms":5000}
@@ -214,6 +222,9 @@ Use two separate browser profiles or two machines so both pages remain active.
     grid.
 22. In single-player, load a race and confirm it waits for Ready; Enter and the
     on-screen button both start the countdown.
+23. Create a **free drive** room and confirm there is no ready gate or race HUD
+    and the cars spawn in garage bays; create a **race** room and confirm the
+    ready/countdown flow.
 
 The automated suite covers the relay room/race logic, client protocol helpers,
 and standings. The two-browser game test is kept manual for now because headless

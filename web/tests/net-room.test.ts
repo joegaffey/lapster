@@ -8,6 +8,7 @@ import {
   normalizeRaceLaps,
   normalizeRelayUrl,
   normalizeRoomCode,
+  normalizeRoomMode,
 } from "../src/net/room.ts";
 import {
   parseServerMessage,
@@ -176,6 +177,7 @@ test("join and ready messages carry the shared wire fields", () => {
     name: "Driver",
     car: "mazda-rx7",
     track: "skidpad05",
+    mode: "free",
     laps: 5,
   });
   const withLaps = joinMessage({
@@ -184,9 +186,11 @@ test("join and ready messages carry the shared wire fields", () => {
     name: "Driver",
     car: "mazda-rx7",
     track: "skidpad05",
+    mode: "race",
     laps: 8,
   });
   assert.equal(withLaps.laps, 8);
+  assert.equal(withLaps.mode, "race");
   assert.deepEqual(readyMessage(true), { type: "ready", ready: true });
   assert.deepEqual(readyMessage(false), { type: "ready", ready: false });
 });
@@ -263,12 +267,11 @@ test("protocol parses the new race messages", () => {
     ),
     { type: "race_finished", race_id: 4, reason: "quit", progress: [progress] },
   );
-  assert.equal(
-    parseServerMessage(
-      '{"type":"welcome","player_id":1,"slot":0,"room":"ABC","car":"c","track":"t","laps":7,"max_players":4,"players":[],"states":[],"race":{"phase":"lobby","race_id":0,"countdown_ms":0,"progress":[]}}',
-    )?.type,
-    "welcome",
+  const welcome = parseServerMessage(
+    '{"type":"welcome","player_id":1,"slot":0,"room":"ABC","car":"c","track":"t","mode":"race","laps":7,"max_players":4,"players":[],"states":[],"race":{"phase":"lobby","race_id":0,"countdown_ms":0,"progress":[]}}',
   );
+  assert.equal(welcome?.type, "welcome");
+  assert.equal(welcome?.type === "welcome" ? welcome.mode : null, "race");
 });
 
 import {
@@ -348,4 +351,45 @@ test("spectating remotes are excluded from state, render, and proxy feeds", () =
   assert.equal(isRacingRemote(undefined), false);
   assert.equal(isRacingRemote({ spectating: true }), false);
   assert.equal(isRacingRemote({ spectating: false }), true);
+});
+
+test("room mode defaults to free and round-trips through room URLs", () => {
+  assert.equal(normalizeRoomMode(null), "free");
+  assert.equal(normalizeRoomMode(undefined), "free");
+  assert.equal(normalizeRoomMode(""), "free");
+  assert.equal(normalizeRoomMode("free"), "free");
+  assert.equal(normalizeRoomMode(" Race "), "race");
+  assert.equal(normalizeRoomMode("RACE"), "race");
+  assert.equal(normalizeRoomMode("spectate"), "free");
+
+  const invite = new URL(
+    lobbyInviteUrl(
+      "https://example.test/web/multiplayer/",
+      "ABC123",
+      "mazda-rx7",
+      "skidpad05",
+      null,
+      "road",
+      5,
+      "race",
+    ),
+  );
+  assert.equal(invite.searchParams.get("mode"), "race");
+  assert.equal(invite.searchParams.get("laps"), "5");
+
+  const drive = new URL(
+    driveRoomUrl(
+      "https://example.test/web/drive/",
+      "ABC123",
+      "mazda-rx7",
+      "skidpad05",
+      null,
+      "road",
+      5,
+      "free",
+    ),
+  );
+  assert.equal(drive.searchParams.get("mp"), "1");
+  assert.equal(drive.searchParams.get("mode"), "free");
+  assert.equal(drive.searchParams.get("laps"), "5");
 });

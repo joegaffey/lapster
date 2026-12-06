@@ -1,14 +1,23 @@
 import type { CarCategory } from "../assets/types.ts";
 import {
   DEFAULT_RACE_LAPS,
+  DEFAULT_ROOM_MODE,
   MAX_RACE_LAPS,
   MIN_RACE_LAPS,
+  type RoomMode,
 } from "./protocol.ts";
 
 const NAME_STORAGE_KEY = "lapster.net.name.v1";
 const PASSWORD_STORAGE_KEY = "lapster.net.password.v1";
 const RELAY_STORAGE_KEY = "lapster.net.relay.v1";
 const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/** Normalises a room mode; anything other than `race` is free drive. */
+export function normalizeRoomMode(
+  value: string | null | undefined,
+): RoomMode {
+  return value?.trim().toLowerCase() === "race" ? "race" : DEFAULT_ROOM_MODE;
+}
 
 /**
  * Parses a laps value from a URL or form field. Missing or non-numeric values
@@ -148,6 +157,7 @@ export function lobbyInviteUrl(
   relayUrl?: string | null,
   category?: CarCategory | null,
   laps?: number | null,
+  mode?: RoomMode | null,
 ): string {
   const url = new URL(baseHref);
   url.search = "";
@@ -160,6 +170,9 @@ export function lobbyInviteUrl(
   }
   if (typeof laps === "number" && Number.isFinite(laps)) {
     url.searchParams.set("laps", String(normalizeRaceLaps(laps)));
+  }
+  if (mode) {
+    url.searchParams.set("mode", normalizeRoomMode(mode));
   }
   if (relayUrl) {
     url.searchParams.set("ws", relayUrl);
@@ -175,6 +188,7 @@ export function driveRoomUrl(
   relayUrl?: string | null,
   category?: CarCategory | null,
   laps?: number | null,
+  mode?: RoomMode | null,
 ): string {
   const url = new URL(baseHref);
   url.search = "";
@@ -188,6 +202,9 @@ export function driveRoomUrl(
   }
   if (typeof laps === "number" && Number.isFinite(laps)) {
     url.searchParams.set("laps", String(normalizeRaceLaps(laps)));
+  }
+  if (mode) {
+    url.searchParams.set("mode", normalizeRoomMode(mode));
   }
   if (relayUrl) {
     url.searchParams.set("ws", relayUrl);

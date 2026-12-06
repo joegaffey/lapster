@@ -1,6 +1,7 @@
 import { loadRelayUrl } from "./room.ts";
 import {
   DEFAULT_RACE_LAPS,
+  DEFAULT_ROOM_MODE,
   parseServerMessage,
   type ClientMessage,
   type JoinMessage,
@@ -14,6 +15,7 @@ import {
   type RaceSnapshot,
   type RaceStartMessage,
   type ReadyMessage,
+  type RoomMode,
   type ServerMessage,
   type StateMessage,
   type WelcomeMessage,
@@ -26,6 +28,7 @@ export interface RelayOptions {
   car: string;
   track: string;
   laps?: number;
+  mode?: RoomMode;
   url?: string;
 }
 
@@ -37,6 +40,7 @@ export function joinMessage(options: RelayOptions): JoinMessage {
     name: options.name,
     car: options.car,
     track: options.track,
+    mode: options.mode ?? DEFAULT_ROOM_MODE,
     laps: options.laps ?? DEFAULT_RACE_LAPS,
   };
 }
@@ -75,6 +79,7 @@ export class RelayClient {
   slot = 0;
   room = "";
   laps = DEFAULT_RACE_LAPS;
+  mode: RoomMode = DEFAULT_ROOM_MODE;
   maxPlayers = 4;
   players: PlayerInfo[] = [];
   race: RaceSnapshot | null = null;
@@ -181,6 +186,7 @@ export class RelayClient {
         this.slot = message.slot;
         this.room = message.room;
         this.laps = message.laps;
+        this.mode = message.mode ?? DEFAULT_ROOM_MODE;
         this.race = message.race;
         this.maxPlayers = message.max_players;
         this.players = message.players;

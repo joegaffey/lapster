@@ -16,14 +16,17 @@ import {
   normalizeRaceLaps,
   normalizeRelayUrl,
   normalizeRoomCode,
+  normalizeRoomMode,
   savePlayerName,
   saveRelayUrl,
   saveRoomPassword,
 } from "../src/net/room.ts";
 import {
   DEFAULT_RACE_LAPS,
+  DEFAULT_ROOM_MODE,
   MAX_RACE_LAPS,
   MIN_RACE_LAPS,
+  type RoomMode,
 } from "../src/net/protocol.ts";
 
 const params = new URLSearchParams(window.location.search);
@@ -37,10 +40,13 @@ const roomInput = document.querySelector<HTMLInputElement>("#room")!;
 const nameInput = document.querySelector<HTMLInputElement>("#name")!;
 const passwordInput = document.querySelector<HTMLInputElement>("#password")!;
 const relayInput = document.querySelector<HTMLInputElement>("#relay")!;
+const modeSelect = document.querySelector<HTMLSelectElement>("#mode")!;
+const lapsField = document.querySelector<HTMLElement>("#laps-field")!;
 const lapsSelect = document.querySelector<HTMLSelectElement>("#laps")!;
 const carName = document.querySelector<HTMLElement>("#car-name")!;
 const categoryName = document.querySelector<HTMLElement>("#category-name")!;
 const trackName = document.querySelector<HTMLElement>("#track-name")!;
+const modeName = document.querySelector<HTMLElement>("#mode-name")!;
 const lapsName = document.querySelector<HTMLElement>("#laps-name")!;
 const serverName = document.querySelector<HTMLElement>("#server-name")!;
 const status = document.querySelector<HTMLElement>("#status")!;
@@ -59,6 +65,9 @@ if (params.get("ws")) {
 }
 roomInput.value = normalizeRoomCode(params.get("room")) ?? makeRoomCode();
 nameInput.value = loadPlayerName();
+modeSelect.value = params.has("mode")
+  ? normalizeRoomMode(params.get("mode"))
+  : DEFAULT_ROOM_MODE;
 for (let laps = MIN_RACE_LAPS; laps <= MAX_RACE_LAPS; laps += 1) {
   const option = document.createElement("option");
   option.value = String(laps);
@@ -75,6 +84,10 @@ function currentRelay(): string | null {
   return normalizeRelayUrl(relayInput.value, window.location.href);
 }
 
+function currentMode(): RoomMode {
+  return normalizeRoomMode(modeSelect.value);
+}
+
 function currentLaps(): number {
   return normalizeRaceLaps(lapsSelect.value);
 }
@@ -82,6 +95,15 @@ function currentLaps(): number {
 function updateLapsName(): void {
   const laps = currentLaps();
   lapsName.textContent = `${laps} ${laps === 1 ? "lap" : "laps"}`;
+}
+
+function updateModeUi(): void {
+  const mode = currentMode();
+  modeName.textContent = mode === "race" ? "Race" : "Free drive";
+  const racing = mode === "race";
+  lapsField.hidden = !racing;
+  lapsSelect.disabled = !racing;
+  lapsName.hidden = !racing;
 }
 
 function updateServerName(): void {
@@ -106,6 +128,7 @@ function syncUrl(): void {
     url.searchParams.set("car", selectedCar.id);
     url.searchParams.set("track", selectedTrack.id);
     url.searchParams.set("category", category);
+    url.searchParams.set("mode", currentMode());
     url.searchParams.set("laps", String(currentLaps()));
     const relay = currentRelay();
     if (relay) {
@@ -153,6 +176,12 @@ lapsSelect.addEventListener("change", () => {
   syncUrl();
 });
 
+modeSelect.addEventListener("change", () => {
+  modeSelect.value = currentMode();
+  updateModeUi();
+  syncUrl();
+});
+
 copyInviteButton.addEventListener("click", async () => {
   try {
     const room = currentRoom();
@@ -166,6 +195,7 @@ syncUrl();
       currentRelay(),
       category,
       currentLaps(),
+      currentMode(),
     );
     saveRelayUrl(currentRelay());
     await navigator.clipboard.writeText(url);
@@ -197,6 +227,7 @@ syncUrl();
       currentRelay(),
       category,
       currentLaps(),
+      currentMode(),
     );
     window.location.assign(driveUrl);
   } catch (error) {
@@ -205,5 +236,6 @@ syncUrl();
 });
 
 updateServerName();
+updateModeUi();
 updateLapsName();
 syncUrl();

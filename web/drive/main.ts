@@ -102,6 +102,7 @@ import {
   normalizeRaceLaps,
   normalizeRelayUrl,
   normalizeRoomCode,
+  normalizeRoomMode,
   saveRelayUrl,
 } from "../src/net/room.ts";
 import type { PlayerInfo, StateMessage } from "../src/net/protocol.ts";
@@ -288,6 +289,7 @@ function resolveCarPaint(): number | null {
   return catalogCar ? loadCarPaint(catalogCar.id) : null;
 }
 const mpMode = params.get("mp") === "1";
+const mpModeHint = normalizeRoomMode(params.get("mode"));
 const soloMode = params.get("race") === "0";
 const REMOTE_SLOTS = 3;
 const AI_FIELD_MAX = 9;
@@ -499,6 +501,7 @@ let resultsShown = false;
 let preraceShown = false;
 // Multiplayer race lifecycle mirrored from the relay.
 let mpPhase: RacePhase = "lobby";
+let mpFreeDrive = mpMode && mpModeHint !== "race";
 let mpRaceId = 0;
 let mpRaceLocked = false;
 let mpSpectating = false;
@@ -674,6 +677,12 @@ function updateRaceHud(telemetry: any) {
 }
 
 function updateMultiplayerRaceHud(telemetry: any): void {
+  if (mpFreeDrive) {
+    racePanel.hidden = true;
+    raceQuitVoteButton.hidden = true;
+    raceQuitVotesLabel.hidden = true;
+    return;
+  }
   const race = telemetry?.raceState;
   const standings = multiplayerStandings();
   const self = standings.find((car) => car.isPlayer);
@@ -980,24 +989,32 @@ function syncRemoteRoster(players: PlayerInfo[]): void {
     });
   }
   if (mpMode) {
-    const self = players.find((player) => player.id === relay.playerId);
-    if (self) {
-      const wasSpectating = mpSpectating;
-      mpSpectating = self.spectating;
-      if (mpSpectating) {
-        inputLocked = true;
-        startMpSpectatorCamera();
-      } else if (wasSpectating) {
+    if (mpFreeDrive) {
+      mpSpectating = false;
+      if (mpSpectatorTimer !== null) {
         stopMpSpectatorCamera();
       }
-      if (preraceShown) {
-        showMultiplayerPreRace();
+      updateQuitVoteUi();
+    } else {
+      const self = players.find((player) => player.id === relay.playerId);
+      if (self) {
+        const wasSpectating = mpSpectating;
+        mpSpectating = self.spectating;
+        if (mpSpectating) {
+          inputLocked = true;
+          startMpSpectatorCamera();
+        } else if (wasSpectating) {
+          stopMpSpectatorCamera();
+        }
+        if (preraceShown) {
+          showMultiplayerPreRace();
+        }
       }
+      if (!mpSpectating && mpSpectatorTimer !== null) {
+        stopMpSpectatorCamera();
+      }
+      updateQuitVoteUi();
     }
-    if (!mpSpectating && mpSpectatorTimer !== null) {
-      stopMpSpectatorCamera();
-    }
-    updateQuitVoteUi();
   }
   setNetBadge(
     `Room ${relay.room} · ${players.length}/${relay.maxPlayers} · linked`,
@@ -1132,7 +1149,7 @@ function resetMpRaceProgress(): void {
  * A finished car sends one final update. Spectators never report progress.
  */
 function sendMpRaceProgress(raceState: unknown, nowMs: number): void {
-  if (!mpMode || !relay || mpSpectating) {
+  if (!mpMode || mpFreeDrive || !relay || mpSpectating) {
     return;
   }
   if (mpPhase !== "countdown" && mpPhase !== "running") {
@@ -1193,7 +1210,7 @@ function applyMpSpectatorSlot(): void {
 
 /** Cycles the spectator camera across racing players' remote rigs. */
 function startMpSpectatorCamera(): void {
-  if (!mpMode || !mpSpectating) {
+  if (!mpMode || mpFreeDrive || !mpSpectating) {
     return;
   }
   mpSpectatorCursor = 0;
@@ -1224,6 +1241,27 @@ function stopMpSpectatorCamera(): void {
 }
 
 function prepareMultiplayerLobby(): void {
+  if (mpFreeDrive) {
+    raceGeneration += 1;
+    clearCountdownTimers();
+    raceCountdown.hidden = true;
+    raceCountdown.textContent = "";
+    clearPreRace();
+    clearRaceResults();
+    stopMpSpectatorCamera();
+    racePanel.hidden = true;
+    const freeViewer = window.__driveViewer;
+    const freeSlot = relay?.slot ?? 0;
+    if (freeViewer) {
+      freeViewer.place_on_grid(freeSlot);
+      if (physics) {
+        void physics.placeOnGrid(freeSlot).finally(() => playerState?.clear());
+      }
+    }
+    inputLocked = false;
+    updateQuitVoteUi();
+    return;
+  }
   raceGeneration += 1;
   clearCountdownTimers();
   raceCountdown.hidden = true;
@@ -1252,14 +1290,14 @@ function prepareMultiplayerLobby(): void {
 }
 
 function handleMultiplayerRaceProgress(message: RaceProgressMessage): void {
-  if (!mpMode) {
+  if (!mpMode || mpFreeDrive) {
     return;
   }
   mpProgress.set(message.progress.player_id, message.progress);
 }
 
 function handleMultiplayerRaceQuitVote(message: RaceQuitVoteMessage): void {
-  if (!mpMode) {
+  if (!mpMode || mpFreeDrive) {
     return;
   }
   mpQuitVotes = message.votes;
@@ -1302,7 +1340,7 @@ async function prepareMultiplayerRaceCountdown(generation: number): Promise<void
 }
 
 function handleMultiplayerRaceStart(message: RaceStartMessage): void {
-  if (!mpMode) {
+  if (!mpMode || mpFreeDrive || relay?.mode !== "race") {
     return;
   }
   mpPhase = "countdown";
@@ -1327,7 +1365,7 @@ function handleMultiplayerRaceStart(message: RaceStartMessage): void {
 }
 
 function handleMultiplayerRaceFinished(message: RaceFinishedMessage): void {
-  if (!mpMode) {
+  if (!mpMode || mpFreeDrive) {
     return;
   }
   mpPhase = "finished";
@@ -1543,6 +1581,7 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
     car: info.car.id,
     track: info.asset.id,
     laps: normalizeRaceLaps(params.get("laps")),
+    mode: mpModeHint,
   });
   relay = client;
   window.__relay = client;
@@ -1559,26 +1598,46 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
 
   try {
     const welcome = await client.connect();
+    // The relay's room mode is authoritative; the URL `mode` is only a hint
+    // used for the join request.
+    mpFreeDrive = welcome.mode !== "race";
     const self = welcome.players.find(
       (player) => player.id === welcome.player_id,
     );
-    mpSpectating = self?.spectating ?? false;
-    mpPhase = welcome.race.phase;
-    mpRaceId = welcome.race.race_id;
-    mpRaceLocked = mpPhase === "countdown" || mpPhase === "running";
     raceLaps = welcome.laps;
     mpProgress.clear();
     for (const entry of welcome.race.progress) {
       mpProgress.set(entry.player_id, entry);
     }
     viewer.set_local_slot(welcome.slot);
-    if (mpSpectating) {
-      setBodyVisible(false);
-    } else {
+    if (mpFreeDrive) {
+      mpSpectating = false;
+      mpPhase = "lobby";
+      mpRaceLocked = false;
+      setBodyVisible(true);
       viewer.place_on_grid(welcome.slot);
       await physics?.placeOnGrid(welcome.slot);
-      // Grid placement keeps the tick; reset the player timeline around it.
       playerState?.clear();
+      clearPreRace();
+      clearRaceResults();
+      clearCountdownTimers();
+      stopMpSpectatorCamera();
+      racePanel.hidden = true;
+      inputLocked = false;
+      updateQuitVoteUi();
+    } else {
+      mpSpectating = self?.spectating ?? false;
+      mpPhase = welcome.race.phase;
+      mpRaceId = welcome.race.race_id;
+      mpRaceLocked = mpPhase === "countdown" || mpPhase === "running";
+      if (mpSpectating) {
+        setBodyVisible(false);
+      } else {
+        viewer.place_on_grid(welcome.slot);
+        await physics?.placeOnGrid(welcome.slot);
+        // Grid placement keeps the tick; reset the player timeline around it.
+        playerState?.clear();
+      }
     }
     for (const state of welcome.states) {
       handleRelayState({
@@ -1591,14 +1650,16 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
     }
     lastRelayTick = -1;
     startRelayUpload();
-    if (mpPhase === "countdown" || mpPhase === "running") {
-      clearPreRace();
-      inputLocked = true;
-      if (mpSpectating) {
-        startMpSpectatorCamera();
+    if (!mpFreeDrive) {
+      if (mpPhase === "countdown" || mpPhase === "running") {
+        clearPreRace();
+        inputLocked = true;
+        if (mpSpectating) {
+          startMpSpectatorCamera();
+        }
+      } else {
+        prepareMultiplayerLobby();
       }
-    } else {
-      prepareMultiplayerLobby();
     }
     setNetBadge(
       `Room ${welcome.room} · ${client.players.length}/${welcome.max_players} · linked`,
@@ -1962,7 +2023,7 @@ function preraceRow(
 }
 
 function showMultiplayerPreRace(): void {
-  if (!relay) {
+  if (mpFreeDrive || !relay) {
     clearPreRace();
     return;
   }
@@ -2022,6 +2083,7 @@ function updateQuitVoteUi(
 ): void {
   raceQuitVoteButton.hidden = !(
     mpMode &&
+    !mpFreeDrive &&
     !mpSpectating &&
     (mpPhase === "countdown" || mpPhase === "running")
   );
@@ -2033,7 +2095,7 @@ function updateQuitVoteUi(
 }
 
 function requestQuitVote(): void {
-  if (!relay || !mpMode || mpQuitVoted) {
+  if (!relay || !mpMode || mpFreeDrive || mpQuitVoted) {
     return;
   }
   if (mpPhase !== "countdown" && mpPhase !== "running") {
@@ -2069,7 +2131,7 @@ function showMultiplayerResults(
 }
 
 function requestRaceReady(): void {
-  if (!preraceShown) {
+  if (!preraceShown || mpFreeDrive) {
     return;
   }
   if (mpMode) {

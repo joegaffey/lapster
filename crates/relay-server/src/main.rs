@@ -107,6 +107,7 @@ async fn handle_socket(mut socket: WebSocket, hub: Arc<Hub>) {
             name,
             car,
             track,
+            mode,
             laps,
         }) => JoinRequest {
             room,
@@ -114,6 +115,7 @@ async fn handle_socket(mut socket: WebSocket, hub: Arc<Hub>) {
             name,
             car,
             track,
+            mode,
             laps,
         },
         Ok(_) => {

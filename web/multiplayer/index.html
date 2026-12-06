@@ -65,6 +65,9 @@
         display: grid;
         gap: 6px;
       }
+      label[hidden] {
+        display: none;
+      }
       form {
         gap: 14px;
       }
@@ -189,6 +192,7 @@
         <span class="chip" id="category-name">Category</span>
         <span class="chip" id="car-name">Car</span>
         <span class="chip" id="track-name">Track</span>
+        <span class="chip" id="mode-name">Free drive</span>
         <span class="chip" id="laps-name">5 laps</span>
         <span class="chip" id="server-name">Server: this page</span>
       </div>
@@ -219,6 +223,13 @@
           <input id="password" name="password" type="password" autocomplete="off" maxlength="64" />
         </label>
         <label>
+          Room mode
+          <select id="mode" name="mode">
+            <option value="free">Free drive</option>
+            <option value="race">Race</option>
+          </select>
+        </label>
+        <label id="laps-field">
           Race laps
           <select id="laps" name="laps"></select>
         </label>

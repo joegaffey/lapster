@@ -8,8 +8,8 @@ use tokio::sync::broadcast;
 
 use crate::protocol::{
     valid_laps, valid_race_progress, valid_state, PlayerInfo, RaceFinishReason, RacePhase,
-    RaceProgressInfo, RaceSnapshot, ServerMessage, StateInfo, MAX_RACE_LAPS, MIN_RACE_LAPS,
-    RACE_COUNTDOWN_MS,
+    RaceProgressInfo, RaceSnapshot, RoomMode, ServerMessage, StateInfo, MAX_RACE_LAPS,
+    MIN_RACE_LAPS, RACE_COUNTDOWN_MS,
 };
 
 const BROADCAST_CAPACITY: usize = 64;
@@ -28,6 +28,7 @@ struct Room {
     car: String,
     track: String,
     laps: u32,
+    mode: RoomMode,
     players: HashMap<u16, Player>,
     race: Race,
     tx: broadcast::Sender<Arc<String>>,
@@ -70,6 +71,7 @@ pub struct JoinRequest {
     pub name: String,
     pub car: String,
     pub track: String,
+    pub mode: RoomMode,
     pub laps: u32,
 }
 
@@ -134,6 +136,7 @@ impl Hub {
                     car: car.clone(),
                     track: track.clone(),
                     laps,
+                    mode: request.mode,
                     players: HashMap::new(),
                     race: Race::new(),
                     tx,
@@ -159,7 +162,8 @@ impl Hub {
             player_id = self.next_player_id.fetch_add(1, Ordering::Relaxed);
         }
 
-        let spectating = matches!(room.race.phase, RacePhase::Countdown | RacePhase::Running);
+        let spectating = room.mode == RoomMode::Race
+            && matches!(room.race.phase, RacePhase::Countdown | RacePhase::Running);
         room.players.insert(
             player_id,
             Player {
@@ -180,6 +184,7 @@ impl Hub {
         let states = room.state_list();
         let race = room.race_snapshot();
         let laps = room.laps;
+        let mode = room.mode;
         let receiver = room.tx.subscribe();
         let welcome = ServerMessage::Welcome {
             player_id,
@@ -187,6 +192,7 @@ impl Hub {
             room: room_code,
             car: room.car.clone(),
             track: room.track.clone(),
+            mode,
             laps,
             max_players: self.max_players,
             players: players.clone(),
@@ -248,6 +254,9 @@ impl Hub {
         let Some(room) = rooms.get_mut(room_code) else {
             return false;
         };
+        if room.mode == RoomMode::Free {
+            return false;
+        }
         let active = matches!(room.race.phase, RacePhase::Countdown | RacePhase::Running);
         {
             let Some(player) = room.players.get_mut(&player_id) else {
@@ -300,6 +309,9 @@ impl Hub {
         let Some(room) = rooms.get_mut(room_code) else {
             return false;
         };
+        if room.mode == RoomMode::Free {
+            return false;
+        }
         if !matches!(room.race.phase, RacePhase::Countdown | RacePhase::Running) {
             return false;
         }
@@ -341,6 +353,9 @@ impl Hub {
         let Some(room) = rooms.get_mut(room_code) else {
             return false;
         };
+        if room.mode == RoomMode::Free {
+            return false;
+        }
         if !matches!(room.race.phase, RacePhase::Countdown | RacePhase::Running) {
             return false;
         }
@@ -599,16 +614,31 @@ mod tests {
     }
 
     fn request(room: &str, password: &str, name: &str) -> JoinRequest {
-        request_laps(room, password, name, DEFAULT_RACE_LAPS)
+        request_mode_laps(room, password, name, RoomMode::Race, DEFAULT_RACE_LAPS)
     }
 
     fn request_laps(room: &str, password: &str, name: &str, laps: u32) -> JoinRequest {
+        request_mode_laps(room, password, name, RoomMode::Race, laps)
+    }
+
+    fn request_mode(room: &str, password: &str, name: &str, mode: RoomMode) -> JoinRequest {
+        request_mode_laps(room, password, name, mode, DEFAULT_RACE_LAPS)
+    }
+
+    fn request_mode_laps(
+        room: &str,
+        password: &str,
+        name: &str,
+        mode: RoomMode,
+        laps: u32,
+    ) -> JoinRequest {
         JoinRequest {
             room: room.to_string(),
             password: password.to_string(),
             name: name.to_string(),
             car: "mazda-rx7".to_string(),
             track: "skidpad05".to_string(),
+            mode,
             laps,
         }
     }
@@ -642,6 +672,10 @@ mod tests {
 
     fn race_phase(hub: &Hub, room: &str) -> RacePhase {
         hub.rooms.lock().unwrap().get(room).unwrap().race.phase
+    }
+
+    fn room_mode(hub: &Hub, room: &str) -> RoomMode {
+        hub.rooms.lock().unwrap().get(room).unwrap().mode
     }
 
     fn current_race_id(hub: &Hub, room: &str) -> u64 {
@@ -1230,5 +1264,87 @@ mod tests {
             vote_at + Duration::from_millis(250)
         ));
         assert_eq!(race_phase(&hub, "ROOM"), RacePhase::Running);
+    }
+
+    #[test]
+    fn room_mode_is_fixed_by_first_join_and_welcome_carries_it() {
+        let hub = Hub::new(4);
+
+        let first = hub
+            .join(request_mode("FREE", "", "One", RoomMode::Free))
+            .unwrap();
+        match &first.welcome {
+            ServerMessage::Welcome { mode, .. } => assert_eq!(*mode, RoomMode::Free),
+            other => panic!("unexpected message: {other:?}"),
+        }
+        // Later joins use the room's mode, ignoring the joiner's request.
+        let second = hub
+            .join(request_mode("FREE", "", "Two", RoomMode::Race))
+            .unwrap();
+        match &second.welcome {
+            ServerMessage::Welcome { mode, .. } => assert_eq!(*mode, RoomMode::Free),
+            other => panic!("unexpected message: {other:?}"),
+        }
+        assert_eq!(room_mode(&hub, "FREE"), RoomMode::Free);
+
+        let first = hub
+            .join(request_mode("RACE", "", "One", RoomMode::Race))
+            .unwrap();
+        match &first.welcome {
+            ServerMessage::Welcome { mode, .. } => assert_eq!(*mode, RoomMode::Race),
+            other => panic!("unexpected message: {other:?}"),
+        }
+        let second = hub
+            .join(request_mode("RACE", "", "Two", RoomMode::Free))
+            .unwrap();
+        match &second.welcome {
+            ServerMessage::Welcome { mode, .. } => assert_eq!(*mode, RoomMode::Race),
+            other => panic!("unexpected message: {other:?}"),
+        }
+        assert_eq!(room_mode(&hub, "RACE"), RoomMode::Race);
+    }
+
+    #[test]
+    fn free_mode_ignores_ready_and_race_messages_and_never_starts() {
+        let hub = Hub::new(4);
+        let first = hub
+            .join(request_mode("ROOM", "", "One", RoomMode::Free))
+            .unwrap();
+        let second = hub
+            .join(request_mode("ROOM", "", "Two", RoomMode::Free))
+            .unwrap();
+        let now = Instant::now();
+
+        assert!(!hub.set_ready_at("ROOM", first.player_id, now));
+        assert!(!player_ready(&hub, "ROOM", first.player_id));
+        assert!(!hub.set_ready_at("ROOM", second.player_id, now));
+        assert_eq!(race_phase(&hub, "ROOM"), RacePhase::Lobby);
+        assert_eq!(current_race_id(&hub, "ROOM"), 0);
+
+        assert!(!hub.race_progress_at("ROOM", first.player_id, 0, progress(1, 1, 0.5, false), now,));
+        assert!(!hub.race_quit_vote_at("ROOM", first.player_id, 0, now));
+        assert_eq!(race_phase(&hub, "ROOM"), RacePhase::Lobby);
+
+        // Free-drive late joiners are not race spectators.
+        let late = hub
+            .join(request_mode("ROOM", "", "Three", RoomMode::Race))
+            .unwrap();
+        match &late.welcome {
+            ServerMessage::Welcome {
+                mode,
+                players,
+                race,
+                ..
+            } => {
+                assert_eq!(*mode, RoomMode::Free);
+                assert_eq!(race.phase, RacePhase::Lobby);
+                let info = players
+                    .iter()
+                    .find(|player| player.id == late.player_id)
+                    .unwrap();
+                assert!(!info.spectating);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
     }
 }
