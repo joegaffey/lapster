@@ -50,17 +50,19 @@ let mode: RoomMode = params.has("mode")
 let laps = params.has("laps")
   ? normalizeRaceLaps(params.get("laps"))
   : DEFAULT_RACE_LAPS;
+let relayUrl = normalizeRelayUrl(params.get("ws")) ?? loadRelayUrl();
+if (params.get("ws")) {
+  relayUrl = saveRelayUrl(relayUrl);
+}
 
 const roomInput = document.querySelector<HTMLInputElement>("#room")!;
 const nameInput = document.querySelector<HTMLInputElement>("#name")!;
 const passwordInput = document.querySelector<HTMLInputElement>("#password")!;
-const relayInput = document.querySelector<HTMLInputElement>("#relay")!;
 const carName = document.querySelector<HTMLElement>("#car-name")!;
 const categoryName = document.querySelector<HTMLElement>("#category-name")!;
 const trackName = document.querySelector<HTMLElement>("#track-name")!;
 const modeName = document.querySelector<HTMLElement>("#mode-name")!;
 const lapsName = document.querySelector<HTMLElement>("#laps-name")!;
-const serverName = document.querySelector<HTMLElement>("#server-name")!;
 const status = document.querySelector<HTMLElement>("#status")!;
 const form = document.querySelector<HTMLFormElement>("#join-form")!;
 const newRoomButton = document.querySelector<HTMLButtonElement>("#new-room")!;
@@ -77,10 +79,6 @@ const dialogCar = document.querySelector<HTMLSelectElement>("#session-car")!;
 const dialogTrack = document.querySelector<HTMLSelectElement>("#session-track")!;
 const dialogCancel = document.querySelector<HTMLButtonElement>("#session-cancel")!;
 
-relayInput.value = normalizeRelayUrl(params.get("ws")) ?? loadRelayUrl() ?? "";
-if (params.get("ws")) {
-  saveRelayUrl(relayInput.value);
-}
 roomInput.value = normalizeRoomCode(params.get("room")) ?? makeRoomCode();
 nameInput.value = loadPlayerName();
 
@@ -104,7 +102,7 @@ for (let value = MIN_RACE_LAPS; value <= MAX_RACE_LAPS; value += 1) {
 }
 
 function currentRelay(): string | null {
-  return normalizeRelayUrl(relayInput.value, window.location.href);
+  return relayUrl;
 }
 
 function currentLaps(): number {
@@ -113,13 +111,6 @@ function currentLaps(): number {
 
 function raceLapsForLinks(): number | null {
   return mode === "race" ? currentLaps() : null;
-}
-
-function updateServerName(): void {
-  const relay = currentRelay();
-  serverName.textContent = relay
-    ? `Server: ${new URL(relay).host}`
-    : "Server: this page";
 }
 
 function updateSummary(): void {
@@ -133,7 +124,6 @@ function updateSummary(): void {
   lapsName.textContent = `${currentLaps()} ${
     currentLaps() === 1 ? "lap" : "laps"
   }`;
-  updateServerName();
 }
 
 function currentRoom(): string {
@@ -207,11 +197,6 @@ function openSessionDialog(): void {
   dialog.showModal();
   dialogMode.focus();
 }
-
-relayInput.addEventListener("input", () => {
-  updateServerName();
-  syncUrl();
-});
 
 roomInput.addEventListener("input", () => {
   const room = normalizeRoomCode(roomInput.value);

@@ -440,3 +440,40 @@ test("free room lands in free drive even when the URL hints race", async ({
   await expect(page.locator("#race-overlay")).toBeHidden();
   expect(pageErrors).toEqual([]);
 });
+
+test("hidden ws parameter round-trips without visible relay controls", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          (window as any).__copied = text;
+        },
+      },
+    });
+  });
+
+  await page.goto(
+    "/web/multiplayer/?car=mazda-rx7&track=skidpad05&ws=wss%3A%2F%2Frelay.example.test%2Fws",
+  );
+  await expect(page.locator("#relay")).toHaveCount(0);
+  await expect(page.locator("#server-name")).toHaveCount(0);
+  await expect(page.locator("main")).toContainText("Create or join a room");
+  await expect(page.locator("main")).not.toContainText("relay");
+  await expect(page.locator("main")).not.toContainText("server physics");
+
+  await page.locator("#copy-invite").click();
+  const copied = await page.evaluate(() => (window as any).__copied);
+  expect(new URL(copied).searchParams.get("ws")).toBe(
+    "wss://relay.example.test/ws",
+  );
+
+  await page.locator("#name").fill("Driver");
+  await page.locator("#join-form button[type=submit]").click();
+  await page.waitForURL(/\/web\/drive\//);
+  expect(new URL(page.url()).searchParams.get("ws")).toBe(
+    "wss://relay.example.test/ws",
+  );
+});

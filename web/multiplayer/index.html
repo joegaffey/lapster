@@ -203,15 +203,14 @@
   </head>
   <body>
     <main>
-      <div class="eyebrow">Relay multiplayer</div>
+      <div class="eyebrow">Multiplayer</div>
       <h1>Join a room</h1>
       <p>
-        Share the invite link, then give friends the password separately if you set one.
-        Physics and contact are local. Free drive by default, or ready up for a race;
-        the relay only coordinates rooms and race state and never simulates physics.
+        Create or join a room, pick a car and track, then drive together.
+        Free drive by default, or ready up for a race.
       </p>
       <p>
-        The first player to join creates the room and fixes its car, track, mode, and laps.
+        The first player to join sets the car, track, mode, and laps.
       </p>
       <div class="summary" aria-live="polite">
         <span class="chip" id="category-name">Category</span>
@@ -219,7 +218,6 @@
         <span class="chip" id="track-name">Track</span>
         <span class="chip" id="mode-name">Free drive</span>
         <span class="chip" id="laps-name">5 laps</span>
-        <span class="chip" id="server-name">Server: this page</span>
       </div>
       <form id="join-form">
         <label>
@@ -237,16 +235,6 @@
           Room password <span class="chip">optional</span>
           <input id="password" name="password" type="password" autocomplete="off" maxlength="64" />
         </label>
-        <label>
-          Relay server <span class="chip">optional / advanced</span>
-          <input
-            id="relay"
-            name="relay"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="wss://relay.example.test/ws — blank uses this page"
-          />
-        </label>
         <div class="actions">
           <button class="primary" type="submit" data-testid="join">Join room</button>
           <button id="copy-invite" type="button">Copy invite link</button>
@@ -256,7 +244,7 @@
       </form>
       <p id="status" class="status" role="status" aria-live="polite"></p>
       <footer>
-        <span>Relay-hosted. Physics and contact are local; no server physics.</span>
+        <span>Lapster multiplayer</span>
         <a href="https://github.com/joegaffey/lapster" target="_blank" rel="noreferrer">Source</a>
       </footer>
     </main>
