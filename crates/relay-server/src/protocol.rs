@@ -10,6 +10,16 @@ fn default_race_laps() -> u32 {
     DEFAULT_RACE_LAPS
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomMode {
+    /// Free driving: garage-bay spawns, no ready/countdown/standings.
+    #[default]
+    Free,
+    /// Ready-up race with a countdown and shared standings.
+    Race,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
@@ -20,6 +30,8 @@ pub enum ClientMessage {
         name: String,
         car: String,
         track: String,
+        #[serde(default)]
+        mode: RoomMode,
         #[serde(default = "default_race_laps")]
         laps: u32,
     },
@@ -114,6 +126,7 @@ pub enum ServerMessage {
         room: String,
         car: String,
         track: String,
+        mode: RoomMode,
         laps: u32,
         max_players: usize,
         players: Vec<PlayerInfo>,

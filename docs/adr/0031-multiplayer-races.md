@@ -58,9 +58,16 @@ require the relay to simulate cars or load track assets.
    driving and gamepad ready are deferred.
 9. **Contracts.** Additive net-protocol messages (`ready`, `race_start`,
    `race_progress`, `race_quit_vote`, `race_finished`), ready/spectating on
-   `PlayerInfo`, and `laps`/`race` on `Welcome`. Canonical
-   `crates/relay-server/src/protocol.rs`, mirror `web/src/net/protocol.ts`.
-   Relay and client deploy together. No `sim-types`, SAB, or asset-schema change.
+   `PlayerInfo`, `mode` on `Join`, and `mode`/`laps`/`race` on `Welcome`.
+   Canonical `crates/relay-server/src/protocol.rs`, mirror
+   `web/src/net/protocol.ts`. Relay and client deploy together. No `sim-types`,
+   SAB, or asset-schema change.
+10. **Room mode.** A room is created as `free` (default) or `race`. Free drive
+    keeps the prior multiplayer behavior: garage-bay spawns, no ready,
+    countdown, or standings, with contact still active; late joiners simply
+    drive. Race uses the ready/lifecycle/standings flow. The creator sets the
+    mode at creation and it is fixed like car/track/laps; the relay ignores
+    ready/race messages in free rooms. Laps are only used in race mode.
 
 ## Consequences
 
@@ -70,6 +77,7 @@ require the relay to simulate cars or load track assets.
 - Shared standings are consistent across clients without server ranking or
   track assets on the relay.
 - Single-player and multiplayer share the ready/start UX and countdown.
+- Free-drive multiplayer is preserved as a separate room mode.
 - The relay stays non-authoritative for physics.
 
 ### Negative / risks
@@ -80,6 +88,7 @@ require the relay to simulate cars or load track assets.
 - A stuck player can block the finish until a majority quits; there is no
   per-player timeout.
 - Spectators and late joiners add roster/state cases to test.
+- The room mode is fixed at creation; switching requires a new room.
 - No gamepad support yet.
 
 ## Alternatives considered

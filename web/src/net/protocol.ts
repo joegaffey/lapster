@@ -3,6 +3,9 @@ export const DEFAULT_RACE_LAPS = 5;
 export const MIN_RACE_LAPS = 1;
 export const MAX_RACE_LAPS = 10;
 export const RACE_COUNTDOWN_MS = 5000;
+export const DEFAULT_ROOM_MODE = "free";
+
+export type RoomMode = "free" | "race";
 
 export interface PlayerInfo {
   id: number;
@@ -48,6 +51,7 @@ export interface WelcomeMessage {
   room: string;
   car: string;
   track: string;
+  mode: RoomMode;
   laps: number;
   max_players: number;
   players: PlayerInfo[];
@@ -128,6 +132,7 @@ export interface JoinMessage {
   name: string;
   car: string;
   track: string;
+  mode: RoomMode;
   laps: number;
 }
 
