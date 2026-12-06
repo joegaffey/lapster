@@ -12,10 +12,10 @@ their mirrors. Workers read contracts and never edit them.
 | Net protocol | `crates/relay-server/src/protocol.rs` | `web/src/net/protocol.ts` | `relay-server`, `web/src/net` | architect |
 | Core public API | `crates/sim-core/src/lib.rs` re-exports | — | `sim-worker`, `asset-compiler` tests | physics |
 
-The optional Race chunk is an additive extension to the asset schema. It
-carries `RaceData` with its own `version`; `SCHEMA_VERSION` remains 3. Existing
-packs stay readable, but new packs require a reader that knows
-`ChunkKind::Race`. See ADR-0011.
+The optional Race chunk carries `RaceData` with its own `version` (now 2; the
+grid moved out). `TrackMetadata.start_grid` is the single pole-first start grid
+used by free drive and race. `SCHEMA_VERSION` is 4; packs from the previous
+schema must be re-baked. See ADR-0011 and ADR-0032.
 
 `AssetManifest.category` is an additive optional JSON field carrying
 `CarCategory` (`road` | `gp67` | `drift`). It is set on car assets and omitted
