@@ -18,13 +18,13 @@ and this file before continuing. Detailed history is archived in
   Drift uses its six visible markers plus a mesh-derived RaceData, making it
   race-ready.
 - Re-baked all track/car packs to schema 4; track-ed PR #9 emits the unified
-  start grid.
+  start grid (merged as `57b5af5`; parent pin updated on `dev`).
 - Fixed shared multiplayer standings to apply the same start-grid offset rule
   as the AI RaceDirector, so positions update correctly across the start line.
 - Result rows refresh while visible, so AI cars finishing after the player get
   their real times; multiplayer final results show every finisher and a dash
   only for cars that never finished.
-- Full gate green; PR #100 updated.
+- Full gate green; PR #100 merged to `dev` (`cd8694b`).
 
 ## Multiplayer races (2026-12-06)
 
