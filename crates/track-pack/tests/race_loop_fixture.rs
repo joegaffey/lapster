@@ -23,6 +23,9 @@ fn race_loop_pack_matches_source_and_carries_race_data() {
     assert_eq!(pack.kind(), AssetKind::Track);
     assert_eq!(pack.manifest().id, "race-loop");
 
+    let metadata = pack.track_metadata_owned().expect("metadata");
+    assert_eq!(metadata.start_grid.len(), 10);
+
     let race_index = pack.manifest().entrypoints.race.expect("race entrypoint");
     assert_eq!(
         pack.manifest().chunks[race_index as usize].kind,
@@ -38,7 +41,6 @@ fn race_loop_pack_matches_source_and_carries_race_data() {
     assert_eq!(race.layout.layout_id, "main");
     assert!(race.layout.closed);
     assert_eq!(race.layout.points.len(), 180);
-    assert_eq!(race.grid.len(), 10);
     assert_eq!(race.sectors.len(), 4);
     assert_eq!(race.start_finish.position, race.layout.points[0]);
 }

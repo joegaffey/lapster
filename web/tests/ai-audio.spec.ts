@@ -21,6 +21,9 @@ async function startRaceAudio(
   );
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await page.locator("#race-ready").click();
+  await expect(page.locator("#race-prerace")).toBeHidden();
   const button = page.locator("#audio-toggle");
   await expect(button).toBeEnabled();
   await page.locator("#menu-open").click();

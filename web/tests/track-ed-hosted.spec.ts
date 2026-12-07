@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Download, type Page } from "@playwright/test";
 
 const hostedIndex = fileURLToPath(
   new URL("../track-ed/index.html", import.meta.url),
@@ -199,13 +200,26 @@ test("hosted track-ed boots, edits, creates a junction, exports and test drives"
 
   // Export produces the two-file Lapster bundle.
   await expect(page.locator("#export-button")).toBeEnabled();
-  const downloadNames: string[] = [];
-  page.on("download", (download) =>
-    downloadNames.push(download.suggestedFilename()),
-  );
+  const downloads: Download[] = [];
+  page.on("download", (download) => downloads.push(download));
   await page.locator("#export-button").click();
-  await expect.poll(() => downloadNames.length).toBe(2);
-  expect(downloadNames.sort()).toEqual(["track.glb", "track.json"]);
+  await expect.poll(() => downloads.length).toBe(2);
+  expect(downloads.map((download) => download.suggestedFilename()).sort()).toEqual([
+    "track.glb",
+    "track.json",
+  ]);
+  const trackJsonDownload = downloads.find(
+    (download) => download.suggestedFilename() === "track.json",
+  )!;
+  const exportedTrack = JSON.parse(
+    await readFile((await trackJsonDownload.path())!, "utf8"),
+  ) as {
+    start_grid?: Array<{ name: string; position: number[]; rotation_xyzw: number[] }>;
+    race?: { version?: number; grid?: unknown };
+  };
+  expect(exportedTrack.start_grid).toHaveLength(10);
+  expect(exportedTrack.race?.version).toBe(2);
+  expect(exportedTrack.race?.grid).toBeUndefined();
 
   // Test drive compiles the pack and boots Drive with the track-ed asset.
   await expect(page.locator("#test-drive-button")).toBeEnabled();
@@ -236,7 +250,8 @@ test("hosted track-ed boots, edits, creates a junction, exports and test drives"
   expect(drive.race.available).toBe(true);
   // The MVP layout_id is the spawn section id; the hosted default is "section-1".
   expect(drive.race.layout.layout_id).toBe(restored.centerlines[0]!.id);
-  expect(drive.race.grid.length).toBe(10);
+  expect(drive.race.version).toBe(2);
+  expect(drive.race.grid).toBeUndefined();
   expect(drive.race.sectors.length).toBe(4);
   expect(pageErrors).toEqual([]);
 });

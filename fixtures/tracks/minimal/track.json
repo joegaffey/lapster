@@ -32,6 +32,7 @@
         ]
       }
     ],
+    "start_grid": [],
     "pit_boxes": [
       {
         "name": "pit_1",

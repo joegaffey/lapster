@@ -28,7 +28,7 @@ Kuiper and related marks belong to their respective owners. Lapster does not imp
 - SHA-256: `eec94fc1d6b2b6278d58e250d948e7424430b90d7969c17a7559bdd4d7e18b82`
 - Byte size: 5,291,652 bytes.
 - ID: `67gp-kuiper-t81`
-- Schema: 3
+- Schema: 4
 - 8,291 vertices, 19,114 triangles, 3 materials,
   2 textures, 6 draw calls, 6 meshes.
 - Textured body, glass, and a single wheel model reused at all four corners.

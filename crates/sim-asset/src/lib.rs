@@ -389,7 +389,7 @@ mod tests {
     use super::*;
     use sim_types::{
         Aabb, AssetStats, EntryPoints, Layout, LayoutDirection, MeshBuffers, RaceData, SectorSpec,
-        SpawnPoint, StartFinish, TrackVisual, ENGINE_FRAME, ENGINE_UNITS,
+        StartFinish, TrackVisual, ENGINE_FRAME, ENGINE_UNITS,
     };
 
     fn sample_race() -> RaceData {
@@ -408,11 +408,6 @@ mod tests {
                 position: [0.0, 0.0, 0.0],
                 rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             },
-            grid: vec![SpawnPoint {
-                name: String::from("grid_0"),
-                position: [0.0, 0.0, 2.0],
-                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
-            }],
             sectors: vec![SectorSpec {
                 name: String::from("sector_1"),
                 start_fraction: 0.0,
@@ -531,6 +526,7 @@ mod tests {
                 name: "tiny".to_string(),
                 length: 0.0,
                 spawns: Vec::new(),
+                start_grid: Vec::new(),
                 pit_boxes: Vec::new(),
                 cameras: Vec::new(),
                 sectors: Vec::new(),

@@ -1,11 +1,45 @@
 # Project Progress
 
-Last updated: 2026-12-05
-Current phase: **Multiplayer contact and drift class released to production (`42d7cd3`)**
+Last updated: 2026-12-07
+Current phase: **Unified track start grid and drift races implemented (ADR-0032); promotion in progress**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Unified start grid and drift races (2026-12-07)
+
+- Accepted ADR-0032: `TrackMetadata.start_grid` is the single pole-first start
+  grid; `RaceData` v2 keeps layout/start/finish/sectors (grid removed); asset
+  schema 4.
+- Free-drive multiplayer and race both spawn on the first N start-grid slots;
+  the garage-bay layout remains the garage/empty-grid fallback.
+- Skidpad keeps its bay positions, Loop Spline uses its ten-slot AI grid, and
+  Drift uses its six visible markers plus a mesh-derived RaceData, making it
+  race-ready.
+- Re-baked all track/car packs to schema 4; track-ed PR #9 emits the unified
+  start grid.
+- Fixed shared multiplayer standings to apply the same start-grid offset rule
+  as the AI RaceDirector, so positions update correctly across the start line.
+- Result rows refresh while visible, so AI cars finishing after the player get
+  their real times; multiplayer final results show every finisher and a dash
+  only for cars that never finished.
+- Full gate green; PR #100 updated.
+
+## Multiplayer races (2026-12-06)
+
+- Accepted ADR-0031: ready/unanimous start, room laps (creator, default 5,
+  1-10), a 5 s countdown, spectators, shared client-ranked standings/results, a
+  strict-majority quit vote, a rematch ready cycle, and the same manual Ready
+  gate for single-player AI races.
+- Room mode: free drive (default, garage bays, no ready/standings) or race,
+  fixed by the creator at room creation; free drive preserves the prior
+  multiplayer behavior.
+- The relay coordinates the race lifecycle and relays client-reported progress;
+  it does not rank. Clients rank with the AI race director's ordering rules.
+- Inputs: Enter, on-screen/touch, and a configurable WebHID wheel button;
+  gamepad support is deferred.
+- Implemented on `feat/multiplayer-races`; full gate green; PR pending.
 
 ## Multiplayer contact (2026-12-05)
 

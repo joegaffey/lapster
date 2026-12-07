@@ -2028,6 +2028,7 @@ mod tests {
             name: String::from("terrain-test"),
             length: 0.0,
             spawns: Vec::new(),
+            start_grid: Vec::new(),
             pit_boxes: Vec::new(),
             cameras: Vec::new(),
             sectors: Vec::new(),

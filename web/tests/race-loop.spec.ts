@@ -25,6 +25,12 @@ async function waitForCountdown(page: import("@playwright/test").Page) {
   );
 }
 
+async function readyRace(page: import("@playwright/test").Page) {
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await page.locator("#race-ready").click();
+  await expect(page.locator("#race-prerace")).toBeHidden();
+}
+
 async function waitForCountdownFinished(
   page: import("@playwright/test").Page,
 ) {
@@ -42,9 +48,20 @@ async function waitForCountdownFinished(
   );
 }
 
-// `race.grid` exposes the raw layout slot (lateral offsets up to ~4.5 m) while
-// the sim clamps spawned cars to GRID_MAX_LATERAL (1.8 m), shifting the player
-// up to ~2.7 m in XZ. A 3.0 m tolerance still proves the correct slot was used.
+async function raceStartGrid(
+  page: import("@playwright/test").Page,
+): Promise<Array<{ position: number[] }>> {
+  return page.evaluate(async () => {
+    const response = await fetch("/fixtures/tracks/race-loop/track.json");
+    const data = await response.json();
+    return data.start_grid as Array<{ position: number[] }>;
+  });
+}
+
+// The fixture start grid exposes the raw layout slot (lateral offsets up to
+// ~4.5 m) while the sim clamps spawned cars to GRID_MAX_LATERAL (1.8 m),
+// shifting the player up to ~2.7 m in XZ. A 3.0 m tolerance still proves the
+// correct slot was used.
 const GRID_SPAWN_TOLERANCE_M = 3.0;
 
 interface LayoutView {
@@ -195,6 +212,7 @@ test("launcher opens race-loop with the race layout available", async ({ page })
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
 
+  await readyRace(page);
   await waitForCountdown(page);
   await expect(page.locator("#race-overlay")).toBeVisible();
   await expect(page.locator("#race-overlay")).toHaveAttribute(
@@ -235,15 +253,16 @@ test("launcher opens race-loop with the race layout available", async ({ page })
   expect(drive.race.available).toBe(true);
   expect(drive.race.layout.layout_id).toBe("main");
   expect(drive.race.layout.closed).toBe(true);
-  expect(drive.race.grid).toHaveLength(10);
+  const startGrid = await raceStartGrid(page);
+  expect(startGrid).toHaveLength(10);
   expect(drive.race.sectors).toHaveLength(4);
 
   const playerGridIndex = Math.min(
     drive.telemetry.aiCount,
-    drive.race.grid.length - 1,
+    startGrid.length - 1,
   );
   expect(playerGridIndex).toBe(3);
-  const grid = drive.race.grid[playerGridIndex].position as number[];
+  const grid = startGrid[playerGridIndex].position as number[];
   const position = drive.telemetry.position as number[];
   expect(
     Math.hypot(position[0] - grid[0], position[2] - grid[2]),
@@ -371,15 +390,13 @@ test("reset during a local race re-grids and restarts the countdown", async ({
   await page.goto("/web/drive/?track=race-loop&ai=1");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
   await waitForCountdown(page);
   await waitForCountdownFinished(page);
 
   await clickMenuControl(page, "[data-testid=reset]");
-  await waitForCountdown(page);
-  await expect(page.locator("#race-overlay")).toHaveAttribute(
-    "data-state",
-    /^(1|2|3|4|5|GO)$/,
-  );
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await expect(page.locator("#race-overlay")).toBeHidden();
 
   const drive = await page.evaluate(() => {
     const viewer = (window as any).__driveViewer;
@@ -388,12 +405,13 @@ test("reset during a local race re-grids and restarts the countdown", async ({
       race: JSON.parse(viewer.race()),
     };
   });
+  const startGrid = await raceStartGrid(page);
   const playerGridIndex = Math.min(
     drive.telemetry.aiCount,
-    drive.race.grid.length - 1,
+    startGrid.length - 1,
   );
   expect(playerGridIndex).toBe(1);
-  const grid = drive.race.grid[playerGridIndex].position as number[];
+  const grid = startGrid[playerGridIndex].position as number[];
   const position = drive.telemetry.position as number[];
   expect(
     Math.hypot(position[0] - grid[0], position[2] - grid[2]),
@@ -404,6 +422,12 @@ test("reset during a local race re-grids and restarts the countdown", async ({
   // With one AI opponent the player starts in grid slot 1, so P2/2.
   await expect(page.locator("#race-position")).toHaveText("P2/2");
 
+  await readyRace(page);
+  await waitForCountdown(page);
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(1|2|3|4|5|GO)$/,
+  );
   await waitForCountdownFinished(page);
   expect(pageErrors).toEqual([]);
 });
@@ -417,6 +441,7 @@ test("race over draws the shared overlay and restart hides it", async ({
   await page.goto("/web/drive/?track=race-loop&ai=1&laps=1&overlayTest=1");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
   await waitForCountdownFinished(page);
   await expect(page.locator("#race-results")).toBeHidden();
   await expect(page.locator("#race-overlay")).toBeHidden();
@@ -443,9 +468,48 @@ test("race over draws the shared overlay and restart hides it", async ({
 
   await page.getByTestId("race-results-restart").click();
   await expect(page.locator("#race-results")).toBeHidden();
+  await readyRace(page);
   await waitForCountdown(page);
   await expect(page.locator("#race-lap")).toHaveText("1/1");
   await expect(page.locator("#race-position")).toHaveText(/^P\d+\/2$/);
+  expect(pageErrors).toEqual([]);
+});
+
+test("AI finish times fill in after the results appear", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/web/drive/?track=race-loop&ai=1&laps=1&overlayTest=1");
+  await waitForDrive(page);
+  await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
+  await waitForCountdownFinished(page);
+
+  await page.evaluate(() => {
+    const overlay = (window as any).__driveRaceOverlay;
+    if (!overlay?.showResults()) {
+      throw new Error("race overlay test hook missing or no race director");
+    }
+  });
+  const aiRow = page.locator(
+    "#race-results-rows [data-testid=race-result-row]",
+    { hasText: "AI 1" },
+  );
+  await expect(aiRow).toHaveCount(1);
+  await expect(aiRow.locator(".race-result-time")).toHaveText("—");
+
+  // AI cars can finish after the player. Once the director records the finish,
+  // the already-visible result rows refresh with its time.
+  await page.evaluate(() => {
+    const overlay = (window as any).__driveRaceOverlay;
+    if (!overlay?.finishAi(1)) {
+      throw new Error("AI finish hook missing or unknown slot");
+    }
+  });
+  await expect(aiRow.locator(".race-result-time")).toHaveText(
+    /^\d+:\d{2}\.\d{2}$/,
+  );
+  await expect(page.locator("#race-results")).toBeVisible();
   expect(pageErrors).toEqual([]);
 });
 
@@ -457,6 +521,7 @@ test("?ai=1 requests a single AI opponent", async ({ page }) => {
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await expect(page.locator("#race-panel")).toBeVisible();
+  await readyRace(page);
   await waitForCountdownFinished(page);
 
   await expect(page.getByTestId("race-ai")).toBeVisible();
@@ -483,6 +548,7 @@ test("?ai=9 fills the ten-slot race grid", async ({ page }) => {
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await expect(page.locator("#race-panel")).toBeVisible();
+  await readyRace(page);
   await waitForCountdown(page);
   await expect(page.getByTestId("race-ai")).toBeVisible();
   await expect(page.locator("#race-ai")).toHaveText("9");
@@ -495,17 +561,18 @@ test("?ai=9 fills the ten-slot race grid", async ({ page }) => {
       race: JSON.parse(viewer.race()),
     };
   });
-  expect(drive.race.grid).toHaveLength(10);
+  const startGrid = await raceStartGrid(page);
+  expect(startGrid).toHaveLength(10);
   expect(drive.telemetry.aiCount).toBe(9);
   expect(drive.telemetry.remoteSlots).toBe(9);
 
   // Nine AI cars occupy slots 1..9, so the player starts last in slot 9.
   const playerGridIndex = Math.min(
     drive.telemetry.aiCount,
-    drive.race.grid.length - 1,
+    startGrid.length - 1,
   );
   expect(playerGridIndex).toBe(9);
-  const grid = drive.race.grid[playerGridIndex].position as number[];
+  const grid = startGrid[playerGridIndex].position as number[];
   const position = drive.telemetry.position as number[];
   expect(
     Math.hypot(position[0] - grid[0], position[2] - grid[2]),
@@ -542,6 +609,7 @@ test("?ai=0 keeps the race field empty", async ({ page }) => {
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
   await expect(page.locator("#race-panel")).toBeVisible();
+  await readyRace(page);
   await waitForCountdownFinished(page);
   await expect(page.getByTestId("race-ai")).toBeHidden();
   await page.waitForTimeout(750);
@@ -586,6 +654,7 @@ test("?physics=main starts the race countdown without AI", async ({ page }) => {
   await page.goto("/web/drive/?track=race-loop&physics=main");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
   await waitForCountdown(page);
   await expect(page.locator("#race-overlay")).toHaveAttribute(
     "data-state",
@@ -607,7 +676,8 @@ test("?physics=main starts the race countdown without AI", async ({ page }) => {
 
   // Main-thread mode still configures the default three-AI field, so the
   // player uses the last AI grid slot even though no worker publishes AI.
-  const grid = drive.race.grid[3].position as number[];
+  const startGrid = await raceStartGrid(page);
+  const grid = startGrid[3].position as number[];
   const position = drive.telemetry.position as number[];
   expect(
     Math.hypot(position[0] - grid[0], position[2] - grid[2]),
@@ -632,6 +702,7 @@ test("?aiPace=fast keeps the three AI field on the road", async ({ page }) => {
   await expect(page.locator("#race-panel")).toBeVisible();
   await expect(page.getByTestId("race-ai")).toBeVisible();
   await expect(page.locator("#race-ai")).toHaveText("3");
+  await readyRace(page);
   await waitForCountdownFinished(page);
 
   await waitForField(page, 3);
@@ -661,6 +732,7 @@ test("?aiDebug=1 on race-loop captures bounded raw and rendered AI samples", asy
   await page.goto("/web/drive/?track=race-loop&ai=1&aiDebug=1");
   await waitForDrive(page);
   await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
   await waitForCountdownFinished(page);
   await waitForField(page, 1);
 

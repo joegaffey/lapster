@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   RaceDirector,
   raceLayoutLength,
+  raceTotalDistanceM,
 } from "../src/race/race-director.ts";
 import type { RaceState } from "../src/contracts/race-state.ts";
 import type { Layout } from "../src/contracts/race.ts";
@@ -261,4 +262,281 @@ test("raceLayoutLength follows closed and open layouts", () => {
   const open: Layout = { ...closed, closed: false };
   assert.equal(raceLayoutLength(closed), 12);
   assert.equal(raceLayoutLength(open), 7);
+});
+
+import {
+  compareRaceOrder,
+} from "../src/race/race-director.ts";
+import {
+  computeRaceStandings,
+  standingsToResultRows,
+} from "../src/race/race-standings.ts";
+import type { PlayerInfo, RaceProgressInfo } from "../src/net/protocol.ts";
+
+const mpPlayers = (): PlayerInfo[] => [
+  { id: 1, slot: 0, name: "Alice", ready: false, spectating: false },
+  { id: 2, slot: 1, name: "Bob", ready: false, spectating: false },
+  { id: 3, slot: 2, name: "Cara", ready: false, spectating: false },
+];
+
+const report = (
+  playerId: number,
+  overrides: Partial<RaceProgressInfo> = {},
+): RaceProgressInfo => ({
+  player_id: playerId,
+  lap: 1,
+  sector: 1,
+  progress: 0,
+  distance_m: 0,
+  started: true,
+  finished: false,
+  finish_time: null,
+  best_lap_time: null,
+  ...overrides,
+});
+
+test("compareRaceOrder ranks finishes then distance then grid", () => {
+  assert.ok(
+    compareRaceOrder(
+      { finished: true, finishTime: 60, totalDistanceM: 300, startRank: 2 },
+      { finished: true, finishTime: 61, totalDistanceM: 400, startRank: 0 },
+    ) < 0,
+  );
+  assert.ok(
+    compareRaceOrder(
+      { finished: false, finishTime: null, totalDistanceM: 210, startRank: 2 },
+      { finished: false, finishTime: null, totalDistanceM: 150, startRank: 0 },
+    ) < 0,
+  );
+  assert.ok(
+    compareRaceOrder(
+      { finished: false, finishTime: null, totalDistanceM: 100, startRank: 1 },
+      { finished: false, finishTime: null, totalDistanceM: 100, startRank: 0 },
+    ) > 0,
+  );
+});
+
+test("multiplayer standings agree for every client's self id", () => {
+  const progress = [
+    report(1, { lap: 2, progress: 0.5, distance_m: 50 }),
+    report(2, { lap: 3, progress: 0.1, distance_m: 10 }),
+    report(3, {
+      lap: 3,
+      progress: 0.2,
+      distance_m: 20,
+      finished: true,
+      finish_time: 90,
+    }),
+  ];
+  const fromA = computeRaceStandings({
+    totalLaps: 3,
+    layoutLength: 100,
+    selfId: 1,
+    players: mpPlayers(),
+    progress,
+  });
+  const fromB = computeRaceStandings({
+    totalLaps: 3,
+    layoutLength: 100,
+    selfId: 2,
+    players: mpPlayers(),
+    progress,
+  });
+  assert.deepEqual(
+    fromA.map((car) => [car.position, car.playerId, car.name]),
+    [
+      [1, 3, "Cara"],
+      [2, 2, "Bob"],
+      [3, 1, "Alice"],
+    ],
+  );
+  assert.deepEqual(
+    fromA.map((car) => car.playerId),
+    fromB.map((car) => car.playerId),
+  );
+  assert.equal(fromA.find((car) => car.playerId === 1)?.isPlayer, true);
+  assert.equal(fromB.find((car) => car.playerId === 2)?.isPlayer, true);
+});
+
+test("multiplayer standings exclude spectators and mark missing racers DNF", () => {
+  const players = [
+    ...mpPlayers(),
+    { id: 4, slot: 3, name: "Watcher", ready: false, spectating: true },
+  ];
+  const standings = computeRaceStandings({
+    totalLaps: 3,
+    layoutLength: 100,
+    selfId: 1,
+    players,
+    progress: [
+      report(1, { finished: true, finish_time: 61 }),
+      report(4, { lap: 3, progress: 0.9, distance_m: 90 }),
+    ],
+  });
+  assert.deepEqual(
+    standings.map((car) => car.playerId),
+    [1, 2, 3],
+  );
+  assert.equal(standings.find((car) => car.playerId === 4), undefined);
+  assert.equal(standings.find((car) => car.playerId === 2)?.dnf, true);
+  assert.equal(standings.find((car) => car.playerId === 3)?.dnf, true);
+
+  const rows = standingsToResultRows(standings, 3);
+  assert.deepEqual(
+    rows.map((row) => [row.position, row.name, row.timeText]),
+    [
+      [1, "Alice", "1:01.00"],
+      [2, "Bob", "—"],
+      [3, "Cara", "—"],
+    ],
+  );
+  assert.equal(rows[0].isPlayer, true);
+});
+
+test("raceTotalDistanceM shares the behind-line and ahead-line grid rule", () => {
+  assert.equal(
+    raceTotalDistanceM({
+      lap: 1,
+      distanceM: 2,
+      gridOffset: 95,
+      started: false,
+      layoutLength: 100,
+    }),
+    0,
+  );
+  assert.equal(
+    raceTotalDistanceM({
+      lap: 1,
+      distanceM: 2,
+      gridOffset: 95,
+      started: true,
+      layoutLength: 100,
+    }),
+    7,
+  );
+  assert.equal(
+    raceTotalDistanceM({
+      lap: 2,
+      distanceM: 2,
+      gridOffset: 95,
+      started: true,
+      layoutLength: 100,
+    }),
+    107,
+  );
+  assert.equal(
+    raceTotalDistanceM({
+      lap: 1,
+      distanceM: 25,
+      gridOffset: 20,
+      started: true,
+      layoutLength: 100,
+    }),
+    5,
+  );
+  assert.equal(
+    raceTotalDistanceM({
+      lap: 1,
+      distanceM: 0,
+      gridOffset: 20,
+      started: false,
+      layoutLength: 100,
+    }),
+    0,
+  );
+});
+
+test("multiplayer standings apply behind-line grid offsets", () => {
+  const gridOffsets = new Map([
+    [1, 95],
+    [2, 90],
+    [3, 85],
+  ]);
+  const standings = (progress: RaceProgressInfo[]) =>
+    computeRaceStandings({
+      totalLaps: 3,
+      layoutLength: 100,
+      selfId: 1,
+      players: mpPlayers(),
+      progress,
+      gridOffsets,
+    });
+  const ids = (progress: RaceProgressInfo[]) =>
+    standings(progress).map((car) => car.playerId);
+
+  const gridReports = [
+    report(1, { started: false, distance_m: 95 }),
+    report(2, { started: false, distance_m: 90 }),
+    report(3, { started: false, distance_m: 85 }),
+  ];
+  const beforeCrossing = standings(gridReports);
+  assert.deepEqual(
+    beforeCrossing.map((car) => car.playerId),
+    [1, 2, 3],
+  );
+  assert.ok(beforeCrossing.every((car) => car.totalDistanceM === 0));
+
+  // One car crosses the line: it is ahead of the still grid-bound cars, not
+  // last because its raw distance dropped to a small number.
+  const oneCrossed = standings([
+    gridReports[0],
+    report(2, { distance_m: 3 }),
+    gridReports[2],
+  ]);
+  assert.deepEqual(
+    oneCrossed.map((car) => car.playerId),
+    [2, 1, 3],
+  );
+  assert.ok(oneCrossed[0].totalDistanceM > 0);
+
+  const twoCrossed = standings([
+    gridReports[0],
+    report(2, { distance_m: 3 }),
+    report(3, { distance_m: 10 }),
+  ]);
+  assert.deepEqual(
+    twoCrossed.map((car) => car.playerId),
+    [3, 2, 1],
+  );
+
+  const allCrossed = standings([
+    report(1, { distance_m: 50 }),
+    report(2, { distance_m: 3 }),
+    report(3, { distance_m: 10 }),
+  ]);
+  assert.deepEqual(
+    allCrossed.map((car) => car.playerId),
+    [1, 3, 2],
+  );
+
+  // Later progress changes positions again.
+  assert.deepEqual(
+    ids([
+      report(1, { distance_m: 50 }),
+      report(2, { lap: 2, distance_m: 5 }),
+      report(3, { distance_m: 10 }),
+    ]),
+    [2, 1, 3],
+  );
+});
+
+test("standings fall back to zero offset without a pre-start report", () => {
+  const standings = computeRaceStandings({
+    totalLaps: 3,
+    layoutLength: 100,
+    selfId: 1,
+    players: mpPlayers(),
+    progress: [
+      report(1, { lap: 1, distance_m: 10 }),
+      report(2, { lap: 1, distance_m: 20 }),
+    ],
+  });
+  assert.deepEqual(
+    standings.map((car) => [car.playerId, car.totalDistanceM]),
+    [
+      [2, 20],
+      [1, 10],
+      [3, 0],
+    ],
+  );
 });

@@ -4,7 +4,7 @@ use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize as SerdeDeserialize, Serialize as SerdeSerialize};
 
 pub const MAGIC: [u8; 4] = *b"LSIM";
-pub const SCHEMA_VERSION: u16 = 3;
+pub const SCHEMA_VERSION: u16 = 4;
 pub const PACK_FORMAT_VERSION: u16 = 1;
 pub const PACK_HEADER_SIZE: usize = 64;
 
@@ -1068,6 +1068,9 @@ pub struct TrackMetadata {
     pub name: String,
     pub length: f32,
     pub spawns: Vec<SpawnPoint>,
+    /// Pole-first start grid used by free drive and race. Empty falls back to
+    /// the first spawn (and then the garage-bay layout).
+    pub start_grid: Vec<SpawnPoint>,
     pub pit_boxes: Vec<SpawnPoint>,
     pub cameras: Vec<CameraSpec>,
     pub sectors: Vec<SectorSpec>,
