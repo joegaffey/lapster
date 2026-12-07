@@ -166,10 +166,11 @@ impl AiCar {
         setup: AiCarSetup,
         collider: TrackCollider,
         race: &RaceData,
+        start_grid: &[SpawnPoint],
         index: usize,
         pace: AiPace,
     ) -> Option<Self> {
-        let grid_spawn = race.grid.get(index + 1)?;
+        let grid_spawn = start_grid.get(index + 1)?;
         let tracker = RaceTracker::new(race);
         let spawn = oriented_spawn(&tracker, grid_spawn);
         let AiCarSetup {
@@ -250,6 +251,7 @@ pub struct Simulation {
     last_brake: f32,
     ai_cars: Vec<AiCar>,
     race: Option<RaceData>,
+    start_grid: Vec<SpawnPoint>,
     race_phase: RacePhase,
     race_laps: u32,
     contacts: Vec<ContactEvent>,
@@ -273,6 +275,7 @@ impl Simulation {
         }
         let track_collision = track_pack.track_collision_owned().map_err(js_error)?;
         let track_metadata = track_pack.track_metadata_owned().map_err(js_error)?;
+        let start_grid = track_metadata.start_grid.clone();
         let race = track_pack.track_race_owned().map_err(js_error)?;
         drop(track_pack);
 
@@ -298,10 +301,11 @@ impl Simulation {
         vehicle.set_default_diff_lock(player_diff_lock);
 
         let pace = AiPace::from_index(ai_pace);
-        let available = race
-            .as_ref()
-            .map(|race| race.grid.len().saturating_sub(1))
-            .unwrap_or(0);
+        let available = if race.is_some() {
+            start_grid.len().saturating_sub(1)
+        } else {
+            0
+        };
         let ai_total = ai_slot_count(ai_car_packs.length() as usize, available);
 
         let mut ai_cars = Vec::with_capacity(ai_total);
@@ -310,7 +314,8 @@ impl Simulation {
                 let value = ai_car_packs.get(index as u32);
                 let bytes = js_sys::Uint8Array::new(&value).to_vec();
                 let setup = car_setup_from_pack(&bytes)?;
-                let Some(car) = AiCar::new(setup, collider.clone(), race, index, pace) else {
+                let Some(car) = AiCar::new(setup, collider.clone(), race, &start_grid, index, pace)
+                else {
                     break;
                 };
                 ai_cars.push(car);
@@ -323,6 +328,7 @@ impl Simulation {
             last_brake: 0.0,
             ai_cars,
             race,
+            start_grid,
             race_phase: RacePhase::Free,
             race_laps: 0,
             contacts: Vec::new(),
@@ -424,36 +430,43 @@ impl Simulation {
         self.clear_contacts();
     }
 
-    /// Places the player and AI on the race grid and holds them before the
-    /// start.
+    /// Places the player and AI on the track's unified start grid.
     ///
-    /// The player uses `race.grid[slot]`; AI fill the lowest grid slots in
-    /// order, skipping the player's slot. Both headings come from the nearest
-    /// layout tangent until track-ed grid rotations are fixed (TD-0021). The
-    /// lateral offset is clamped toward the centreline by
-    /// [`RaceTracker::grid_spawn`]. Grid starts are armed after settling, so
-    /// the first forward start/finish crossing begins lap 1 without
-    /// incrementing.
-    pub fn place_on_race_grid(&mut self, slot: u32) {
-        let Some(race) = self.race.clone() else {
-            return;
-        };
+    /// The player uses `TrackMetadata.start_grid[slot]`; AI fill the lowest
+    /// start-grid slots in order, skipping the player's slot. With race data the
+    /// headings come from the nearest layout tangent until track-ed grid
+    /// rotations are fixed (TD-0021), and the lateral offset is clamped toward
+    /// the centreline by [`RaceTracker::grid_spawn`]. Without race data the
+    /// authored grid pose is used. An empty start grid falls back to the
+    /// garage-bay `place_on_grid` layout. When race data is present the cars are
+    /// held and grid starts armed after settling, so the first forward
+    /// start/finish crossing begins lap 1 without incrementing.
+    pub fn place_on_start_grid(&mut self, slot: u32) {
         let player_slot = slot as usize;
-        let Some(player_grid) = race.grid.get(player_slot).cloned() else {
+        let Some(player_grid) = self.start_grid.get(player_slot).cloned() else {
+            if self.start_grid.is_empty() {
+                self.place_on_grid(player_slot);
+            }
             return;
         };
-        let layout_tracker = RaceTracker::new(&race);
-        let player_spawn = oriented_spawn(&layout_tracker, &player_grid);
+        let has_race = self.race.is_some();
+        let player_spawn = if let Some(race) = self.race.as_ref() {
+            let layout_tracker = RaceTracker::new(race);
+            oriented_spawn(&layout_tracker, &player_grid)
+        } else {
+            player_grid
+        };
         self.vehicle.set_spawn(&player_spawn);
         self.last_throttle = 0.0;
         self.last_brake = 0.0;
 
+        let start_grid = &self.start_grid;
         let mut next_grid = 0usize;
         for ai in &mut self.ai_cars {
             while next_grid == player_slot {
                 next_grid += 1;
             }
-            if let Some(grid) = race.grid.get(next_grid) {
+            if let Some(grid) = start_grid.get(next_grid) {
                 ai.place_on_grid(grid);
             } else {
                 ai.reset();
@@ -461,14 +474,23 @@ impl Simulation {
             next_grid += 1;
         }
 
-        self.race_phase = RacePhase::Held;
-        self.race_laps = 0;
+        if has_race {
+            self.race_phase = RacePhase::Held;
+            self.race_laps = 0;
+        }
         self.remote_contact.clear();
         self.settle();
-        for ai in &mut self.ai_cars {
-            ai.arm_grid_start();
+        if has_race {
+            for ai in &mut self.ai_cars {
+                ai.arm_grid_start();
+            }
         }
         self.clear_contacts();
+    }
+
+    /// Alias for [`Simulation::place_on_start_grid`] kept for race mode.
+    pub fn place_on_race_grid(&mut self, slot: u32) {
+        self.place_on_start_grid(slot);
     }
 
     /// Starts the race and stores the lap limit.
@@ -1067,7 +1089,7 @@ fn snapshot_for(vehicle: &Vehicle, last_throttle: f32, last_brake: f32) -> Vec<f
 
 /// Number of AI slots to build from the supplied packs.
 ///
-/// Bounded by the pack array length, [`MAX_AI`], and the race grid slots after
+/// Bounded by the pack array length, [`MAX_AI`], and the start-grid slots after
 /// the player's. An empty array or a single-slot grid yields zero AI.
 fn ai_slot_count(pack_count: usize, available_slots: usize) -> usize {
     pack_count.min(MAX_AI as usize).min(available_slots)
@@ -1218,6 +1240,7 @@ mod tests {
             name: String::from("test"),
             length: 40.0,
             spawns: Vec::new(),
+            start_grid: Vec::new(),
             pit_boxes: Vec::new(),
             cameras: Vec::new(),
             sectors: Vec::new(),
@@ -1260,11 +1283,6 @@ mod tests {
                 position: [0.0, 0.0, 0.0],
                 rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             },
-            grid: vec![
-                grid("grid_0", [0.0, 0.0, 2.0]),
-                grid("grid_1", [1.0, 0.0, 3.0]),
-                grid("grid_2", [2.0, 0.0, 4.0]),
-            ],
             sectors: vec![
                 SectorSpec {
                     name: String::from("sector_1"),
@@ -1280,34 +1298,48 @@ mod tests {
         }
     }
 
+    fn default_start_grid() -> Vec<SpawnPoint> {
+        vec![
+            grid("grid_0", [0.0, 0.0, 2.0]),
+            grid("grid_1", [1.0, 0.0, 3.0]),
+            grid("grid_2", [2.0, 0.0, 4.0]),
+        ]
+    }
+
     fn grid_race() -> RaceData {
         let mut race = race();
         race.layout.points = vec![[0.0, 0.0, 0.0], [200.0, 0.0, 0.0]];
         race.layout.closed = false;
         race.layout.half_width = 10.0;
-        race.grid = vec![
+        race
+    }
+
+    fn grid_start() -> Vec<SpawnPoint> {
+        vec![
             grid("grid_0", [10.0, 0.0, 3.0]),
             grid("grid_1", [18.0, 0.0, 2.0]),
             grid("grid_2", [26.0, 0.0, 1.0]),
             grid("grid_3", [34.0, 0.0, 0.0]),
-        ];
-        race
+        ]
     }
 
-    fn grid_race_with_slots(count: usize) -> RaceData {
+    fn grid_race_with_slots() -> RaceData {
         let mut race = race();
         race.layout.points = vec![[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]];
         race.layout.closed = false;
         race.layout.half_width = 10.0;
-        race.grid = (0..count)
+        race
+    }
+
+    fn grid_start_with_slots(count: usize) -> Vec<SpawnPoint> {
+        (0..count)
             .map(|index| {
                 grid(
                     &format!("grid_{index}"),
                     [10.0 + 8.0 * index as f32, 0.0, 3.0],
                 )
             })
-            .collect();
-        race
+            .collect()
     }
 
     fn square_point(progress: f32) -> Vec3 {
@@ -1328,15 +1360,15 @@ mod tests {
     }
 
     fn simulation_with_ai(ai_count: usize) -> Simulation {
-        let mut race = race();
-        while race.grid.len() < ai_count + 1 {
-            let index = race.grid.len();
-            race.grid.push(grid(
+        let mut start_grid = default_start_grid();
+        while start_grid.len() < ai_count + 1 {
+            let index = start_grid.len();
+            start_grid.push(grid(
                 &format!("grid_{index}"),
                 [index as f32, 0.0, 2.0 + index as f32],
             ));
         }
-        simulation_from_race(race, ai_count)
+        simulation_from_race_with_grid(race(), start_grid, ai_count)
     }
 
     fn setup_from_physics(physics: sim_types::CarPhysics) -> AiCarSetup {
@@ -1351,26 +1383,41 @@ mod tests {
         })
     }
 
-    fn simulation_from_race(race: RaceData, ai_count: usize) -> Simulation {
+    fn simulation_from_race_with_grid(
+        race: RaceData,
+        start_grid: Vec<SpawnPoint>,
+        ai_count: usize,
+    ) -> Simulation {
         let setups = (0..ai_count)
             .map(|_| setup_from_physics(physics()))
             .collect();
-        simulation_from_race_with_setups(race, setup_from_physics(physics()), setups)
+        simulation_from_race_with_setups(race, start_grid, setup_from_physics(physics()), setups)
     }
 
     fn simulation_from_race_with_setups(
         race: RaceData,
+        start_grid: Vec<SpawnPoint>,
         player: AiCarSetup,
         ai_setups: Vec<AiCarSetup>,
     ) -> Simulation {
         let collider = collider();
-        let mut vehicle = Vehicle::new(player.physics, collider.clone(), &race.grid[0]);
+        let spawn = start_grid
+            .first()
+            .cloned()
+            .unwrap_or_else(|| grid("spawn", [0.0, 0.0, 0.0]));
+        let mut vehicle = Vehicle::new(player.physics, collider.clone(), &spawn);
         vehicle.set_collision_box(player.collision_box);
         vehicle.set_default_diff_lock(player.diff_lock);
         let mut ai_cars = Vec::new();
         for (index, setup) in ai_setups.into_iter().enumerate() {
-            let Some(ai) = AiCar::new(setup, collider.clone(), &race, index, AiPace::default())
-            else {
+            let Some(ai) = AiCar::new(
+                setup,
+                collider.clone(),
+                &race,
+                &start_grid,
+                index,
+                AiPace::default(),
+            ) else {
                 break;
             };
             ai_cars.push(ai);
@@ -1381,6 +1428,7 @@ mod tests {
             last_brake: 0.0,
             ai_cars,
             race: Some(race),
+            start_grid,
             race_phase: RacePhase::Free,
             race_laps: 0,
             contacts: Vec::new(),
@@ -1468,7 +1516,7 @@ mod tests {
         simulation.place_on_race_grid(0);
         assert_eq!(simulation.race_phase, RacePhase::Held);
 
-        let player_grid = simulation.race.as_ref().expect("race").grid[0].position;
+        let player_grid = simulation.start_grid[0].position;
         assert!((simulation.vehicle.state.position.x - player_grid[0]).abs() < 0.2);
         assert!((simulation.vehicle.state.position.z - player_grid[2]).abs() < 0.2);
 
@@ -1497,8 +1545,8 @@ mod tests {
 
     #[test]
     fn player_slot_three_places_player_last_and_ai_ahead() {
-        let mut simulation = simulation_from_race(grid_race(), 3);
-        simulation.place_on_race_grid(3);
+        let mut simulation = simulation_from_race_with_grid(grid_race(), grid_start(), 3);
+        simulation.place_on_start_grid(3);
         assert_eq!(simulation.race_phase, RacePhase::Held);
 
         assert_grid_x(simulation.vehicle.state.position.x, 34.0);
@@ -1509,7 +1557,7 @@ mod tests {
 
     #[test]
     fn player_slot_zero_keeps_ai_on_later_grids() {
-        let mut simulation = simulation_from_race(grid_race(), 3);
+        let mut simulation = simulation_from_race_with_grid(grid_race(), grid_start(), 3);
         simulation.place_on_race_grid(0);
 
         assert_grid_x(simulation.vehicle.state.position.x, 10.0);
@@ -1521,13 +1569,15 @@ mod tests {
     #[test]
     fn max_ai_builds_on_a_ten_slot_grid() {
         assert_eq!(MAX_AI, 9);
-        let race = grid_race_with_slots(10);
+        let race = grid_race_with_slots();
+        let start_grid = grid_start_with_slots(10);
         let collider = collider();
         for index in 0..MAX_AI as usize {
             let ai = AiCar::new(
                 setup_from_physics(physics()),
                 collider.clone(),
                 &race,
+                &start_grid,
                 index,
                 AiPace::default(),
             );
@@ -1538,6 +1588,7 @@ mod tests {
                 setup_from_physics(physics()),
                 collider.clone(),
                 &race,
+                &start_grid,
                 MAX_AI as usize,
                 AiPace::default(),
             )
@@ -1545,14 +1596,18 @@ mod tests {
             "built an AI car beyond the ten-slot grid"
         );
 
-        let simulation = simulation_from_race(race, MAX_AI as usize);
+        let simulation = simulation_from_race_with_grid(race, start_grid, MAX_AI as usize);
         assert_eq!(simulation.ai_count(), MAX_AI);
     }
 
     #[test]
     fn player_on_last_grid_fills_ai_on_remaining_slots() {
-        let mut simulation = simulation_from_race(grid_race_with_slots(10), MAX_AI as usize);
-        simulation.place_on_race_grid(9);
+        let mut simulation = simulation_from_race_with_grid(
+            grid_race_with_slots(),
+            grid_start_with_slots(10),
+            MAX_AI as usize,
+        );
+        simulation.place_on_start_grid(9);
         assert_eq!(simulation.race_phase, RacePhase::Held);
 
         assert_grid_x(simulation.vehicle.state.position.x, 82.0);
@@ -1560,6 +1615,24 @@ mod tests {
         for (index, ai) in simulation.ai_cars.iter().enumerate() {
             assert_grid_x(ai.vehicle.state.position.x, 10.0 + 8.0 * index as f32);
         }
+    }
+
+    #[test]
+    fn place_on_start_grid_uses_metadata_grid_and_falls_back_when_empty() {
+        let mut simulation = simulation_from_race_with_grid(grid_race(), grid_start(), 0);
+        simulation.place_on_start_grid(2);
+        let spawn = simulation.start_grid[2].position;
+        assert!((simulation.vehicle.state.position.x - spawn[0]).abs() < 0.2);
+        assert!((simulation.vehicle.state.position.z - spawn[2]).abs() < 0.2);
+
+        let mut fallback = simulation_from_race_with_grid(race(), Vec::new(), 0);
+        fallback.place_on_start_grid(0);
+        assert!(fallback.vehicle.state.position.x.abs() < 0.2);
+        assert!(fallback.vehicle.state.position.z.abs() < 0.2);
+        assert_eq!(fallback.race_phase, RacePhase::Free);
+
+        fallback.place_on_start_grid(1);
+        assert!((fallback.vehicle.state.position.x - 8.0).abs() < 0.2);
     }
 
     #[test]
@@ -1836,8 +1909,12 @@ mod tests {
         heavy_physics.drivetrain.gear_ratios = vec![3.1, 1.9, 1.1];
         let heavy = AiCarSetup::from_physics(heavy_physics, boxing(1.4, 2.8), 0.0);
 
-        let simulation =
-            simulation_from_race_with_setups(race(), light.clone(), vec![light, heavy]);
+        let simulation = simulation_from_race_with_setups(
+            race(),
+            default_start_grid(),
+            light.clone(),
+            vec![light, heavy],
+        );
 
         assert_eq!(simulation.ai_count(), 2);
         assert!((simulation.ai_cars[0].vehicle.mass() - 1_270.0).abs() < 0.1);
@@ -1867,7 +1944,8 @@ mod tests {
         let mut large_physics = physics();
         large_physics.mass = 1_900.0;
         let large = AiCarSetup::from_physics(large_physics, boxing(1.4, 2.8), 0.0);
-        let mut simulation = simulation_from_race_with_setups(race(), player, vec![large]);
+        let mut simulation =
+            simulation_from_race_with_setups(race(), default_start_grid(), player, vec![large]);
 
         place_pairs(
             &mut simulation,
@@ -1897,7 +1975,8 @@ mod tests {
         ai_physics.mass = 2_050.0;
         ai_physics.drivetrain.gear_ratios = vec![3.0, 1.9, 1.3];
         let ai_setup = AiCarSetup::from_physics(ai_physics, boxing(1.3, 2.6), 0.0);
-        let mut simulation = simulation_from_race_with_setups(race(), player, vec![ai_setup]);
+        let mut simulation =
+            simulation_from_race_with_setups(race(), default_start_grid(), player, vec![ai_setup]);
 
         let ai_mass_before = simulation.ai_cars[0].vehicle.mass();
         let ai_setup_before = simulation.ai_cars[0].vehicle.setup();

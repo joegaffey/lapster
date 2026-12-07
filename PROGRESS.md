@@ -1,11 +1,25 @@
 # Project Progress
 
-Last updated: 2026-12-06
-Current phase: **Multiplayer races implemented (ADR-0031); promotion in progress**
+Last updated: 2026-12-07
+Current phase: **Unified track start grid and drift races implemented (ADR-0032); promotion in progress**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Unified start grid and drift races (2026-12-07)
+
+- Accepted ADR-0032: `TrackMetadata.start_grid` is the single pole-first start
+  grid; `RaceData` v2 keeps layout/start/finish/sectors (grid removed); asset
+  schema 4.
+- Free-drive multiplayer and race both spawn on the first N start-grid slots;
+  the garage-bay layout remains the garage/empty-grid fallback.
+- Skidpad keeps its bay positions, Loop Spline uses its ten-slot AI grid, and
+  Drift uses its six visible markers plus a mesh-derived RaceData, making it
+  race-ready.
+- Re-baked all track/car packs to schema 4; track-ed PR #9 emits the unified
+  start grid.
+- Full gate green; PR #100 updated.
 
 ## Multiplayer races (2026-12-06)
 

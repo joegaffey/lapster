@@ -320,10 +320,12 @@ pub fn import_track_scaled_with_overrides(
         .unwrap_or(150.0)
         * scale;
     let camera = start_camera(&spawn, scale);
+    let start_grid = bay_start_grid(&spawn, 4);
     let metadata = TrackMetadata {
         name: title,
         length,
         spawns: vec![spawn],
+        start_grid,
         pit_boxes: Vec::new(),
         cameras: vec![camera],
         sectors: Vec::new(),
@@ -392,6 +394,31 @@ pub(crate) fn surface_height_at(collision: &TrackCollision, x: f32, z: f32) -> O
         best = Some(best.map_or(height, |current| current.max(height)));
     }
     best
+}
+
+/// Build the first row of the garage-bay layout anchored at the spawn.
+///
+/// The bay formula places columns `0..columns` eight metres apart along the
+/// spawn's right axis in row 0, so slot 0 is the spawn itself and the grid keeps
+/// today's free-drive positions.
+fn bay_start_grid(spawn: &SpawnPoint, slots: usize) -> Vec<SpawnPoint> {
+    const BAY_SPACING: f32 = 8.0;
+    let rotation = Quat::from_xyzw(
+        spawn.rotation_xyzw[0],
+        spawn.rotation_xyzw[1],
+        spawn.rotation_xyzw[2],
+        spawn.rotation_xyzw[3],
+    )
+    .normalize();
+    let right = rotation * Vec3::X;
+    let base = Vec3::from_array(spawn.position);
+    (0..slots)
+        .map(|column| SpawnPoint {
+            name: format!("grid_{column}"),
+            position: (base + right * column as f32 * BAY_SPACING).to_array(),
+            rotation_xyzw: spawn.rotation_xyzw,
+        })
+        .collect()
 }
 
 pub(crate) fn start_camera(spawn: &SpawnPoint, scale: f32) -> CameraSpec {

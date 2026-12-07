@@ -44,7 +44,7 @@ test("drive launcher lists the solo tracks", async ({ page }) => {
   await expect(driveTrack.locator('option[value="race-loop"]')).toHaveCount(0);
 });
 
-test("race launcher offers only the loop and an AI drivers selector", async ({
+test("race launcher offers the race-ready tracks and an AI drivers selector", async ({
   page,
 }) => {
   await page.goto("/");
@@ -85,7 +85,7 @@ test("race launcher offers only the loop and an AI drivers selector", async ({
     .evaluateAll((options) =>
       options.map((option) => (option as HTMLOptionElement).value),
     );
-  expect(values).toEqual(["loop-spline-point-terrain"]);
+  expect(values).toEqual(["drift-sketchfab", "loop-spline-point-terrain"]);
   await expect(
     raceTrack.locator('option[value="loop-spline-point-terrain"]'),
   ).toContainText("Loop Spline");

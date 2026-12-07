@@ -42,11 +42,14 @@ vehicle physics.
 
 ## Races
 
-- A room is **free drive** (default) or **race**. Free drive keeps the previous
-  garage-bay driving and contact with no ready/countdown/standings; race uses
-  the flow below. The creator sets the mode at room creation; it is fixed, and
-  the relay ignores ready/race messages in free rooms. The lobby, invite, and
-  Drive URL carry `mode`.
+- A room is **free drive** (default) or **race**. Free drive spawns on the
+  track start grid and keeps contact with no ready/countdown/standings; race
+  uses the flow below. The creator sets the mode at room creation; it is fixed,
+  and the relay ignores ready/race messages in free rooms. The lobby, invite,
+  and Drive URL carry `mode`.
+- Tracks carry one unified start grid; free drive and race use its first N
+  slots (ADR-0032). The Skidpad keeps its bay positions, Loop Spline uses its
+  ten-slot AI grid, and Drift uses its six visible markers.
 - The room creator sets laps when creating a race room (1-10, default 5); the
   room fixes them like car and track. The lobby, invite, and Drive URL carry
   `laps`.
@@ -149,7 +152,8 @@ Codespace awake during the test.
 - The first join creates the room and fixes its car/track pair, mode, and laps.
 - Later joins must use the same car/track; the room's mode and laps win.
 - Ready and spectating are per player. Readiness resets after every race.
-- Slots follow the garage bay layout, spaced 8 m apart across five bays per row.
+- Room slots map to the first N positions of the track start grid; the garage
+  bay layout is used by the garage and as the empty-grid fallback.
 - Empty rooms are removed immediately.
 - The room password is compared in memory and is never sent back to clients.
 - If someone joins without the password, the room rejects them.
@@ -197,7 +201,7 @@ Use two separate browser profiles or two machines so both pages remain active.
 2. Set a name and optional password, then join.
 3. Share the invite URL; give the password separately.
 4. Confirm both players appear in the room badge and roster count.
-5. Confirm each car starts in a different garage bay, 8 m apart across the first row.
+5. Confirm each car starts in a different start-grid slot on the track.
 6. Drive one car and confirm the other client sees it move and turn.
 7. Confirm brake and reverse lights update on the remote car.
 8. Drift or spin a car and confirm the other client sees remote tyre smoke.
@@ -223,8 +227,8 @@ Use two separate browser profiles or two machines so both pages remain active.
 22. In single-player, load a race and confirm it waits for Ready; Enter and the
     on-screen button both start the countdown.
 23. Create a **free drive** room and confirm there is no ready gate or race HUD
-    and the cars spawn in garage bays; create a **race** room and confirm the
-    ready/countdown flow.
+    and the cars spawn on the track start grid; create a **race** room and
+    confirm the ready/countdown flow.
 
 The automated suite covers the relay room/race logic, client protocol helpers,
 and standings. The two-browser game test is kept manual for now because headless

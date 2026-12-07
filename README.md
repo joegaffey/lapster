@@ -19,10 +19,11 @@ small set of browser demos. It is an early vertical slice, not a finished game.
 - **Track editor** — track-ed, the venue editor, plus **Import track-ed** for
   existing `track.glb` + `track.json` pairs; both compile and open Test drive.
 - **Multiplayer** — relay-only rooms for up to four players on one car and track.
-  Free-drive by default, or ready up for a race with a 5 s countdown and shared
-  standings/results (ADR-0031). Physics stays local; remote cars are collidable
-  kinematic proxies, so both drivers feel contact without server authority
-  (ADR-0030). See [`docs/multiplayer.md`](docs/multiplayer.md).
+  Free-drive by default on the track start grid, or ready up for a race with a
+  5 s countdown and shared standings/results (ADR-0031/ADR-0032). Physics stays
+  local; remote cars are collidable kinematic proxies, so both drivers feel
+  contact without server authority (ADR-0030). See
+  [`docs/multiplayer.md`](docs/multiplayer.md).
 - **Style spike** — the painterly-toon grass and foliage validation page.
 
 Append `?dev=1` to Drive for the developer drawer (physics, audio, rendering,

@@ -445,11 +445,6 @@ mod tests {
                 position: [0.0, 0.0, 0.0],
                 rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             },
-            grid: vec![SpawnPoint {
-                name: String::from("grid_0"),
-                position: [0.0, 0.0, 0.0],
-                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
-            }],
             sectors,
         }
     }

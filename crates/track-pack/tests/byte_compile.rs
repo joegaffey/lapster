@@ -19,7 +19,7 @@ fn fixture() -> (Vec<u8>, Vec<u8>) {
 
 fn valid_race() -> serde_json::Value {
     json!({
-        "version": 1,
+        "version": 2,
         "layout": {
             "layout_id": "main",
             "closed": true,
@@ -33,13 +33,6 @@ fn valid_race() -> serde_json::Value {
             "position": [0.0, 0.0, 0.0],
             "rotation_xyzw": [0.0, 0.0, 0.0, 1.0]
         },
-        "grid": [
-            {
-                "name": "grid_0",
-                "position": [0.0, 0.0, 2.0],
-                "rotation_xyzw": [0.0, 0.0, 0.0, 1.0]
-            }
-        ],
         "sectors": [
             { "name": "sector_1", "start_fraction": 0.0, "end_fraction": 0.5 },
             { "name": "sector_2", "start_fraction": 0.5, "end_fraction": 1.0 }
@@ -47,7 +40,7 @@ fn valid_race() -> serde_json::Value {
     })
 }
 
-fn grid_slots(count: usize) -> Vec<serde_json::Value> {
+fn start_grid_slots(count: usize) -> Vec<serde_json::Value> {
     (0..count)
         .map(|index| {
             json!({
@@ -65,6 +58,15 @@ fn source_with_race(race: &serde_json::Value) -> Vec<u8> {
         serde_json::from_slice(&track_json).expect("parse track.json");
     source["schema"] = json!("sim-track-glb-v2");
     source["race"] = race.clone();
+    serde_json::to_vec(&source).expect("serialize track.json")
+}
+
+fn source_with_start_grid(start_grid: &serde_json::Value) -> Vec<u8> {
+    let (track_json, _) = fixture();
+    let mut source: serde_json::Value =
+        serde_json::from_slice(&track_json).expect("parse track.json");
+    source["schema"] = json!("sim-track-glb-v2");
+    source["start_grid"] = start_grid.clone();
     serde_json::to_vec(&source).expect("serialize track.json")
 }
 
@@ -93,7 +95,12 @@ fn byte_compile_matches_directory_compile() {
 #[test]
 fn v1_source_without_race_has_no_race_chunk() {
     let (track_json, _) = fixture();
-    let bytes = bake(&track_json);
+    let mut source: serde_json::Value =
+        serde_json::from_slice(&track_json).expect("parse track.json");
+    source["schema"] = json!("sim-track-glb-v1");
+    source.as_object_mut().expect("object").remove("race");
+    let source = serde_json::to_vec(&source).expect("serialize track.json");
+    let bytes = bake(&source);
     let pack = Pack::from_bytes(&bytes).expect("valid pack");
     assert!(pack.manifest().entrypoints.race.is_none());
     assert!(pack
@@ -118,31 +125,75 @@ fn v2_source_with_valid_race_round_trips() {
         .track_race_owned()
         .expect("race accessor")
         .expect("race data");
+    assert_eq!(race.version, sim_types::RACE_DATA_VERSION);
     assert_eq!(race.layout.layout_id, "main");
     assert!(race.layout.closed);
     assert_eq!(race.layout.points.len(), 3);
-    assert_eq!(race.grid.len(), 1);
     assert_eq!(race.sectors.len(), 2);
 }
 
 #[test]
-fn grid_accepts_ten_slots_and_rejects_eleven() {
-    let mut race = valid_race();
-    race["grid"] = json!(grid_slots(10));
-    let bytes = bake(&source_with_race(&race));
+fn start_grid_round_trips_into_track_metadata() {
+    let source = source_with_start_grid(&json!(start_grid_slots(6)));
+    let bytes = bake(&source);
     let pack = Pack::from_bytes(&bytes).expect("valid pack");
-    let race = pack
-        .track_race_owned()
-        .expect("race accessor")
-        .expect("race data");
-    assert_eq!(race.grid.len(), 10);
+    let metadata = pack.track_metadata_owned().expect("metadata");
+    assert_eq!(metadata.start_grid.len(), 6);
+    assert_eq!(metadata.start_grid[0].name, "grid_0");
+    assert_eq!(metadata.start_grid[5].position, [2.5, 0.0, 2.0]);
+}
 
-    let mut too_many = valid_race();
-    too_many["grid"] = json!(grid_slots(11));
-    let source = source_with_race(&too_many);
+#[test]
+fn start_grid_accepts_ten_slots_and_rejects_eleven() {
+    let bytes = bake(&source_with_start_grid(&json!(start_grid_slots(10))));
+    let pack = Pack::from_bytes(&bytes).expect("valid pack");
+    let metadata = pack.track_metadata_owned().expect("metadata");
+    assert_eq!(metadata.start_grid.len(), 10);
+
     let (_, glb) = fixture();
-    let result = track_pack::bake_glb_track_bytes(&source, &glb, "race-test");
+    let result = track_pack::bake_glb_track_bytes(
+        &source_with_start_grid(&json!(start_grid_slots(11))),
+        &glb,
+        "race-test",
+    );
     assert!(result.is_err(), "expected 11 grid slots to be rejected");
+}
+
+#[test]
+fn empty_start_grid_is_allowed() {
+    let bytes = bake(&source_with_start_grid(&json!([])));
+    let pack = Pack::from_bytes(&bytes).expect("valid pack");
+    let metadata = pack.track_metadata_owned().expect("metadata");
+    assert!(metadata.start_grid.is_empty());
+}
+
+#[test]
+fn start_grid_slot_with_bad_position_or_rotation_is_rejected() {
+    let (_, glb) = fixture();
+
+    let mut non_finite = start_grid_slots(1);
+    non_finite[0]["position"] = json!([0.0, 0.0, null]);
+    let result = track_pack::bake_glb_track_bytes(
+        &source_with_start_grid(&json!(non_finite)),
+        &glb,
+        "race-test",
+    );
+    assert!(
+        result.is_err(),
+        "expected non-finite start slot to be rejected"
+    );
+
+    let mut unnormalized = start_grid_slots(1);
+    unnormalized[0]["rotation_xyzw"] = json!([0.0, 0.0, 0.0, 2.0]);
+    let result = track_pack::bake_glb_track_bytes(
+        &source_with_start_grid(&json!(unnormalized)),
+        &glb,
+        "race-test",
+    );
+    assert!(
+        result.is_err(),
+        "expected unnormalized start slot rotation to be rejected"
+    );
 }
 
 #[test]
@@ -155,8 +206,6 @@ fn invalid_race_is_rejected() {
     bad_half_width["layout"]["half_width"] = json!(0.0);
     let mut start_finish_mismatch = valid_race();
     start_finish_mismatch["start_finish"]["position"] = json!([1.0, 0.0, 0.0]);
-    let mut empty_grid = valid_race();
-    empty_grid["grid"] = json!([]);
     let mut gap_in_sectors = valid_race();
     gap_in_sectors["sectors"] =
         json!([{ "name": "sector_1", "start_fraction": 0.0, "end_fraction": 0.5 }]);
@@ -166,7 +215,6 @@ fn invalid_race_is_rejected() {
         ("too few points", too_few_points),
         ("bad half_width", bad_half_width),
         ("start/finish mismatch", start_finish_mismatch),
-        ("empty grid", empty_grid),
         ("sectors do not cover", gap_in_sectors),
     ] {
         let source = source_with_race(&race);
@@ -192,36 +240,13 @@ fn start_finish_fraction_out_of_range_is_rejected() {
 }
 
 #[test]
-fn grid_slot_outside_route_width_is_rejected() {
-    let mut race = valid_race();
-    race["grid"] = json!([
-        {
-            "name": "grid_0",
-            "position": [5.0, 0.0, 50.0],
-            "rotation_xyzw": [0.0, 0.0, 0.0, 1.0]
-        }
-    ]);
-    let source = source_with_race(&race);
-    let (_, glb) = fixture();
-    let result = track_pack::bake_glb_track_bytes(&source, &glb, "race-test");
-    assert!(
-        result.is_err(),
-        "expected grid slot outside route width to be rejected"
-    );
-}
+fn changing_start_grid_changes_source_hash() {
+    let first = bake(&source_with_start_grid(&json!(start_grid_slots(1))));
+    let second = bake(&source_with_start_grid(&json!(start_grid_slots(2))));
 
-#[test]
-fn grid_slot_near_road_edge_compiles() {
-    let mut race = valid_race();
-    race["grid"][0]["position"] = json!([0.0, 0.0, 4.9]);
-    let source = source_with_race(&race);
-    let bytes = bake(&source);
-    let pack = Pack::from_bytes(&bytes).expect("valid pack");
-    let race = pack
-        .track_race_owned()
-        .expect("race accessor")
-        .expect("race data");
-    assert_eq!(race.grid[0].position, [0.0, 0.0, 4.9]);
+    let first = Pack::from_bytes(&first).expect("valid pack");
+    let second = Pack::from_bytes(&second).expect("valid pack");
+    assert_ne!(first.manifest().source_hash, second.manifest().source_hash);
 }
 
 #[test]

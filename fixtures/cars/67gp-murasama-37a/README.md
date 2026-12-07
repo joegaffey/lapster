@@ -28,7 +28,7 @@ Murasama and related marks belong to their respective owners. Lapster does not i
 - SHA-256: `866a7b4c859c82180b1e5341146452da6313d0bee3cf5ec19c56780fa206f93d`
 - Byte size: 3,361,216 bytes.
 - ID: `67gp-murasama-37a`
-- Schema: 3
+- Schema: 4
 - 11,448 vertices, 19,355 triangles, 4 materials,
   3 textures, 7 draw calls, 7 meshes.
 - Textured body, glass, and a single wheel model reused at all four corners.

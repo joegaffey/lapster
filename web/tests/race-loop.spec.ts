@@ -48,9 +48,20 @@ async function waitForCountdownFinished(
   );
 }
 
-// `race.grid` exposes the raw layout slot (lateral offsets up to ~4.5 m) while
-// the sim clamps spawned cars to GRID_MAX_LATERAL (1.8 m), shifting the player
-// up to ~2.7 m in XZ. A 3.0 m tolerance still proves the correct slot was used.
+async function raceStartGrid(
+  page: import("@playwright/test").Page,
+): Promise<Array<{ position: number[] }>> {
+  return page.evaluate(async () => {
+    const response = await fetch("/fixtures/tracks/race-loop/track.json");
+    const data = await response.json();
+    return data.start_grid as Array<{ position: number[] }>;
+  });
+}
+
+// The fixture start grid exposes the raw layout slot (lateral offsets up to
+// ~4.5 m) while the sim clamps spawned cars to GRID_MAX_LATERAL (1.8 m),
+// shifting the player up to ~2.7 m in XZ. A 3.0 m tolerance still proves the
+// correct slot was used.
 const GRID_SPAWN_TOLERANCE_M = 3.0;
 
 interface LayoutView {
@@ -242,15 +253,16 @@ test("launcher opens race-loop with the race layout available", async ({ page })
   expect(drive.race.available).toBe(true);
   expect(drive.race.layout.layout_id).toBe("main");
   expect(drive.race.layout.closed).toBe(true);
-  expect(drive.race.grid).toHaveLength(10);
+  const startGrid = await raceStartGrid(page);
+  expect(startGrid).toHaveLength(10);
   expect(drive.race.sectors).toHaveLength(4);
 
   const playerGridIndex = Math.min(
     drive.telemetry.aiCount,
-    drive.race.grid.length - 1,
+    startGrid.length - 1,
   );
   expect(playerGridIndex).toBe(3);
-  const grid = drive.race.grid[playerGridIndex].position as number[];
+  const grid = startGrid[playerGridIndex].position as number[];
   const position = drive.telemetry.position as number[];
   expect(
     Math.hypot(position[0] - grid[0], position[2] - grid[2]),
@@ -393,12 +405,13 @@ test("reset during a local race re-grids and restarts the countdown", async ({
       race: JSON.parse(viewer.race()),
     };
   });
+  const startGrid = await raceStartGrid(page);
   const playerGridIndex = Math.min(
     drive.telemetry.aiCount,
-    drive.race.grid.length - 1,
+    startGrid.length - 1,
   );
   expect(playerGridIndex).toBe(1);
-  const grid = drive.race.grid[playerGridIndex].position as number[];
+  const grid = startGrid[playerGridIndex].position as number[];
   const position = drive.telemetry.position as number[];
   expect(
     Math.hypot(position[0] - grid[0], position[2] - grid[2]),
@@ -510,17 +523,18 @@ test("?ai=9 fills the ten-slot race grid", async ({ page }) => {
       race: JSON.parse(viewer.race()),
     };
   });
-  expect(drive.race.grid).toHaveLength(10);
+  const startGrid = await raceStartGrid(page);
+  expect(startGrid).toHaveLength(10);
   expect(drive.telemetry.aiCount).toBe(9);
   expect(drive.telemetry.remoteSlots).toBe(9);
 
   // Nine AI cars occupy slots 1..9, so the player starts last in slot 9.
   const playerGridIndex = Math.min(
     drive.telemetry.aiCount,
-    drive.race.grid.length - 1,
+    startGrid.length - 1,
   );
   expect(playerGridIndex).toBe(9);
-  const grid = drive.race.grid[playerGridIndex].position as number[];
+  const grid = startGrid[playerGridIndex].position as number[];
   const position = drive.telemetry.position as number[];
   expect(
     Math.hypot(position[0] - grid[0], position[2] - grid[2]),
@@ -624,7 +638,8 @@ test("?physics=main starts the race countdown without AI", async ({ page }) => {
 
   // Main-thread mode still configures the default three-AI field, so the
   // player uses the last AI grid slot even though no worker publishes AI.
-  const grid = drive.race.grid[3].position as number[];
+  const startGrid = await raceStartGrid(page);
+  const grid = startGrid[3].position as number[];
   const position = drive.telemetry.position as number[];
   expect(
     Math.hypot(position[0] - grid[0], position[2] - grid[2]),

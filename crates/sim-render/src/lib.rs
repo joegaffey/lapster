@@ -2096,6 +2096,7 @@ pub struct DriveViewer {
     car_id: String,
     race: Option<RaceData>,
     race_tracker: Option<RaceTracker>,
+    start_grid: Vec<SpawnPoint>,
     track_source_hash: [u8; 32],
     car_bay: usize,
     color_offset: usize,
@@ -2269,6 +2270,7 @@ impl DriveViewer {
             }
             info = value.to_string();
         }
+        let start_grid = track_metadata.start_grid.clone();
         let collider = TrackCollider::from_collision(&track_collision, &track_metadata);
         let mut spawn = track_metadata
             .spawns
@@ -2396,6 +2398,7 @@ impl DriveViewer {
             car_id,
             race,
             race_tracker,
+            start_grid,
             track_source_hash,
             car_bay,
             color_offset,
@@ -2803,26 +2806,34 @@ impl DriveViewer {
         self.renderers.render()
     }
 
-    /// Places the local car on the race grid and arms a grid start.
+    /// Places the local car on the unified track start grid.
     ///
-    /// The car uses `race.grid[slot]`, projected onto the layout with its
-    /// lateral offset clamped and oriented to the layout tangent until track-ed
-    /// grid rotations are fixed (TD-0021). An invalid slot or a track without
-    /// race data leaves the viewer unchanged. The local tracker is armed and
-    /// updated at the grid position, so its state reports lap 1, the grid
-    /// progress, and `started = false`.
-    pub fn place_on_race_grid(&mut self, slot: u32) {
-        let Some(race) = self.race.clone() else {
-            return;
+    /// The car uses `TrackMetadata.start_grid[slot]`; when the track has a race
+    /// layout the spawn is projected onto it with its lateral offset clamped and
+    /// oriented to the layout tangent until track-ed grid rotations are fixed
+    /// (TD-0021). Without race data the authored grid rotation is used. An empty
+    /// start grid falls back to the garage-bay layout, and an out-of-range slot
+    /// leaves the viewer unchanged. When race data is present the local tracker
+    /// is armed and updated at the grid position, so its state reports lap 1,
+    /// the grid progress, and `started = false`.
+    pub fn place_on_start_grid(&mut self, slot: u32) {
+        let grid = match resolve_start_slot(&self.start_grid, slot as usize) {
+            StartSlot::Place(grid) => grid.clone(),
+            StartSlot::Fallback => {
+                let _ = self.place_on_grid(slot as usize);
+                return;
+            }
+            StartSlot::Invalid => return,
         };
-        let Some(grid) = race.grid.get(slot as usize).cloned() else {
-            return;
-        };
-        if self.race_tracker.is_none() {
-            self.race_tracker = Some(RaceTracker::new(&race));
-        }
-        if let Some(tracker) = self.race_tracker.as_mut() {
-            place_vehicle_on_race_grid(&mut self.vehicle, tracker, &grid);
+        if let Some(race) = self.race.clone() {
+            if self.race_tracker.is_none() {
+                self.race_tracker = Some(RaceTracker::new(&race));
+            }
+            if let Some(tracker) = self.race_tracker.as_mut() {
+                place_vehicle_on_race_grid(&mut self.vehicle, tracker, &grid);
+            }
+        } else {
+            place_vehicle_on_standard_grid(&mut self.vehicle, &grid);
         }
         self.previous_state = self.vehicle.state;
         self.accumulator = 0.0;
@@ -2836,6 +2847,11 @@ impl DriveViewer {
         self.update_visuals();
         self.update_camera(None);
         let _ = self.renderers.render();
+    }
+
+    /// Alias for [`DriveViewer::place_on_start_grid`] kept for race mode.
+    pub fn place_on_race_grid(&mut self, slot: u32) {
+        self.place_on_start_grid(slot);
     }
 
     pub fn set_local_slot(&mut self, slot: usize) -> Result<(), JsValue> {
@@ -4341,12 +4357,37 @@ fn oriented_race_spawn(tracker: &RaceTracker, base: &SpawnPoint) -> SpawnPoint {
     spawn
 }
 
-fn place_vehicle_on_race_grid(vehicle: &mut Vehicle, tracker: &mut RaceTracker, grid: &SpawnPoint) {
-    let spawn = oriented_race_spawn(tracker, grid);
-    vehicle.set_spawn(&spawn);
+/// How a requested start-grid slot resolves against the track metadata.
+enum StartSlot<'a> {
+    /// The track has a start grid and the slot is in range.
+    Place(&'a SpawnPoint),
+    /// The track has no start grid, so the caller uses the garage bays.
+    Fallback,
+    /// The track has a start grid but the slot is out of range.
+    Invalid,
+}
+
+fn resolve_start_slot(start_grid: &[SpawnPoint], slot: usize) -> StartSlot<'_> {
+    if start_grid.is_empty() {
+        StartSlot::Fallback
+    } else {
+        start_grid
+            .get(slot)
+            .map_or(StartSlot::Invalid, StartSlot::Place)
+    }
+}
+
+/// Places a car on an authored start-grid spawn without race projection.
+fn place_vehicle_on_standard_grid(vehicle: &mut Vehicle, spawn: &SpawnPoint) {
+    vehicle.set_spawn(spawn);
     for _ in 0..500 {
         vehicle.step(Controls::default());
     }
+}
+
+fn place_vehicle_on_race_grid(vehicle: &mut Vehicle, tracker: &mut RaceTracker, grid: &SpawnPoint) {
+    let spawn = oriented_race_spawn(tracker, grid);
+    place_vehicle_on_standard_grid(vehicle, &spawn);
     tracker.arm_grid_start();
     tracker.update(vehicle.state.position, vehicle.state.tick);
 }
@@ -4392,7 +4433,6 @@ fn race_view_json(race: Option<&RaceData>) -> String {
             "version": race.version,
             "layout": race.layout,
             "start_finish": race.start_finish,
-            "grid": race.grid,
             "sectors": race.sectors,
         })
         .to_string(),
@@ -5044,11 +5084,6 @@ mod tests {
                 position: [0.0, 0.0, 0.0],
                 rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             },
-            grid: vec![SpawnPoint {
-                name: String::from("grid_0"),
-                position: [0.0, 0.0, 2.0],
-                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
-            }],
             sectors: vec![SectorSpec {
                 name: String::from("sector_1"),
                 start_fraction: 0.0,
@@ -5081,7 +5116,6 @@ mod tests {
             value["start_finish"]["section_id"],
             serde_json::json!("start")
         );
-        assert_eq!(value["grid"][0]["name"], serde_json::json!("grid_0"));
         assert_eq!(value["sectors"][0]["name"], serde_json::json!("sector_1"));
 
         let mut keys = value
@@ -5093,14 +5127,7 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            [
-                "available",
-                "grid",
-                "layout",
-                "sectors",
-                "start_finish",
-                "version"
-            ]
+            ["available", "layout", "sectors", "start_finish", "version"]
         );
     }
 
@@ -5241,17 +5268,20 @@ mod tests {
                 position: [0.0, 0.0, 0.0],
                 rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             },
-            grid: vec![
-                grid_spawn("grid_0", [0.0, 0.0, 2.0]),
-                grid_spawn("grid_1", [1.0, 0.0, 2.5]),
-                grid_spawn("grid_2", [2.0, 0.0, 3.0]),
-            ],
             sectors: vec![SectorSpec {
                 name: String::from("sector_1"),
                 start_fraction: 0.0,
                 end_fraction: 1.0,
             }],
         }
+    }
+
+    fn grid_start() -> Vec<SpawnPoint> {
+        vec![
+            grid_spawn("grid_0", [0.0, 0.0, 2.0]),
+            grid_spawn("grid_1", [1.0, 0.0, 2.5]),
+            grid_spawn("grid_2", [2.0, 0.0, 3.0]),
+        ]
     }
 
     fn square_point(progress: f32) -> Vec3 {
@@ -5386,6 +5416,7 @@ mod tests {
             name: String::from("test"),
             length: 40.0,
             spawns: Vec::new(),
+            start_grid: Vec::new(),
             pit_boxes: Vec::new(),
             cameras: Vec::new(),
             sectors: Vec::new(),
@@ -5402,11 +5433,12 @@ mod tests {
     #[test]
     fn race_grid_placement_parks_vehicle_at_slot_and_arms_tracker() {
         let race = grid_race();
+        let start_grid = grid_start();
         let mut tracker = RaceTracker::new(&race);
-        let mut vehicle = Vehicle::new(test_physics(), test_collider(), &race.grid[2]);
-        place_vehicle_on_race_grid(&mut vehicle, &mut tracker, &race.grid[0]);
+        let mut vehicle = Vehicle::new(test_physics(), test_collider(), &start_grid[2]);
+        place_vehicle_on_race_grid(&mut vehicle, &mut tracker, &start_grid[0]);
 
-        let grid = &race.grid[0];
+        let grid = &start_grid[0];
         // telemetry() reports this same `vehicle.state.position`.
         assert!((vehicle.state.position.x - grid.position[0]).abs() < 0.2);
         assert!((vehicle.state.position.z - grid.position[2]).abs() < 0.2);
@@ -5417,6 +5449,31 @@ mod tests {
         assert_eq!(state["started"], serde_json::Value::Bool(false));
         let progress = state["progress"].as_f64().expect("grid progress");
         assert!((progress - 0.95).abs() < 0.05, "grid progress {progress}");
+    }
+
+    #[test]
+    fn start_grid_placement_parks_vehicle_at_slot() {
+        let start_grid = grid_start();
+        let mut vehicle = Vehicle::new(test_physics(), test_collider(), &start_grid[1]);
+        place_vehicle_on_standard_grid(&mut vehicle, &start_grid[2]);
+
+        let grid = &start_grid[2];
+        assert!((vehicle.state.position.x - grid.position[0]).abs() < 0.2);
+        assert!((vehicle.state.position.z - grid.position[2]).abs() < 0.2);
+    }
+
+    #[test]
+    fn empty_start_grid_falls_back_and_out_of_range_is_invalid() {
+        let start_grid = grid_start();
+        match resolve_start_slot(&start_grid, 1) {
+            StartSlot::Place(spawn) => assert_eq!(spawn.name, "grid_1"),
+            _ => panic!("expected the authored slot"),
+        }
+        assert!(matches!(resolve_start_slot(&[], 0), StartSlot::Fallback));
+        assert!(matches!(
+            resolve_start_slot(&start_grid, start_grid.len()),
+            StartSlot::Invalid
+        ));
     }
 
     #[test]
@@ -5444,9 +5501,10 @@ mod tests {
     #[test]
     fn race_grid_placement_arms_first_forward_crossing() {
         let race = grid_race();
+        let start_grid = grid_start();
         let mut tracker = RaceTracker::new(&race);
-        let mut vehicle = Vehicle::new(test_physics(), test_collider(), &race.grid[0]);
-        place_vehicle_on_race_grid(&mut vehicle, &mut tracker, &race.grid[0]);
+        let mut vehicle = Vehicle::new(test_physics(), test_collider(), &start_grid[0]);
+        place_vehicle_on_race_grid(&mut vehicle, &mut tracker, &start_grid[0]);
         assert!(!tracker.state().started);
 
         tracker.update(square_point(0.98), 600);

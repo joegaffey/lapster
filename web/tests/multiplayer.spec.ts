@@ -442,6 +442,44 @@ test("free room lands in free drive even when the URL hints race", async ({
   await page.waitForTimeout(400);
   await expect(page.locator("#race-prerace")).toBeHidden();
   await expect(page.locator("#race-overlay")).toBeHidden();
+
+  const freeSpawn = await page.evaluate(async () => {
+    const viewer = (window as any).__driveViewer;
+    const telemetry = JSON.parse(viewer.telemetry());
+    const race = JSON.parse(viewer.race());
+    const response = await fetch("/fixtures/tracks/race-loop/track.json");
+    const track = await response.json();
+    return {
+      raceAvailable: race.available,
+      position: telemetry.position,
+      grid: track.start_grid?.[0]?.position ?? null,
+    };
+  });
+  expect(freeSpawn.raceAvailable).toBe(true);
+  expect(freeSpawn.grid).not.toBeNull();
+  expect(
+    Math.hypot(
+      freeSpawn.position[0] - freeSpawn.grid[0],
+      freeSpawn.position[2] - freeSpawn.grid[2],
+    ),
+  ).toBeLessThan(3);
+
+  // Reset in free drive re-spawns on the same start-grid slot.
+  await page.keyboard.press("r");
+  await page.waitForFunction(
+    (grid) => {
+      const viewer = (window as any).__driveViewer;
+      const telemetry = JSON.parse(viewer.telemetry());
+      return (
+        Math.hypot(
+          telemetry.position[0] - grid[0],
+          telemetry.position[2] - grid[2],
+        ) < 3
+      );
+    },
+    freeSpawn.grid,
+    { timeout: 10_000 },
+  );
   expect(pageErrors).toEqual([]);
 });
 

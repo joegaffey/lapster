@@ -1253,9 +1253,11 @@ function prepareMultiplayerLobby(): void {
     const freeViewer = window.__driveViewer;
     const freeSlot = relay?.slot ?? 0;
     if (freeViewer) {
-      freeViewer.place_on_grid(freeSlot);
+      freeViewer.place_on_start_grid(freeSlot);
       if (physics) {
-        void physics.placeOnGrid(freeSlot).finally(() => playerState?.clear());
+        void physics
+          .placeOnStartGrid(freeSlot)
+          .finally(() => playerState?.clear());
       }
     }
     inputLocked = false;
@@ -1615,8 +1617,8 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
       mpPhase = "lobby";
       mpRaceLocked = false;
       setBodyVisible(true);
-      viewer.place_on_grid(welcome.slot);
-      await physics?.placeOnGrid(welcome.slot);
+      viewer.place_on_start_grid(welcome.slot);
+      await physics?.placeOnStartGrid(welcome.slot);
       playerState?.clear();
       clearPreRace();
       clearRaceResults();
@@ -2423,6 +2425,13 @@ function reset() {
   } else if (mpMode) {
     if (mpPhase === "lobby" || mpPhase === "finished") {
       prepareMultiplayerLobby();
+    } else if (mpFreeDrive) {
+      window.__driveViewer?.place_on_start_grid(relay?.slot ?? 0);
+      if (relay && physics) {
+        void physics
+          .placeOnStartGrid(relay.slot)
+          .finally(() => playerState?.clear());
+      }
     } else if (relay && physics) {
       void physics.placeOnGrid(relay.slot).finally(() => playerState?.clear());
     }
@@ -3139,15 +3148,10 @@ async function boot() {
     raceView.available && raceView.layout
       ? raceLayoutLength(raceView.layout)
       : 0;
-  const gridCount =
-    raceView.available && Array.isArray(raceView.grid)
-      ? raceView.grid.length
-      : 0;
-  // Clamp the effective field to the race grid. The viewer and worker are
-  // created with the requested count, so a legacy 8-slot pack hides the extra
-  // AI slots instead of letting standings and the player grid overrun it.
-  const effectiveAiCount =
-    gridCount > 0 ? Math.min(aiCount, gridCount - 1) : 0;
+  // The worker resolves the start grid from track metadata; the race view no
+  // longer carries a grid array. The requested AI field is already zero for
+  // non-race sessions, so use it directly.
+  const effectiveAiCount = aiCount;
   playerGridSlot = effectiveAiCount;
   const aiSlots = Array.from(
     { length: effectiveAiCount },

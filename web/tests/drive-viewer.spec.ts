@@ -1057,7 +1057,7 @@ test("handbrake locks the rear wheels only", async ({ page }) => {
 
 test("drift track loads, spawns, and drives", async ({ page }) => {
   await page.goto(
-    "/web/drive/?track=../../fixtures/tracks/drift-sketchfab/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=drift",
+    "/web/drive/?track=../../fixtures/tracks/drift-sketchfab/pack.sima&car=../../fixtures/cars/minimal/pack.sima&race=0&v=drift",
   );
   await page.bringToFront();
   await waitForReady(page);
