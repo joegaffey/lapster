@@ -19,6 +19,11 @@ and this file before continuing. Detailed history is archived in
   race-ready.
 - Re-baked all track/car packs to schema 4; track-ed PR #9 emits the unified
   start grid.
+- Fixed shared multiplayer standings to apply the same start-grid offset rule
+  as the AI RaceDirector, so positions update correctly across the start line.
+- Result rows refresh while visible, so AI cars finishing after the player get
+  their real times; multiplayer final results show every finisher and a dash
+  only for cars that never finished.
 - Full gate green; PR #100 updated.
 
 ## Multiplayer races (2026-12-06)

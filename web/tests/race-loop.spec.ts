@@ -475,6 +475,44 @@ test("race over draws the shared overlay and restart hides it", async ({
   expect(pageErrors).toEqual([]);
 });
 
+test("AI finish times fill in after the results appear", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/web/drive/?track=race-loop&ai=1&laps=1&overlayTest=1");
+  await waitForDrive(page);
+  await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
+  await waitForCountdownFinished(page);
+
+  await page.evaluate(() => {
+    const overlay = (window as any).__driveRaceOverlay;
+    if (!overlay?.showResults()) {
+      throw new Error("race overlay test hook missing or no race director");
+    }
+  });
+  const aiRow = page.locator(
+    "#race-results-rows [data-testid=race-result-row]",
+    { hasText: "AI 1" },
+  );
+  await expect(aiRow).toHaveCount(1);
+  await expect(aiRow.locator(".race-result-time")).toHaveText("—");
+
+  // AI cars can finish after the player. Once the director records the finish,
+  // the already-visible result rows refresh with its time.
+  await page.evaluate(() => {
+    const overlay = (window as any).__driveRaceOverlay;
+    if (!overlay?.finishAi(1)) {
+      throw new Error("AI finish hook missing or unknown slot");
+    }
+  });
+  await expect(aiRow.locator(".race-result-time")).toHaveText(
+    /^\d+:\d{2}\.\d{2}$/,
+  );
+  await expect(page.locator("#race-results")).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
 test("?ai=1 requests a single AI opponent", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));

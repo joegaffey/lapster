@@ -62,11 +62,13 @@ vehicle physics.
   after the race finishes.
 - Racing clients report their local lap/sector/distance/finish at about 4 Hz.
   The relay relays the reports verbatim; every client ranks them with the same
-  rules as the AI race director, so all clients see the same standings/results.
+  rules as the AI race director, including the start-grid offset, so all
+  clients see the same standings/results.
 - A race ends when every racer finishes or a strict majority votes to quit.
-  Results reuse the AI result rows with player names; unfinished cars show a
-  dash. Afterwards everyone is unready and a new Ready cycle starts the next
-  race.
+  Results reuse the AI result rows with player names; they keep updating as
+  later finishers cross the line, and only a car that never finishes (for
+  example after a quit vote) shows a dash. Afterwards everyone is unready and a
+  new Ready cycle starts the next race.
 - Standard gamepad support is deferred; Enter, touch/click, and a WebHID wheel
   button are supported. Single-player AI races use the same Ready gate.
 

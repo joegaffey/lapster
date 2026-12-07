@@ -4,6 +4,7 @@ import type {
 } from "../net/protocol.ts";
 import {
   compareRaceOrder,
+  raceTotalDistanceM,
 } from "./race-director.ts";
 import {
   formatRaceResultTime,
@@ -18,6 +19,13 @@ export interface RaceStandingsInput {
   players: PlayerInfo[];
   /** Latest relayed progress reports, including the local player's report. */
   progress: RaceProgressInfo[];
+  /**
+   * Each player's track distance at their first pre-start report. Grids behind
+   * the start line report a distance near the end of the lap, so the offset is
+   * needed to keep totals consistent with `RaceDirector`. Missing entries
+   * fall back to zero.
+   */
+  gridOffsets?: ReadonlyMap<number, number>;
 }
 
 export interface RaceStandingCar {
@@ -89,6 +97,7 @@ export function computeRaceStandings(input: RaceStandingsInput): RaceStandingCar
     const finished = report?.finished === true && report.finish_time !== null;
     const lap = Math.max(1, report?.lap ?? 1);
     const distanceM = report ? Math.max(0, report.distance_m) : 0;
+    const started = report?.started === true;
     cars.push({
       playerId: id,
       slot: player?.slot ?? Number.MAX_SAFE_INTEGER,
@@ -98,10 +107,14 @@ export function computeRaceStandings(input: RaceStandingsInput): RaceStandingCar
       sector: Math.max(1, report?.sector ?? 1),
       progress: clamp(report?.progress ?? 0, 0, 1, 0),
       distanceM,
-      totalDistanceM:
-        (lap - 1) * Math.max(0, input.layoutLength) +
-        lapDistanceM(report, input.layoutLength),
-      started: report?.started === true,
+      totalDistanceM: raceTotalDistanceM({
+        lap,
+        distanceM: lapDistanceM(report, input.layoutLength),
+        gridOffset: input.gridOffsets?.get(id) ?? 0,
+        started,
+        layoutLength: input.layoutLength,
+      }),
+      started,
       finished,
       finishTime: finished ? report.finish_time : null,
       bestLapTime: report?.best_lap_time ?? null,

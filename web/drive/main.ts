@@ -17,6 +17,7 @@ import {
 } from "../src/race/race-standings.ts";
 import {
   buildRaceResultRows,
+  raceResultSignature,
   type RaceResultRow,
 } from "../src/race/race-results.ts";
 import { resolveSpectatorSlot } from "../src/race/spectator.ts";
@@ -498,6 +499,7 @@ let inputLocked = false;
 let spectatorMode = false;
 let countdownTimers: ReturnType<typeof setTimeout>[] = [];
 let resultsShown = false;
+let resultsSignature = "";
 let preraceShown = false;
 // Multiplayer race lifecycle mirrored from the relay.
 let mpPhase: RacePhase = "lobby";
@@ -514,6 +516,7 @@ let mpQuitVoted = false;
 let mpQuitVotes = 0;
 let mpQuitTotal = 0;
 const mpProgress = new Map<number, RaceProgressInfo>();
+const mpGridOffsets = new Map<number, number>();
 let mpLayoutLength = 0;
 let mpSpectatorTimer: ReturnType<typeof setInterval> | null = null;
 let mpSpectatorCursor = 0;
@@ -655,6 +658,14 @@ function updateRaceHud(telemetry: any) {
     racePositionLabel.textContent = `P${view.playerPosition}/${view.cars.length}`;
     if (view.playerFinished && !resultsShown) {
       showRaceResults(view);
+    } else if (resultsShown) {
+      // AI cars can finish after the player. Keep the visible rows in sync
+      // without rebuilding the DOM (or re-uploading the XR texture) every
+      // frame; a result row only changes when a time, position, or lap does.
+      const rows = buildRaceResultRows(view);
+      if (raceResultSignature(rows) !== resultsSignature) {
+        showResultRows(rows);
+      }
     }
   } else {
     raceLapLabel.textContent = String(race.lap);
@@ -1134,6 +1145,7 @@ function feedRemoteProxies(now: number): void {
 
 function resetMpRaceProgress(): void {
   mpProgress.clear();
+  mpGridOffsets.clear();
   mpLocalFinished = false;
   mpLocalFinishTime = null;
   mpLocalStartMs = null;
@@ -1142,6 +1154,20 @@ function resetMpRaceProgress(): void {
   mpQuitVoted = false;
   mpQuitVotes = 0;
   mpQuitTotal = 0;
+}
+
+/**
+ * Remembers a player's first pre-start distance so shared standings can apply
+ * the same behind-the-line grid offset as `RaceDirector`.
+ */
+function recordMpGridOffset(progress: RaceProgressInfo): void {
+  if (progress.started || mpGridOffsets.has(progress.player_id)) {
+    return;
+  }
+  mpGridOffsets.set(
+    progress.player_id,
+    Math.max(0, Number.isFinite(progress.distance_m) ? progress.distance_m : 0),
+  );
 }
 
 /**
@@ -1187,6 +1213,7 @@ function sendMpRaceProgress(raceState: unknown, nowMs: number): void {
     best_lap_time: raceState.best_lap_time,
   };
   relay.sendRaceProgress(mpRaceId, info);
+  recordMpGridOffset(info);
   mpProgress.set(relay.playerId, info);
 }
 
@@ -1295,6 +1322,7 @@ function handleMultiplayerRaceProgress(message: RaceProgressMessage): void {
   if (!mpMode || mpFreeDrive) {
     return;
   }
+  recordMpGridOffset(message.progress);
   mpProgress.set(message.progress.player_id, message.progress);
 }
 
@@ -1608,7 +1636,9 @@ async function setupMultiplayer(viewer: DriveViewer, info: any): Promise<void> {
     );
     raceLaps = welcome.laps;
     mpProgress.clear();
+    mpGridOffsets.clear();
     for (const entry of welcome.race.progress) {
+      recordMpGridOffset(entry);
       mpProgress.set(entry.player_id, entry);
     }
     viewer.set_local_slot(welcome.slot);
@@ -1946,6 +1976,7 @@ function configureRaceOverlayAnchor(target: DriveViewer): void {
 
 function clearRaceResults(): void {
   resultsShown = false;
+  resultsSignature = "";
   raceResults.hidden = true;
   raceResultsRows.replaceChildren();
   applyRaceOverlay({ kind: "none" });
@@ -2118,6 +2149,7 @@ function multiplayerStandings() {
     selfId: relay.playerId,
     players: relay.players,
     progress: [...mpProgress.values()],
+    gridOffsets: mpGridOffsets,
   });
 }
 
@@ -2188,6 +2220,7 @@ function showResultRows(rows: RaceResultRow[]): void {
   }
   raceResults.hidden = false;
   resultsShown = true;
+  resultsSignature = raceResultSignature(rows);
   applyRaceOverlay({ kind: "results", rows });
 }
 
@@ -3345,6 +3378,30 @@ async function boot() {
           return false;
         }
         showRaceResults(raceDirector.view());
+        return true;
+      },
+      finishAi: (slot: number) => {
+        if (!raceDirector) {
+          return false;
+        }
+        const car = raceDirector
+          .view()
+          .cars.find((entry) => entry.slot === slot);
+        if (!car) {
+          return false;
+        }
+        raceDirector.updateAi(slot, {
+          available: true,
+          lap: raceDirector.totalLaps + 1,
+          sector: 1,
+          progress: 1,
+          distance_m: car.distanceM,
+          wrong_way: false,
+          started: true,
+          current_lap_time: 0,
+          last_lap_time: car.lastLapTime,
+          best_lap_time: car.bestLapTime,
+        });
         return true;
       },
       state: () =>

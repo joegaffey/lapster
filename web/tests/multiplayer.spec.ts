@@ -307,6 +307,209 @@ test("multiplayer drive shows the pre-race roster, ready gate, votes, and result
   expect(pageErrors).toEqual([]);
 });
 
+test("multiplayer standings update positions as relayed progress arrives", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const players = [
+    { id: 1, slot: 0, name: "Alice", ready: false, spectating: false },
+    { id: 2, slot: 1, name: "Bob", ready: false, spectating: false },
+  ];
+  let socket: { send: (data: string) => void } | null = null;
+  await page.routeWebSocket("**/ws", (ws) => {
+    socket = ws;
+    ws.onMessage((message) => {
+      const text = typeof message === "string" ? message : message.toString();
+      let msg: any;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+      if (msg.type !== "join") {
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: "welcome",
+          player_id: 1,
+          slot: 0,
+          room: msg.room,
+          car: msg.car,
+          track: msg.track,
+          mode: "race",
+          laps: msg.laps,
+          max_players: 4,
+          players,
+          states: [],
+          race: {
+            phase: "running",
+            race_id: 9,
+            countdown_ms: 0,
+            progress: [],
+          },
+        }),
+      );
+      // Both cars sit behind the start line on the grid. Their raw distance is
+      // near the end of the lap, not zero.
+      ws.send(
+        JSON.stringify({
+          type: "race_progress",
+          race_id: 9,
+          progress: {
+            player_id: 2,
+            lap: 1,
+            sector: 1,
+            progress: 0.98,
+            distance_m: 354,
+            started: false,
+            finished: false,
+            finish_time: null,
+            best_lap_time: null,
+          },
+        }),
+      );
+    });
+  });
+
+  await page.goto("/web/drive/?mp=1&room=POS1&track=race-loop&laps=5");
+  await page.waitForFunction(
+    () =>
+      (window as any).__driveViewerReady === true ||
+      (window as any).__driveViewerError,
+    undefined,
+    { timeout: 30_000 },
+  );
+  expect(await page.evaluate(() => (window as any).__driveViewerError)).toBeUndefined();
+
+  // Before anyone crosses, the grid slot decides the order.
+  await expect(page.locator("#race-position")).toHaveText("P1/2");
+
+  // The remote crosses the line. Its raw distance drops to a small number, but
+  // the shared grid offset keeps it ahead of the still grid-bound local car.
+  socket!.send(
+    JSON.stringify({
+      type: "race_progress",
+      race_id: 9,
+      progress: {
+        player_id: 2,
+        lap: 1,
+        sector: 1,
+        progress: 0.02,
+        distance_m: 5,
+        started: true,
+        finished: false,
+        finish_time: null,
+        best_lap_time: null,
+      },
+    }),
+  );
+  await expect(page.locator("#race-position")).toHaveText("P2/2");
+  expect(pageErrors).toEqual([]);
+});
+
+test("multiplayer final results show later finishers and dash unfinished cars", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const players = [
+    { id: 1, slot: 0, name: "Alice", ready: false, spectating: false },
+    { id: 2, slot: 1, name: "Bob", ready: false, spectating: false },
+    { id: 3, slot: 2, name: "Cara", ready: false, spectating: false },
+  ];
+  const progress = (id: number, overrides: Record<string, unknown> = {}) => ({
+    player_id: id,
+    lap: 5,
+    sector: 1,
+    progress: 1,
+    distance_m: 0,
+    started: true,
+    finished: false,
+    finish_time: null,
+    best_lap_time: null,
+    ...overrides,
+  });
+  let socket: { send: (data: string) => void } | null = null;
+  await page.routeWebSocket("**/ws", (ws) => {
+    socket = ws;
+    ws.onMessage((message) => {
+      const text = typeof message === "string" ? message : message.toString();
+      let msg: any;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+      if (msg.type !== "join") {
+        return;
+      }
+      ws.send(
+        JSON.stringify({
+          type: "welcome",
+          player_id: 1,
+          slot: 0,
+          room: msg.room,
+          car: msg.car,
+          track: msg.track,
+          mode: "race",
+          laps: msg.laps,
+          max_players: 4,
+          players,
+          states: [],
+          race: {
+            phase: "running",
+            race_id: 11,
+            countdown_ms: 0,
+            progress: [],
+          },
+        }),
+      );
+    });
+  });
+
+  await page.goto("/web/drive/?mp=1&room=FIN1&track=race-loop&laps=5");
+  await page.waitForFunction(
+    () =>
+      (window as any).__driveViewerReady === true ||
+      (window as any).__driveViewerError,
+    undefined,
+    { timeout: 30_000 },
+  );
+  expect(await page.evaluate(() => (window as any).__driveViewerError)).toBeUndefined();
+
+  // The client has now processed the welcome (mpFreeDrive follows its mode),
+  // so the final table is accepted.
+  socket!.send(
+    JSON.stringify({
+      type: "race_finished",
+      race_id: 11,
+      reason: "quit",
+      progress: [
+        progress(1, { finished: true, finish_time: 30 }),
+        // Bob finished after the player; the final table still carries his
+        // time and it must show in the results.
+        progress(2, { finished: true, finish_time: 45.5 }),
+        progress(3),
+      ],
+    }),
+  );
+
+  await expect(page.locator("#race-results")).toBeVisible();
+  const resultRows = page.locator(
+    "#race-results-rows [data-testid=race-result-row]",
+  );
+  await expect(resultRows).toHaveCount(3);
+  await expect(resultRows.nth(0)).toContainText("Alice");
+  await expect(resultRows.nth(0)).toContainText("0:30.00");
+  await expect(resultRows.nth(1)).toContainText("Bob");
+  await expect(resultRows.nth(1)).toContainText("0:45.50");
+  await expect(resultRows.nth(2)).toContainText("Cara");
+  await expect(resultRows.nth(2)).toContainText("—");
+  expect(pageErrors).toEqual([]);
+});
+
 test("multiplayer spectator does not broadcast car state or show race controls", async ({
   page,
 }) => {
