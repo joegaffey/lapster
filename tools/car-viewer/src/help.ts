@@ -75,6 +75,10 @@ export const HELP_SECTIONS: HelpSection[] = [
         term: 'Delete selected',
         text: 'Remove the selected faces from their mesh. Save a scene version to keep it.',
       },
+      {
+        term: 'Fill selected hole',
+        text: 'Fill only the open boundary loop containing the selected edge or vertex on the active part. Select an edge or vertex on the boundary first; it makes no change if the selection is not on an open boundary.',
+      },
     ],
   },
   {

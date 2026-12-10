@@ -63,6 +63,7 @@ const selectUndercarriageButton = byId<HTMLButtonElement>('select-undercarriage'
 const separateSelectedButton = byId<HTMLButtonElement>('separate-selected');
 const sendSelectionButton = byId<HTMLButtonElement>('send-selection');
 const deleteSelectedButton = byId<HTMLButtonElement>('delete-selected');
+const fillSelectedHoleButton = byId<HTMLButtonElement>('fill-selected-hole');
 const toggleSelect = byId<HTMLInputElement>('toggle-select');
 const selectionStatus = byId<HTMLElement>('selection-status');
 const workHalfToggle = byId<HTMLInputElement>('work-half');
@@ -323,6 +324,11 @@ type SelectRef =
   | { kind: 'face'; mesh: THREE.Mesh; faceIndex: number }
   | { kind: 'edge'; mesh: THREE.Mesh; a: number; b: number }
   | { kind: 'vertex'; mesh: THREE.Mesh; index: number };
+
+interface HoleFillSelection {
+  edges: Array<{ a: number; b: number }>;
+  vertices: number[];
+}
 
 interface PartEntry {
   id: string;
@@ -1348,6 +1354,7 @@ function renderParts(): void {
   completeMirrorButton.disabled = parts.length === 0;
   fillHolesButton.disabled = parts.length === 0 || !activePart();
   const active = activePart();
+  fillSelectedHoleButton.disabled = !active || selection.size === 0;
   wheelMasterButton.disabled =
     !active ||
     !/wheel/i.test(active.name) ||
@@ -1400,6 +1407,7 @@ function updateSelectionUi(): void {
   sendSelectionButton.disabled = count === 0 || !currentVersionId;
   moveSelectedButton.disabled = count === 0 || !moveTargetId;
   deleteSelectedButton.disabled = count === 0;
+  fillSelectedHoleButton.disabled = count === 0 || !active;
 
   for (const button of selectModeButtons) {
     button.classList.toggle('active', button.dataset.selectMode === selectMode);
@@ -2220,7 +2228,7 @@ function deleteSelectedFaces(): void {
   }. Save a scene version to keep it.`;
 }
 
-function fillHolesInPart(part: PartEntry): void {
+function fillHolesInPart(part: PartEntry, selectedHole?: HoleFillSelection): void {
   const geometry = part.mesh.geometry;
   const index = geometry.index;
   const position = geometry.attributes.position as THREE.BufferAttribute | undefined;
@@ -2277,6 +2285,10 @@ function fillHolesInPart(part: PartEntry): void {
   const boundary = [...edgeMap.values()].filter((edge) => edge.count === 1);
   if (boundary.length === 0) {
     partsStatus.textContent = `${part.name} has no open holes.`;
+    if (selectedHole) {
+      showError(`${part.name} has no open boundary loop to fill.`);
+      return;
+    }
     showToast(`${part.name} has no open holes.`, 'info');
     return;
   }
@@ -2311,14 +2323,56 @@ function fillHolesInPart(part: PartEntry): void {
 
   if (loops.length === 0) {
     partsStatus.textContent = `${part.name}: found boundaries but no fillable loops.`;
+    if (selectedHole) {
+      showError(`${part.name} has no fillable open boundary loop.`);
+      return;
+    }
     showToast(`${part.name}: no fillable loops found.`, 'info');
     return;
+  }
+
+  let loopsToFill = loops;
+
+  if (selectedHole) {
+    const selectedEdges = new Set<string>();
+    for (const edge of selectedHole.edges) {
+      selectedEdges.add(edgeKey(canonical[edge.a], canonical[edge.b]));
+    }
+    const selectedVertices = new Set<number>();
+    for (const vertex of selectedHole.vertices) {
+      selectedVertices.add(canonical[vertex]);
+    }
+
+    const matched = new Set<number>();
+    for (let index = 0; index < loops.length; index += 1) {
+      const loop = loops[index];
+      let hit = loop.some((vertex) => selectedVertices.has(vertex));
+      if (!hit && selectedEdges.size > 0) {
+        for (let i = 0; i < loop.length; i += 1) {
+          if (selectedEdges.has(edgeKey(loop[i], loop[(i + 1) % loop.length]))) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) matched.add(index);
+    }
+
+    if (matched.size === 0) {
+      partsStatus.textContent = `${part.name}: selection is not on an open boundary loop.`;
+      showError(
+        `No fillable open boundary loop on ${part.name} contains the selected edge or vertex.`,
+      );
+      return;
+    }
+
+    loopsToFill = loops.filter((_, index) => matched.has(index));
   }
 
   const newIndices: number[] = [];
   let holes = 0;
 
-  for (const loop of loops) {
+  for (const loop of loopsToFill) {
     const contour = [...loop].reverse();
     const centroid = new THREE.Vector3();
     for (const vertex of contour) {
@@ -2390,6 +2444,10 @@ function fillHolesInPart(part: PartEntry): void {
 
   if (newIndices.length === 0) {
     partsStatus.textContent = `${part.name}: no fillable holes.`;
+    if (selectedHole) {
+      showError(`The selected open boundary loop on ${part.name} could not be filled.`);
+      return;
+    }
     showToast(`${part.name}: no fillable holes.`, 'info');
     return;
   }
@@ -2405,6 +2463,9 @@ function fillHolesInPart(part: PartEntry): void {
   geometry.computeBoundingSphere();
 
   rebuildParts();
+
+  if (selectedHole) clearSelection();
+
   partsStatus.textContent = `Filled ${formatCount(holes)} hole${
     holes === 1 ? '' : 's'
   } on ${part.name}. Save a scene version to keep it.`;
@@ -2412,6 +2473,29 @@ function fillHolesInPart(part: PartEntry): void {
     `Filled ${formatCount(holes)} hole${holes === 1 ? '' : 's'} on ${part.name}.`,
     'success',
   );
+}
+
+function fillSelectedHole(): void {
+  const part = activePart();
+  if (!part) {
+    showError('Activate a part before filling a selected hole.');
+    return;
+  }
+
+  const edges: Array<{ a: number; b: number }> = [];
+  const vertices: number[] = [];
+  for (const ref of selection.values()) {
+    if (ref.mesh !== part.mesh) continue;
+    if (ref.kind === 'edge') edges.push({ a: ref.a, b: ref.b });
+    else if (ref.kind === 'vertex') vertices.push(ref.index);
+  }
+
+  if (edges.length === 0 && vertices.length === 0) {
+    showError('Select an edge or vertex on an open boundary of the active part.');
+    return;
+  }
+
+  fillHolesInPart(part, { edges, vertices });
 }
 
 function moveSelectionToPart(): void {
@@ -3078,6 +3162,7 @@ fillHolesButton.addEventListener('click', () => {
   const part = activePart();
   if (part) fillHolesInPart(part);
 });
+fillSelectedHoleButton.addEventListener('click', fillSelectedHole);
 moveTargetSelect.addEventListener('change', () => {
   moveTargetId = moveTargetSelect.value || null;
   updateSelectionUi();
