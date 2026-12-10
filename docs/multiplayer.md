@@ -113,6 +113,17 @@ The relay URL must use `wss://` when the page is served over HTTPS. The relay
 server itself still needs no track or car assets in this mode; use any existing
 directory for `--static-dir`.
 
+### Production deployment: bring your own relay
+
+Production (`main`, https://joegaffey.com/lapster/) follows the same model: the
+Pages build ships the client only, and there is no first-party production relay.
+Multiplayer in production is **bring your own relay (BYO relay)**: an operator
+hosts `relay-server` and points players at it with `?ws=wss://…/ws` (or the
+lobby's relay setting). Without an operator-supplied relay, the production
+multiplayer page cannot connect; single-player and the rest of the site are
+unaffected. Codespaces and local relay runs are development/playtest paths, not
+production hosting.
+
 ## Codespaces
 
 Codespaces is used as a **relay-only** host to keep startup fast. The browser
