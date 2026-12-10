@@ -199,7 +199,8 @@
               class="button danger"
               type="button"
               disabled
-              title="Delete the selected faces"
+              title="Delete the selected faces; in vertex mode, remove every face touching a selected vertex"
+              aria-label="Delete the selected faces; in vertex mode, remove every face touching a selected vertex"
             >
               Delete selected
             </button>
@@ -214,6 +215,30 @@
               aria-label="Fill the open boundary loop containing the selected edge or vertex on the active part"
             >
               Fill selected hole
+            </button>
+          </div>
+          <div class="row">
+            <button
+              id="bridge-edge"
+              class="button ghost"
+              type="button"
+              disabled
+              title="Connect two open-boundary vertices so the half-hole becomes a fillable loop"
+              aria-label="Connect two open-boundary vertices so the half-hole becomes a fillable loop"
+            >
+              Bridge edge
+            </button>
+          </div>
+          <div class="row">
+            <button
+              id="create-knife-edge"
+              class="button ghost"
+              type="button"
+              disabled
+              title="Cut the surface faces between exactly two selected vertices on the active part"
+              aria-label="Cut the surface faces between exactly two selected vertices on the active part"
+            >
+              Knife edge
             </button>
           </div>
         </div>
@@ -242,7 +267,12 @@
             >
               Select
             </button>
-            <button class="segment" data-transform="translate" type="button" title="Move mode">
+            <button
+              class="segment"
+              data-transform="translate"
+              type="button"
+              title="Move mode: moves selected vertices on the active part, otherwise moves the part"
+            >
               Move
             </button>
             <button class="segment" data-transform="rotate" type="button" title="Rotate mode">
@@ -396,6 +426,18 @@
             </div>
             <div class="row">
               <button
+                id="remove-center-caps"
+                class="button ghost"
+                type="button"
+                disabled
+                title="Remove faces lying entirely on the centerline from Body_+X/Body_-X."
+                aria-label="Remove faces lying entirely on the centerline from Body_+X/Body_-X."
+              >
+                Remove center caps
+              </button>
+            </div>
+            <div class="row">
+              <button
                 id="wheel-master"
                 class="button ghost"
                 type="button"
@@ -466,11 +508,32 @@
         <div class="section-body">
           <label class="toggle">
             <input
+              id="toggle-solid"
+              type="checkbox"
+              checked
+              title="Show the solid model geometry"
+              aria-label="Show solid model"
+            />
+            Show solid
+          </label>
+          <label class="toggle">
+            <input
               id="toggle-wireframe"
               type="checkbox"
-              title="Draw mesh edges over the model (W)"
+              title="Draw every triangle edge over the model (W)"
+              aria-label="Wireframe overlay"
             />
-            Wireframe
+            Wireframe overlay
+          </label>
+          <label class="toggle">
+            <input
+              id="toggle-front-surface"
+              type="checkbox"
+              checked
+              title="Depth-test the wireframe against the solid so only front-facing edges show"
+              aria-label="Front surface only wireframe"
+            />
+            Front surface only
           </label>
           <label class="toggle">
             <input
@@ -556,7 +619,7 @@
 
     <p class="footer-hint">
       Drag to orbit · Scroll to zoom · Right-drag to pan · <kbd>F</kbd> frame · <kbd>W</kbd>
-      wireframe · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>?</kbd> help
+      wireframe overlay · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>?</kbd> help
     </p>
 
     <dialog id="help-dialog" class="help-dialog" aria-labelledby="help-title">

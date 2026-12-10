@@ -30,6 +30,8 @@ const statTriangles = byId<HTMLElement>('stat-triangles');
 const statMaterials = byId<HTMLElement>('stat-materials');
 const statSize = byId<HTMLElement>('stat-size');
 const toggleWireframe = byId<HTMLInputElement>('toggle-wireframe');
+const toggleFrontSurface = byId<HTMLInputElement>('toggle-front-surface');
+const toggleSolid = byId<HTMLInputElement>('toggle-solid');
 const toggleAutorotate = byId<HTMLInputElement>('toggle-autorotate');
 const toggleGrid = byId<HTMLInputElement>('toggle-grid');
 const toggleBounds = byId<HTMLInputElement>('toggle-bounds');
@@ -64,6 +66,8 @@ const separateSelectedButton = byId<HTMLButtonElement>('separate-selected');
 const sendSelectionButton = byId<HTMLButtonElement>('send-selection');
 const deleteSelectedButton = byId<HTMLButtonElement>('delete-selected');
 const fillSelectedHoleButton = byId<HTMLButtonElement>('fill-selected-hole');
+const bridgeEdgeButton = byId<HTMLButtonElement>('bridge-edge');
+const createKnifeEdgeButton = byId<HTMLButtonElement>('create-knife-edge');
 const toggleSelect = byId<HTMLInputElement>('toggle-select');
 const selectionStatus = byId<HTMLElement>('selection-status');
 const workHalfToggle = byId<HTMLInputElement>('work-half');
@@ -76,6 +80,7 @@ const separateWheelsButton = byId<HTMLButtonElement>('separate-wheels');
 const moveTargetSelect = byId<HTMLSelectElement>('move-target');
 const moveSelectedButton = byId<HTMLButtonElement>('move-selected');
 const fillHolesButton = byId<HTMLButtonElement>('fill-holes');
+const removeCenterCapsButton = byId<HTMLButtonElement>('remove-center-caps');
 const wheelMasterButton = byId<HTMLButtonElement>('wheel-master');
 const toastStack = byId<HTMLElement>('toast-stack');
 const helpOpenButton = byId<HTMLButtonElement>('help-open');
@@ -274,6 +279,7 @@ const modelSlot = new THREE.Group();
 const oriented = new THREE.Group();
 modelSlot.add(oriented);
 scene.add(modelSlot);
+modelSlot.visible = toggleSolid.checked;
 
 const shadowPlane = new THREE.Mesh(
   new THREE.PlaneGeometry(1, 1),
@@ -354,6 +360,10 @@ const partByMesh = new Map<string, PartEntry>();
 const selectionLayer = new THREE.Group();
 selectionLayer.name = 'selection-overlay';
 scene.add(selectionLayer);
+const wireframeLayer = new THREE.Group();
+wireframeLayer.name = 'wireframe-overlay';
+scene.add(wireframeLayer);
+const wireframeEntries = new Map<string, { part: PartEntry; lines: THREE.LineSegments }>();
 const raycaster = new THREE.Raycaster();
 const pointerNdc = new THREE.Vector2();
 let pointerDownAt: { x: number; y: number } | null = null;
@@ -370,6 +380,15 @@ interface TransformSnapshot {
 let transformMode: TransformMode = 'select';
 let undoingTransform = false;
 const transformUndoStack: TransformSnapshot[] = [];
+const vertexMovePivot = new THREE.Object3D();
+vertexMovePivot.name = 'vertex-move-pivot';
+scene.add(vertexMovePivot);
+let vertexMoveActive = false;
+let vertexMoveDragging = false;
+let vertexMovePart: PartEntry | null = null;
+let vertexMoveIndices: number[] = [];
+let vertexMoveBase: Float32Array | null = null;
+const vertexMoveStartWorld = new THREE.Vector3();
 const transformControls = new TransformControls(camera, canvas);
 const transformHelper = transformControls.getHelper();
 transformHelper.visible = false;
@@ -398,17 +417,28 @@ scene.add(transformHelper);
 transformControls.addEventListener('dragging-changed', (event) => {
   const dragging = Boolean(event.value);
   controls.enabled = !dragging;
-  if (dragging && !undoingTransform) {
-    const part = activePart();
-    if (part) recordTransformUndo(part.mesh);
+  if (dragging) {
+    if (vertexMoveActive && vertexMovePart) {
+      beginVertexMoveDrag();
+    } else if (!undoingTransform) {
+      const part = activePart();
+      if (part) recordTransformUndo(part.mesh);
+    }
+  } else if (vertexMoveDragging) {
+    endVertexMoveDrag();
   }
 });
 
 transformControls.addEventListener('objectChange', () => {
+  if (vertexMoveDragging) {
+    applyVertexMove();
+    return;
+  }
   partBoxCache = null;
   const part = activePart();
   if (part) part.mesh.updateWorldMatrix(true, false);
   updateSelectionOverlay();
+  syncWireframeOverlay();
 });
 
 /* ------------------------------------------------------------------ */
@@ -565,6 +595,7 @@ function soloActivePart(): void {
   for (const other of parts) other.mesh.visible = other.id === part.id;
   renderParts();
   updateSelectionOverlay();
+  syncWireframeOverlay();
   partsStatus.textContent = `Solo: showing ${part.name}.`;
   showToast(`Solo: ${part.name}.`);
 }
@@ -574,6 +605,7 @@ function showAllParts(): void {
   for (const part of parts) part.mesh.visible = true;
   renderParts();
   updateSelectionOverlay();
+  syncWireframeOverlay();
   partsStatus.textContent = 'Showing all parts.';
   showToast('Showing all parts.');
 }
@@ -608,6 +640,7 @@ function undoTransform(): void {
   partBoxCache = null;
   syncTransformGizmo();
   updateSelectionOverlay();
+  syncWireframeOverlay();
   partsStatus.textContent = 'Undid last transform.';
   showToast('Undid the last transform.');
 }
@@ -636,6 +669,95 @@ function ensurePartOriginAtCenter(part: PartEntry): void {
 
   partBoxCache = null;
   updateSelectionOverlay();
+  rebuildWireframePart(part);
+}
+
+function vertexMoveSelection(): { part: PartEntry; indices: number[] } | null {
+  if (selectMode !== 'vertex' || transformMode !== 'translate') return null;
+  const part = activePart();
+  if (!part || selection.size === 0) return null;
+
+  const indices: number[] = [];
+  for (const ref of selection.values()) {
+    if (ref.kind !== 'vertex' || ref.mesh !== part.mesh) return null;
+    indices.push(ref.index);
+  }
+  return indices.length > 0 ? { part, indices } : null;
+}
+
+function vertexCentroid(part: PartEntry, indices: number[]): THREE.Vector3 {
+  const position = part.mesh.geometry.attributes.position as THREE.BufferAttribute;
+  const centroid = new THREE.Vector3();
+  const point = new THREE.Vector3();
+  for (const index of indices) {
+    point.fromBufferAttribute(position, index);
+    part.mesh.localToWorld(point);
+    centroid.add(point);
+  }
+  if (indices.length > 0) centroid.divideScalar(indices.length);
+  return centroid;
+}
+
+function beginVertexMoveDrag(): void {
+  const part = vertexMovePart;
+  if (!part) return;
+  const position = part.mesh.geometry.attributes.position as THREE.BufferAttribute | undefined;
+  if (!position) return;
+
+  vertexMoveDragging = true;
+  vertexMoveStartWorld.copy(vertexMovePivot.position);
+  vertexMoveBase = new Float32Array(vertexMoveIndices.length * 3);
+  for (let i = 0; i < vertexMoveIndices.length; i += 1) {
+    const index = vertexMoveIndices[i];
+    vertexMoveBase[i * 3] = position.getX(index);
+    vertexMoveBase[i * 3 + 1] = position.getY(index);
+    vertexMoveBase[i * 3 + 2] = position.getZ(index);
+  }
+}
+
+function applyVertexMove(): void {
+  const part = vertexMovePart;
+  const base = vertexMoveBase;
+  if (!part || !base) return;
+
+  const geometry = part.mesh.geometry;
+  const position = geometry.attributes.position as THREE.BufferAttribute | undefined;
+  if (!position) return;
+
+  part.mesh.updateWorldMatrix(true, false);
+  const inverse = new THREE.Matrix4().copy(part.mesh.matrixWorld).invert();
+  const startLocal = vertexMoveStartWorld.clone().applyMatrix4(inverse);
+  const nowLocal = vertexMovePivot.position.clone().applyMatrix4(inverse);
+  const delta = nowLocal.sub(startLocal);
+
+  for (let i = 0; i < vertexMoveIndices.length; i += 1) {
+    const index = vertexMoveIndices[i];
+    position.setXYZ(
+      index,
+      base[i * 3] + delta.x,
+      base[i * 3 + 1] + delta.y,
+      base[i * 3 + 2] + delta.z,
+    );
+  }
+  position.needsUpdate = true;
+  geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+  partBoxCache = null;
+  updateSelectionOverlay();
+  rebuildWireframePart(part);
+}
+
+function endVertexMoveDrag(): void {
+  vertexMoveDragging = false;
+  vertexMoveBase = null;
+  const part = vertexMovePart;
+  const count = vertexMoveIndices.length;
+  if (part) part.mesh.updateWorldMatrix(true, false);
+  syncTransformGizmo();
+  if (count > 0) {
+    showToast(`Moved ${formatCount(count)} vertex${count === 1 ? '' : 'es'}.`);
+  }
 }
 
 function syncTransformGizmo(): void {
@@ -643,13 +765,41 @@ function syncTransformGizmo(): void {
     button.classList.toggle('active', button.dataset.transform === transformMode);
   }
 
+  if (transformControls.dragging) return;
+
   const part = activePart();
   if (transformMode === 'select' || !part) {
+    vertexMoveActive = false;
+    vertexMovePart = null;
+    vertexMoveIndices = [];
     transformControls.detach();
     transformHelper.visible = false;
     return;
   }
 
+  const vertexTarget = transformMode === 'translate' ? vertexMoveSelection() : null;
+  if (vertexTarget) {
+    vertexMoveActive = true;
+    vertexMovePart = vertexTarget.part;
+    vertexMoveIndices = vertexTarget.indices;
+    vertexTarget.part.mesh.updateWorldMatrix(true, false);
+    vertexMovePivot.position.copy(vertexCentroid(vertexTarget.part, vertexTarget.indices));
+    vertexMovePivot.quaternion.copy(
+      vertexTarget.part.mesh.getWorldQuaternion(new THREE.Quaternion()),
+    );
+    vertexMovePivot.updateMatrixWorld(true);
+    transformControls.attach(vertexMovePivot);
+    transformControls.setMode('translate');
+    transformControls.setSpace(transformLocal.checked ? 'local' : 'world');
+    const snap = transformSnap.checked;
+    transformControls.setTranslationSnap(snap ? 0.01 : null);
+    transformHelper.visible = true;
+    return;
+  }
+
+  vertexMoveActive = false;
+  vertexMovePart = null;
+  vertexMoveIndices = [];
   ensurePartOriginAtCenter(part);
   transformControls.attach(part.mesh);
   transformControls.setMode(transformMode);
@@ -720,6 +870,7 @@ function layout(frame = true): void {
   updateStage(Math.max(size.x, size.y, size.z, 0.5), size);
   renderStats();
   updateBoundsHelper(box);
+  syncWireframeOverlay();
   if (frame) frameModel();
 }
 
@@ -748,18 +899,98 @@ function measure(root: THREE.Object3D): { meshes: number; triangles: number; mat
   return { meshes, triangles, materials: materials.size };
 }
 
-function applyWireframe(): void {
-  const enabled = toggleWireframe.checked;
+function disposeWireframeOverlay(): void {
+  for (const child of [...wireframeLayer.children]) {
+    wireframeLayer.remove(child);
+    const lines = child as THREE.LineSegments;
+    lines.geometry?.dispose();
+    disposeMaterial(lines.material);
+  }
+  wireframeEntries.clear();
+}
 
-  currentRoot?.traverse((child) => {
-    const mesh = child as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const material of materials) {
-      const candidate = material as THREE.Material & { wireframe?: boolean };
-      if (typeof candidate.wireframe === 'boolean') candidate.wireframe = enabled;
-    }
+function syncWireframeOverlay(): void {
+  wireframeLayer.visible = toggleWireframe.checked;
+
+  for (const entry of wireframeEntries.values()) {
+    const { part, lines } = entry;
+    part.mesh.updateWorldMatrix(true, false);
+    lines.matrix.copy(part.mesh.matrixWorld);
+    lines.matrixWorldNeedsUpdate = true;
+    lines.visible = part.mesh.visible;
+  }
+}
+
+function createWireframeLines(part: PartEntry): THREE.LineSegments {
+  const geometry = new THREE.WireframeGeometry(part.mesh.geometry);
+  const material = new THREE.LineBasicMaterial({
+    color: 0x9bdcff,
+    transparent: true,
+    opacity: 0.85,
+    depthTest: toggleFrontSurface.checked,
+    depthWrite: false,
+    toneMapped: false,
   });
+  const lines = new THREE.LineSegments(geometry, material);
+  lines.name = `wireframe-${part.name}`;
+  lines.matrixAutoUpdate = false;
+  lines.frustumCulled = false;
+  lines.renderOrder = 10;
+  return lines;
+}
+
+function rebuildWireframeOverlay(): void {
+  disposeWireframeOverlay();
+
+  if (currentRoot) {
+    for (const part of parts) {
+      const lines = createWireframeLines(part);
+      wireframeLayer.add(lines);
+      wireframeEntries.set(part.id, { part, lines });
+    }
+  }
+
+  syncWireframeOverlay();
+}
+
+function rebuildWireframePart(part: PartEntry): void {
+  const existing = wireframeEntries.get(part.id);
+  if (existing) {
+    wireframeLayer.remove(existing.lines);
+    existing.lines.geometry.dispose();
+    disposeMaterial(existing.lines.material);
+    wireframeEntries.delete(part.id);
+  }
+
+  if (!toggleWireframe.checked || !currentRoot) return;
+
+  const lines = createWireframeLines(part);
+  wireframeLayer.add(lines);
+  wireframeEntries.set(part.id, { part, lines });
+  part.mesh.updateWorldMatrix(true, false);
+  lines.matrix.copy(part.mesh.matrixWorld);
+  lines.matrixWorldNeedsUpdate = true;
+  lines.visible = part.mesh.visible;
+  wireframeLayer.visible = true;
+}
+
+function applyWireframe(): void {
+  if (toggleWireframe.checked) {
+    rebuildWireframeOverlay();
+  } else {
+    disposeWireframeOverlay();
+    wireframeLayer.visible = false;
+  }
+}
+
+function applyWireframeDepth(): void {
+  const depthTest = toggleFrontSurface.checked;
+  for (const { lines } of wireframeEntries.values()) {
+    const materials = Array.isArray(lines.material) ? lines.material : [lines.material];
+    for (const material of materials) {
+      material.depthTest = depthTest;
+    }
+  }
 }
 
 function prepareModel(root: THREE.Object3D): void {
@@ -814,7 +1045,6 @@ function setModel(
 
   empty.classList.add('hidden');
   hideError();
-  applyWireframe();
   layout(frame);
   clearSelection();
   rebuildParts();
@@ -852,8 +1082,1018 @@ function distancePointSegment(point: THREE.Vector3, a: THREE.Vector3, b: THREE.V
   return point.distanceTo(a.clone().addScaledVector(ab, t));
 }
 
+function distanceSegmentSegment(
+  a0: THREE.Vector3,
+  a1: THREE.Vector3,
+  b0: THREE.Vector3,
+  b1: THREE.Vector3,
+): number {
+  const u = new THREE.Vector3().subVectors(a1, a0);
+  const v = new THREE.Vector3().subVectors(b1, b0);
+  const w = new THREE.Vector3().subVectors(a0, b0);
+  const a = u.dot(u);
+  const b = u.dot(v);
+  const c = v.dot(v);
+  const d = u.dot(w);
+  const e = v.dot(w);
+  const determinant = a * c - b * b;
+
+  let s = 0;
+  let t = 0;
+
+  if (a <= 1e-12 && c <= 1e-12) {
+    return a0.distanceTo(b0);
+  }
+  if (a <= 1e-12) {
+    s = 0;
+    t = THREE.MathUtils.clamp(e / c, 0, 1);
+  } else if (c <= 1e-12) {
+    t = 0;
+    s = THREE.MathUtils.clamp(-d / a, 0, 1);
+  } else {
+    s = determinant > 1e-12 ? THREE.MathUtils.clamp((b * e - c * d) / determinant, 0, 1) : 0;
+    t = (b * s + e) / c;
+    if (t < 0) {
+      t = 0;
+      s = THREE.MathUtils.clamp(-d / a, 0, 1);
+    } else if (t > 1) {
+      t = 1;
+      s = THREE.MathUtils.clamp((b - d) / a, 0, 1);
+    }
+  }
+
+  const closestA = a0.clone().addScaledVector(u, s);
+  const closestB = b0.clone().addScaledVector(v, t);
+  return closestA.distanceTo(closestB);
+}
+
 function activePart(): PartEntry | null {
   return parts.find((part) => part.id === activePartId) ?? null;
+}
+
+function knifeEdgeVertices(): { part: PartEntry; a: number; b: number } | null {
+  const part = activePart();
+  if (!part || selection.size !== 2) return null;
+
+  const indices: number[] = [];
+  for (const ref of selection.values()) {
+    if (ref.kind !== 'vertex' || ref.mesh !== part.mesh) return null;
+    indices.push(ref.index);
+  }
+  if (indices.length !== 2) return null;
+
+  return { part, a: indices[0], b: indices[1] };
+}
+
+function removeKnifeEdges(root: THREE.Object3D): void {
+  const lines: THREE.Object3D[] = [];
+  root.traverse((child) => {
+    if (child !== root && child.name === 'Knife edge') lines.push(child);
+  });
+
+  for (const line of lines) {
+    line.parent?.remove(line);
+    const renderable = line as THREE.Object3D & {
+      geometry?: THREE.BufferGeometry;
+      material?: THREE.Material | THREE.Material[];
+    };
+    renderable.geometry?.dispose();
+    const materials = Array.isArray(renderable.material)
+      ? renderable.material
+      : renderable.material
+        ? [renderable.material]
+        : [];
+    for (const material of materials) material.dispose();
+  }
+}
+
+const BRIDGE_EDGE_NAME = 'Bridge edge';
+
+interface CanonicalPositions {
+  canonical: Int32Array;
+  representative: number[];
+}
+
+function canonicalizePositions(position: THREE.BufferAttribute): CanonicalPositions {
+  const quantize = 100000;
+  const canonical = new Int32Array(position.count);
+  const representative: number[] = [];
+  const canonicalMap = new Map<string, number>();
+  for (let vertex = 0; vertex < position.count; vertex += 1) {
+    const key = `${Math.round(position.getX(vertex) * quantize)},${Math.round(
+      position.getY(vertex) * quantize,
+    )},${Math.round(position.getZ(vertex) * quantize)}`;
+    let id = canonicalMap.get(key);
+    if (id === undefined) {
+      id = representative.length;
+      canonicalMap.set(key, id);
+      representative.push(vertex);
+    }
+    canonical[vertex] = id;
+  }
+  return { canonical, representative };
+}
+
+function canonicalBoundaryVertices(
+  index: THREE.BufferAttribute,
+  canonical: Int32Array,
+): Set<number> {
+  const vertices = new Set<number>();
+  const edges = new Map<string, { a: number; b: number; count: number }>();
+
+  for (let triangle = 0; triangle < index.count; triangle += 3) {
+    const corners = [
+      canonical[index.getX(triangle)],
+      canonical[index.getX(triangle + 1)],
+      canonical[index.getX(triangle + 2)],
+    ];
+    for (let edge = 0; edge < 3; edge += 1) {
+      const a = corners[edge];
+      const b = corners[(edge + 1) % 3];
+      const key = a < b ? `${a}-${b}` : `${b}-${a}`;
+      const existing = edges.get(key);
+      if (existing) existing.count += 1;
+      else edges.set(key, { a, b, count: 1 });
+    }
+  }
+
+  for (const edge of edges.values()) {
+    if (edge.count !== 1) continue;
+    vertices.add(edge.a);
+    vertices.add(edge.b);
+  }
+  return vertices;
+}
+
+function clearBridgeEdges(mesh: THREE.Mesh): void {
+  const lines: THREE.Object3D[] = [];
+  mesh.traverse((child) => {
+    if (child !== mesh && child.name === BRIDGE_EDGE_NAME) lines.push(child);
+  });
+
+  for (const line of lines) {
+    line.parent?.remove(line);
+    const renderable = line as THREE.Object3D & {
+      geometry?: THREE.BufferGeometry;
+      material?: THREE.Material | THREE.Material[];
+    };
+    renderable.geometry?.dispose();
+    const materials = Array.isArray(renderable.material)
+      ? renderable.material
+      : renderable.material
+        ? [renderable.material]
+        : [];
+    for (const material of materials) material.dispose();
+  }
+
+  delete mesh.userData.bridgeEdges;
+}
+
+function canBridgeSelection(): boolean {
+  const part = activePart();
+  if (!part || selection.size !== 2) return false;
+  for (const ref of selection.values()) {
+    if (ref.kind !== 'vertex' || ref.mesh !== part.mesh) return false;
+  }
+  return true;
+}
+
+function bridgeSelectedVertices(): void {
+  const part = activePart();
+  if (!part) {
+    showError('Activate a part before bridging boundary vertices.');
+    return;
+  }
+
+  const indices: number[] = [];
+  for (const ref of selection.values()) {
+    if (ref.kind !== 'vertex' || ref.mesh !== part.mesh) {
+      showError('Select exactly two vertices on the active part to bridge.');
+      return;
+    }
+    indices.push(ref.index);
+  }
+  if (indices.length !== 2) {
+    showError('Select exactly two vertices on the active part to bridge.');
+    return;
+  }
+
+  const geometry = part.mesh.geometry;
+  const index = geometry.index;
+  const position = geometry.attributes.position as THREE.BufferAttribute | undefined;
+  if (!index || !position) {
+    showError('Bridge edge needs indexed geometry.');
+    return;
+  }
+
+  const { canonical } = canonicalizePositions(position);
+  const boundaryVertices = canonicalBoundaryVertices(index, canonical);
+  const a = canonical[indices[0]];
+  const b = canonical[indices[1]];
+
+  if (a === b) {
+    showError('The two selected vertices are at the same position.');
+    return;
+  }
+  if (!boundaryVertices.has(a) || !boundaryVertices.has(b)) {
+    showError('Both selected vertices must lie on open boundary edges of the active part.');
+    return;
+  }
+
+  clearBridgeEdges(part.mesh);
+
+  const aPoint = new THREE.Vector3().fromBufferAttribute(position, indices[0]);
+  const bPoint = new THREE.Vector3().fromBufferAttribute(position, indices[1]);
+  const lineGeometry = new THREE.BufferGeometry().setFromPoints([aPoint, bPoint]);
+  const material = new THREE.LineBasicMaterial({
+    color: 0xffb020,
+    depthTest: false,
+    depthWrite: false,
+    transparent: true,
+    opacity: 0.95,
+    toneMapped: false,
+  });
+  const line = new THREE.Line(lineGeometry, material);
+  line.name = BRIDGE_EDGE_NAME;
+  line.renderOrder = 30;
+  line.frustumCulled = false;
+  part.mesh.add(line);
+  part.mesh.userData.bridgeEdges = [{ a, b }];
+
+  clearSelection();
+  partsStatus.textContent = `Bridge edge on ${part.name}. Select a boundary edge on the hole side, then Fill selected hole.`;
+  showToast(
+    'Bridge edge added. Select a boundary edge on the hole side, then Fill selected hole.',
+    'success',
+  );
+}
+
+function adjacentFaceNormal(mesh: THREE.Mesh, vertexIndex: number): THREE.Vector3 | null {
+  const geometry = mesh.geometry;
+  const position = geometry.attributes.position as THREE.BufferAttribute | undefined;
+  if (!position) return null;
+
+  const index = geometry.index;
+  const total = Math.floor((index ? index.count : position.count) / 3);
+  const p0 = new THREE.Vector3();
+  const p1 = new THREE.Vector3();
+  const p2 = new THREE.Vector3();
+  const edge1 = new THREE.Vector3();
+  const edge2 = new THREE.Vector3();
+  const normal = new THREE.Vector3();
+
+  for (let face = 0; face < total; face += 1) {
+    const corners = triangleIndices(mesh, face);
+    if (!corners.includes(vertexIndex)) continue;
+    p0.fromBufferAttribute(position, corners[0]);
+    p1.fromBufferAttribute(position, corners[1]);
+    p2.fromBufferAttribute(position, corners[2]);
+    normal.crossVectors(edge1.subVectors(p1, p0), edge2.subVectors(p2, p0));
+    if (normal.lengthSq() > 1e-14) return normal.normalize();
+  }
+
+  return null;
+}
+
+interface CutTriangle {
+  a: number;
+  b: number;
+  c: number;
+  isNew: boolean;
+}
+
+function cross2D(a: THREE.Vector2, b: THREE.Vector2, c: THREE.Vector2): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+function polygonSignedArea(coords: THREE.Vector2[], indices: number[]): number {
+  let area = 0;
+  for (let i = 0; i < indices.length; i += 1) {
+    const current = coords[indices[i]];
+    const next = coords[indices[(i + 1) % indices.length]];
+    area += current.x * next.y - next.x * current.y;
+  }
+  return area / 2;
+}
+
+function pointInTriangle2D(
+  point: THREE.Vector2,
+  a: THREE.Vector2,
+  b: THREE.Vector2,
+  c: THREE.Vector2,
+  orientation: number,
+): boolean {
+  const ab = cross2D(a, b, point) * orientation;
+  const bc = cross2D(b, c, point) * orientation;
+  const ca = cross2D(c, a, point) * orientation;
+  const eps = 1e-12;
+  return ab >= -eps && bc >= -eps && ca >= -eps;
+}
+
+function earClipPolygon(
+  loop: number[],
+  coords: THREE.Vector2[],
+): [number, number, number][] | null {
+  if (loop.length < 3) return null;
+  const indices = loop.map((_, index) => index);
+  const area = polygonSignedArea(coords, indices);
+  if (Math.abs(area) < 1e-14) return null;
+  const orientation = Math.sign(area);
+  const result: [number, number, number][] = [];
+  let guard = 0;
+
+  while (indices.length > 3) {
+    guard += 1;
+    if (guard > loop.length * loop.length + 32) return null;
+    let clipped = false;
+    for (let i = 0; i < indices.length; i += 1) {
+      const prev = indices[(i - 1 + indices.length) % indices.length];
+      const curr = indices[i];
+      const next = indices[(i + 1) % indices.length];
+      const turn = cross2D(coords[prev], coords[curr], coords[next]);
+      if (turn * orientation <= 1e-14) continue;
+      let contains = false;
+      for (const other of indices) {
+        if (other === prev || other === curr || other === next) continue;
+        if (pointInTriangle2D(coords[other], coords[prev], coords[curr], coords[next], orientation)) {
+          contains = true;
+          break;
+        }
+      }
+      if (contains) continue;
+      result.push([loop[prev], loop[curr], loop[next]]);
+      indices.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) return null;
+  }
+
+  result.push([loop[indices[0]], loop[indices[1]], loop[indices[2]]]);
+  return result;
+}
+
+function cleanupNewCutTriangles(
+  triangles: CutTriangle[],
+  positions: ArrayLike<number>,
+  cutEdgeKeys: Set<string>,
+  planarTolerance: number,
+  planeNormal: THREE.Vector3,
+  planeConstant: number,
+): { triangles: CutTriangle[]; removed: number } {
+  const indexEdgeKey = (left: number, right: number): string =>
+    left < right ? `${left}|${right}` : `${right}|${left}`;
+  const flatTolerance = 0.9999;
+
+  const pointAt = (index: number, target: THREE.Vector3): THREE.Vector3 => {
+    const base = index * 3;
+    return target.set(positions[base], positions[base + 1], positions[base + 2]);
+  };
+
+  const p0 = new THREE.Vector3();
+  const p1 = new THREE.Vector3();
+  const p2 = new THREE.Vector3();
+  const edgeA = new THREE.Vector3();
+  const edgeB = new THREE.Vector3();
+  const normals: (THREE.Vector3 | null)[] = triangles.map((triangle) => {
+    pointAt(triangle.a, p0);
+    pointAt(triangle.b, p1);
+    pointAt(triangle.c, p2);
+    edgeA.subVectors(p1, p0);
+    edgeB.subVectors(p2, p0);
+    const normal = new THREE.Vector3().crossVectors(edgeA, edgeB);
+    return normal.lengthSq() > 1e-20 ? normal.normalize() : null;
+  });
+
+  // Side of the knife plane each triangle's centroid sits on, so dissolution
+  // never merges the two halves across the cut. Near-zero counts as the plane.
+  const sideEpsilon = planarTolerance;
+  const centroid = new THREE.Vector3();
+  const sides: number[] = triangles.map((triangle) => {
+    pointAt(triangle.a, p0);
+    pointAt(triangle.b, p1);
+    pointAt(triangle.c, p2);
+    centroid.copy(p0).add(p1).add(p2).multiplyScalar(1 / 3);
+    const distance = planeNormal.dot(centroid) - planeConstant;
+    if (distance > sideEpsilon) return 1;
+    if (distance < -sideEpsilon) return -1;
+    return 0;
+  });
+
+  const edgeTriangles = new Map<string, number[]>();
+
+  triangles.forEach((triangle, triIndex) => {
+    const edges: [number, number][] = [
+      [triangle.a, triangle.b],
+      [triangle.b, triangle.c],
+      [triangle.c, triangle.a],
+    ];
+    for (const [left, right] of edges) {
+      const key = indexEdgeKey(left, right);
+      const list = edgeTriangles.get(key);
+      if (list) list.push(triIndex);
+      else edgeTriangles.set(key, [triIndex]);
+    }
+  });
+
+  const parent = triangles.map((_, index) => index);
+  const find = (value: number): number => {
+    let root = value;
+    while (parent[root] !== root) {
+      parent[root] = parent[parent[root]];
+      root = parent[root];
+    }
+    return root;
+  };
+  const union = (left: number, right: number): void => {
+    const rootLeft = find(left);
+    const rootRight = find(right);
+    if (rootLeft !== rootRight) parent[rootRight] = rootLeft;
+  };
+
+  const activeRegion = new Set<number>();
+  const queue: number[] = [];
+  triangles.forEach((triangle, triIndex) => {
+    if (!triangle.isNew) return;
+    activeRegion.add(triIndex);
+    queue.push(triIndex);
+  });
+
+  while (queue.length > 0) {
+    const triIndex = queue.pop()!;
+    const normal = normals[triIndex];
+    if (!normal) continue;
+    const side = sides[triIndex];
+    if (side === 0) continue;
+    const triangle = triangles[triIndex];
+    const edges: [number, number][] = [
+      [triangle.a, triangle.b],
+      [triangle.b, triangle.c],
+      [triangle.c, triangle.a],
+    ];
+    for (const [left, right] of edges) {
+      const key = indexEdgeKey(left, right);
+      if (cutEdgeKeys.has(key)) continue;
+      const list = edgeTriangles.get(key);
+      if (!list || list.length !== 2) continue;
+      const neighbour = list[0] === triIndex ? list[1] : list[0];
+      if (neighbour === triIndex) continue;
+      // Only dissolve within one non-zero side of the cut so the two halves
+      // stay separate and the cut edge survives.
+      if (sides[neighbour] !== side) continue;
+      const neighbourNormal = normals[neighbour];
+      if (!neighbourNormal) continue;
+      if (normal.dot(neighbourNormal) < flatTolerance) continue;
+      union(triIndex, neighbour);
+      if (!activeRegion.has(neighbour)) {
+        activeRegion.add(neighbour);
+        queue.push(neighbour);
+      }
+    }
+  }
+
+  const clusters = new Map<number, number[]>();
+  for (const triIndex of activeRegion) {
+    const root = find(triIndex);
+    const list = clusters.get(root);
+    if (list) list.push(triIndex);
+    else clusters.set(root, [triIndex]);
+  }
+
+  const replacements = new Map<number, CutTriangle[]>();
+  const removedTriangles = new Set<number>();
+  let removed = 0;
+
+  const avgNormal = new THREE.Vector3();
+  const planePoint = new THREE.Vector3();
+  const probe = new THREE.Vector3();
+
+  for (const cluster of clusters.values()) {
+    if (cluster.length < 2) continue;
+
+    avgNormal.set(0, 0, 0);
+    let validNormals = true;
+    for (const triIndex of cluster) {
+      const normal = normals[triIndex];
+      if (!normal) {
+        validNormals = false;
+        break;
+      }
+      avgNormal.add(normal);
+    }
+    if (!validNormals || avgNormal.lengthSq() < 1e-12) continue;
+    avgNormal.normalize();
+
+    let planar = true;
+    for (const triIndex of cluster) {
+      if (normals[triIndex]!.dot(avgNormal) < flatTolerance) {
+        planar = false;
+        break;
+      }
+    }
+    if (!planar) continue;
+
+    pointAt(triangles[cluster[0]].a, planePoint);
+    let extent = 0;
+    for (const triIndex of cluster) {
+      const triangle = triangles[triIndex];
+      for (const vertex of [triangle.a, triangle.b, triangle.c]) {
+        pointAt(vertex, probe).sub(planePoint);
+        extent = Math.max(extent, probe.length());
+      }
+    }
+    const flatDeviation = Math.max(
+      planarTolerance,
+      extent * Math.sqrt(2 * (1 - flatTolerance)),
+    );
+    for (const triIndex of cluster) {
+      const triangle = triangles[triIndex];
+      for (const vertex of [triangle.a, triangle.b, triangle.c]) {
+        pointAt(vertex, probe).sub(planePoint);
+        if (Math.abs(probe.dot(avgNormal)) > flatDeviation) {
+          planar = false;
+          break;
+        }
+      }
+      if (!planar) break;
+    }
+    if (!planar) continue;
+
+    const directed = new Set<string>();
+    for (const triIndex of cluster) {
+      const triangle = triangles[triIndex];
+      directed.add(`${triangle.a}>${triangle.b}`);
+      directed.add(`${triangle.b}>${triangle.c}`);
+      directed.add(`${triangle.c}>${triangle.a}`);
+    }
+
+    const outgoing = new Map<number, number>();
+    const boundaryEdgeKeys = new Set<string>();
+    let boundaryEdges = 0;
+    let validBoundary = true;
+    for (const triIndex of cluster) {
+      const triangle = triangles[triIndex];
+      const edges: [number, number][] = [
+        [triangle.a, triangle.b],
+        [triangle.b, triangle.c],
+        [triangle.c, triangle.a],
+      ];
+      for (const [from, to] of edges) {
+        if (directed.has(`${to}>${from}`)) continue;
+        boundaryEdges += 1;
+        boundaryEdgeKeys.add(indexEdgeKey(from, to));
+        if (outgoing.has(from)) {
+          validBoundary = false;
+          break;
+        }
+        outgoing.set(from, to);
+      }
+      if (!validBoundary) break;
+    }
+    if (!validBoundary || boundaryEdges < 3) continue;
+
+    const start = outgoing.keys().next().value;
+    if (start === undefined) continue;
+    const loop: number[] = [];
+    const seen = new Set<number>();
+    let current = start;
+    while (!seen.has(current)) {
+      seen.add(current);
+      loop.push(current);
+      const next = outgoing.get(current);
+      if (next === undefined) break;
+      current = next;
+    }
+    if (current !== start || loop.length !== boundaryEdges) continue;
+
+    const helper =
+      Math.abs(avgNormal.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const basisU = new THREE.Vector3().crossVectors(helper, avgNormal).normalize();
+    const basisV = new THREE.Vector3().crossVectors(avgNormal, basisU).normalize();
+    const coords = loop.map((vertex) => {
+      pointAt(vertex, probe);
+      return new THREE.Vector2(probe.dot(basisU), probe.dot(basisV));
+    });
+
+    const clipped = earClipPolygon(loop, coords);
+    if (!clipped || clipped.length === 0) continue;
+    if (clipped.length >= cluster.length) continue;
+
+    const replacementEdgeKeys = new Set<string>();
+    for (const [a, b, c] of clipped) {
+      replacementEdgeKeys.add(indexEdgeKey(a, b));
+      replacementEdgeKeys.add(indexEdgeKey(b, c));
+      replacementEdgeKeys.add(indexEdgeKey(c, a));
+    }
+
+    const clusterVertices = new Set<number>();
+    for (const triIndex of cluster) {
+      const triangle = triangles[triIndex];
+      clusterVertices.add(triangle.a);
+      clusterVertices.add(triangle.b);
+      clusterVertices.add(triangle.c);
+    }
+
+    let preservesEdges = true;
+    for (const cutKey of cutEdgeKeys) {
+      const separator = cutKey.indexOf('|');
+      if (separator < 0) continue;
+      const leftVertex = Number(cutKey.slice(0, separator));
+      const rightVertex = Number(cutKey.slice(separator + 1));
+      if (!clusterVertices.has(leftVertex) || !clusterVertices.has(rightVertex)) continue;
+      if (!replacementEdgeKeys.has(cutKey)) {
+        preservesEdges = false;
+        break;
+      }
+    }
+    if (preservesEdges) {
+      for (const boundaryKey of boundaryEdgeKeys) {
+        if (!replacementEdgeKeys.has(boundaryKey)) {
+          preservesEdges = false;
+          break;
+        }
+      }
+    }
+    if (!preservesEdges) continue;
+
+    const key = Math.min(...cluster);
+    replacements.set(
+      key,
+      clipped.map(([a, b, c]) => ({ a, b, c, isNew: true })),
+    );
+    for (const triIndex of cluster) removedTriangles.add(triIndex);
+    removed += cluster.length - clipped.length;
+  }
+
+  if (removed === 0) return { triangles, removed: 0 };
+
+  const cleaned: CutTriangle[] = [];
+  for (let triIndex = 0; triIndex < triangles.length; triIndex += 1) {
+    const replacement = replacements.get(triIndex);
+    if (replacement) {
+      cleaned.push(...replacement);
+      continue;
+    }
+    if (removedTriangles.has(triIndex)) continue;
+    cleaned.push(triangles[triIndex]);
+  }
+
+  return { triangles: cleaned, removed };
+}
+
+function cutKnifeEdge(): void {
+  const part = activePart();
+  if (!part) {
+    showError('Activate a part before cutting a knife edge.');
+    return;
+  }
+
+  const pair = knifeEdgeVertices();
+  if (!pair) {
+    showError('Select exactly two vertices on the active part to cut a knife edge.');
+    return;
+  }
+
+  removeKnifeEdges(part.mesh);
+
+  const geometry = part.mesh.geometry;
+  const position = geometry.attributes.position as THREE.BufferAttribute | undefined;
+  if (!position) {
+    showError('The active part has no vertex positions.');
+    return;
+  }
+
+  const { a, b } = pair;
+  const aPoint = new THREE.Vector3().fromBufferAttribute(position, a);
+  const bPoint = new THREE.Vector3().fromBufferAttribute(position, b);
+  const dir = new THREE.Vector3().subVectors(bPoint, aPoint);
+  const segmentLength = dir.length();
+  if (segmentLength < 1e-6) {
+    showError('The two selected vertices are at the same position.');
+    return;
+  }
+  dir.divideScalar(segmentLength);
+
+  const surfaceNormal = new THREE.Vector3();
+  const normalAttribute = geometry.attributes.normal as THREE.BufferAttribute | undefined;
+  if (normalAttribute) {
+    const normalA = new THREE.Vector3().fromBufferAttribute(normalAttribute, a);
+    const normalB = new THREE.Vector3().fromBufferAttribute(normalAttribute, b);
+    surfaceNormal.addVectors(normalA, normalB);
+    if (surfaceNormal.lengthSq() > 1e-12) surfaceNormal.normalize();
+    else surfaceNormal.set(0, 0, 0);
+  }
+  if (surfaceNormal.lengthSq() < 1e-12) {
+    const adjacent = adjacentFaceNormal(part.mesh, a) ?? adjacentFaceNormal(part.mesh, b);
+    if (adjacent) surfaceNormal.copy(adjacent);
+  }
+  if (surfaceNormal.lengthSq() < 1e-12) surfaceNormal.set(0, 1, 0);
+
+  const planeNormal = new THREE.Vector3();
+  const tryReference = (reference: THREE.Vector3): boolean => {
+    planeNormal.crossVectors(dir, reference);
+    if (planeNormal.lengthSq() < 1e-10) return false;
+    planeNormal.normalize();
+    return true;
+  };
+
+  if (!tryReference(surfaceNormal)) {
+    const localCamera = part.mesh.worldToLocal(camera.position.clone());
+    const cameraDirection = new THREE.Vector3().subVectors(localCamera, aPoint);
+    if (!tryReference(cameraDirection)) {
+      const axes = [
+        new THREE.Vector3(1, 0, 0),
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(0, 0, 1),
+      ];
+      axes.sort((left, right) => Math.abs(dir.dot(left)) - Math.abs(dir.dot(right)));
+      let built = false;
+      for (const axis of axes) {
+        if (tryReference(axis)) {
+          built = true;
+          break;
+        }
+      }
+      if (!built) {
+        showError('Could not build a cut plane for the selected vertices.');
+        return;
+      }
+    }
+  }
+
+  const planeConstant = planeNormal.dot(aPoint);
+
+  if (!geometry.boundingBox) geometry.computeBoundingBox();
+  const bounds = geometry.boundingBox;
+  const modelSize = bounds ? bounds.getSize(new THREE.Vector3()) : new THREE.Vector3(1, 1, 1);
+  const modelScale = Math.max(modelSize.x, modelSize.y, modelSize.z, segmentLength, 1e-4);
+  const epsilon = modelScale * 1e-7;
+
+  // Tight tolerance for a sub-metre car mesh (0.1 mm at unit scale): the cut only
+  // splits a face when the triangle/plane segment actually crosses the knife line.
+  const knifeTolerance = Math.max(1e-4, modelScale * 1e-5);
+
+  const attributeNames = Object.keys(geometry.attributes);
+  const attributeValues = new Map<string, number[]>();
+  const attributeMeta = new Map<
+    string,
+    { itemSize: number; normalized: boolean; Ctor: new (length: number) => Float32Array }
+  >();
+
+  for (const name of attributeNames) {
+    const attribute = geometry.attributes[name] as THREE.BufferAttribute;
+    attributeValues.set(name, Array.from(attribute.array as ArrayLike<number>));
+    attributeMeta.set(name, {
+      itemSize: attribute.itemSize,
+      normalized: attribute.normalized,
+      Ctor: attribute.array.constructor as new (length: number) => Float32Array,
+    });
+  }
+
+  const weldScale = Math.max(modelScale * 1e-6, 1e-9);
+  const vertexKeyCache = new Map<number, string>();
+  const vertexKey = (vertexIndex: number): string => {
+    const cached = vertexKeyCache.get(vertexIndex);
+    if (cached !== undefined) return cached;
+    const base = vertexIndex * 3;
+    const key = `${Math.round(position.array[base] / weldScale)},${Math.round(
+      position.array[base + 1] / weldScale,
+    )},${Math.round(position.array[base + 2] / weldScale)}`;
+    vertexKeyCache.set(vertexIndex, key);
+    return key;
+  };
+
+  const edgeKey = (left: number, right: number): string => {
+    const keyLeft = vertexKey(left);
+    const keyRight = vertexKey(right);
+    return keyLeft < keyRight ? `${keyLeft}|${keyRight}` : `${keyRight}|${keyLeft}`;
+  };
+
+  let appendedVertices = 0;
+  const intersectionVertices = new Map<string, number>();
+  const addIntersection = (
+    key: string,
+    left: number,
+    right: number,
+    t: number,
+  ): number => {
+    const existing = intersectionVertices.get(key);
+    if (existing !== undefined) return existing;
+
+    const vertexIndex = position.count + appendedVertices;
+    appendedVertices += 1;
+    for (const name of attributeNames) {
+      const attribute = geometry.attributes[name] as THREE.BufferAttribute;
+      const values = attributeValues.get(name)!;
+      const size = attribute.itemSize;
+      const leftBase = left * size;
+      const rightBase = right * size;
+      for (let component = 0; component < size; component += 1) {
+        const from = attribute.array[leftBase + component];
+        const to = attribute.array[rightBase + component];
+        values.push(from + (to - from) * t);
+      }
+    }
+    intersectionVertices.set(key, vertexIndex);
+    return vertexIndex;
+  };
+
+  const index = geometry.index;
+  const total = Math.floor((index ? index.count : position.count) / 3);
+  const outputTriangles: CutTriangle[] = [];
+  const cutEdgeKeys = new Set<string>();
+  let cutFaceCount = 0;
+
+  const corner = new THREE.Vector3();
+  const cornerPositions = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const distances = [0, 0, 0];
+
+  const copyTriangle = (corners: [number, number, number]): void => {
+    outputTriangles.push({ a: corners[0], b: corners[1], c: corners[2], isNew: false });
+  };
+
+  const triangulate = (polygon: number[]): void => {
+    for (let i = 1; i < polygon.length - 1; i += 1) {
+      const ia = polygon[0];
+      const ib = polygon[i];
+      const ic = polygon[i + 1];
+      if (ia === ib || ib === ic || ic === ia) continue;
+      outputTriangles.push({ a: ia, b: ib, c: ic, isNew: true });
+    }
+  };
+
+  for (let face = 0; face < total; face += 1) {
+    const corners = triangleIndices(part.mesh, face);
+
+    let hasPositive = false;
+    let hasNegative = false;
+    for (let k = 0; k < 3; k += 1) {
+      corner.fromBufferAttribute(position, corners[k]);
+      cornerPositions[k].copy(corner);
+      const distance = planeNormal.dot(corner) - planeConstant;
+      distances[k] = distance;
+      if (distance > epsilon) hasPositive = true;
+      else if (distance < -epsilon) hasNegative = true;
+    }
+
+    if (!hasPositive || !hasNegative) {
+      copyTriangle(corners);
+      continue;
+    }
+
+    const intersectionPoints: THREE.Vector3[] = [];
+    for (let k = 0; k < 3; k += 1) {
+      const next = (k + 1) % 3;
+      if (Math.abs(distances[k]) <= epsilon) {
+        intersectionPoints.push(cornerPositions[k].clone());
+        continue;
+      }
+      const crosses =
+        (distances[k] > epsilon && distances[next] < -epsilon) ||
+        (distances[k] < -epsilon && distances[next] > epsilon);
+      if (!crosses) continue;
+      const t = distances[k] / (distances[k] - distances[next]);
+      intersectionPoints.push(
+        cornerPositions[k].clone().addScaledVector(
+          new THREE.Vector3().subVectors(cornerPositions[next], cornerPositions[k]),
+          t,
+        ),
+      );
+    }
+
+    if (intersectionPoints.length < 2) {
+      copyTriangle(corners);
+      continue;
+    }
+
+    const crossesKnife =
+      distanceSegmentSegment(intersectionPoints[0], intersectionPoints[1], aPoint, bPoint) <=
+      knifeTolerance;
+    if (!crossesKnife) {
+      copyTriangle(corners);
+      continue;
+    }
+
+    cutFaceCount += 1;
+
+    const cutLineVertices: number[] = [];
+    for (let k = 0; k < 3; k += 1) {
+      if (Math.abs(distances[k]) <= epsilon) cutLineVertices.push(corners[k]);
+    }
+    for (let k = 0; k < 3; k += 1) {
+      const next = (k + 1) % 3;
+      if (
+        Math.abs(distances[k]) > epsilon &&
+        Math.abs(distances[next]) > epsilon &&
+        (distances[k] > 0) !== (distances[next] > 0)
+      ) {
+        const t = distances[k] / (distances[k] - distances[next]);
+        cutLineVertices.push(
+          addIntersection(edgeKey(corners[k], corners[next]), corners[k], corners[next], t),
+        );
+      }
+    }
+    for (let i = 0; i < cutLineVertices.length; i += 1) {
+      for (let j = i + 1; j < cutLineVertices.length; j += 1) {
+        const left = cutLineVertices[i];
+        const right = cutLineVertices[j];
+        if (left !== right) {
+          cutEdgeKeys.add(left < right ? `${left}|${right}` : `${right}|${left}`);
+        }
+      }
+    }
+
+    const clip = (keepPositive: boolean): number[] => {
+      const polygon: number[] = [];
+      for (let k = 0; k < 3; k += 1) {
+        const next = (k + 1) % 3;
+        const currentDistance = distances[k];
+        const nextDistance = distances[next];
+        const currentKeep = keepPositive
+          ? currentDistance >= -epsilon
+          : currentDistance <= epsilon;
+        const nextKeep = keepPositive ? nextDistance >= -epsilon : nextDistance <= epsilon;
+
+        if (currentKeep) polygon.push(corners[k]);
+        if (
+          currentKeep !== nextKeep &&
+          Math.abs(currentDistance) > epsilon &&
+          Math.abs(nextDistance) > epsilon
+        ) {
+          const t = currentDistance / (currentDistance - nextDistance);
+          polygon.push(addIntersection(edgeKey(corners[k], corners[next]), corners[k], corners[next], t));
+        }
+      }
+      return polygon;
+    };
+
+    triangulate(clip(true));
+    triangulate(clip(false));
+  }
+
+  if (cutFaceCount === 0) {
+    partsStatus.textContent = 'Knife cut: no faces were crossed near the selected line.';
+    showError('No faces were crossed near the knife line; the mesh was not changed.');
+    return;
+  }
+
+  const cleanup = cleanupNewCutTriangles(
+    outputTriangles,
+    attributeValues.get('position')!,
+    cutEdgeKeys,
+    knifeTolerance,
+    planeNormal,
+    planeConstant,
+  );
+  const finalTriangles = cleanup.triangles;
+  const newIndices: number[] = [];
+  for (const triangle of finalTriangles) {
+    newIndices.push(triangle.a, triangle.b, triangle.c);
+  }
+
+  const vertexCount = position.count + appendedVertices;
+  const result = new THREE.BufferGeometry();
+  for (const name of attributeNames) {
+    const meta = attributeMeta.get(name)!;
+    const values = attributeValues.get(name)!;
+    const array = new meta.Ctor(values.length);
+    array.set(values);
+    result.setAttribute(name, new THREE.BufferAttribute(array, meta.itemSize, meta.normalized));
+  }
+
+  const IndexArray = vertexCount > 65535 ? Uint32Array : Uint16Array;
+  result.setIndex(new THREE.BufferAttribute(new IndexArray(newIndices), 1));
+  result.computeVertexNormals();
+  result.computeBoundingBox();
+  result.computeBoundingSphere();
+
+  part.mesh.geometry.dispose();
+  part.mesh.geometry = result;
+  partBoxCache = null;
+  if (currentRoot) {
+    currentStats = measure(currentRoot);
+    renderStats();
+  }
+
+  clearSelection();
+  renderParts();
+  updateSelectionUi();
+  applyWireframe();
+  hideError();
+
+  const reduction =
+    cleanup.removed > 0
+      ? ` Removed ${formatCount(cleanup.removed)} redundant flat face${
+          cleanup.removed === 1 ? '' : 's'
+        }.`
+      : '';
+  partsStatus.textContent = `Cut ${formatCount(cutFaceCount)} face${
+    cutFaceCount === 1 ? '' : 's'
+  } on ${part.name}.${reduction} Select the new faces to delete them.`;
+  showToast(
+    `Cut ${formatCount(cutFaceCount)} face${cutFaceCount === 1 ? '' : 's'} on ${part.name}.${reduction}`,
+    'success',
+  );
 }
 
 function partMaterial(part: PartEntry): THREE.Material | null {
@@ -864,6 +2104,41 @@ function partMaterial(part: PartEntry): THREE.Material | null {
 function partColorHex(part: PartEntry): string {
   const material = partMaterial(part) as THREE.MeshStandardMaterial | null;
   return material?.color ? `#${material.color.getHexString()}` : '#d9dde5';
+}
+
+function materialIndexForFace(
+  geometry: THREE.BufferGeometry,
+  faceIndex: number,
+  materialCount: number,
+): number {
+  if (faceIndex < 0 || materialCount <= 0) return 0;
+  const faceStart = faceIndex * 3;
+  for (const group of geometry.groups) {
+    if (faceStart >= group.start && faceStart < group.start + group.count) {
+      const index = group.materialIndex ?? 0;
+      return index >= 0 && index < materialCount ? index : 0;
+    }
+  }
+  return 0;
+}
+
+function assignFillGroup(
+  part: PartEntry,
+  fillStart: number,
+  fillCount: number,
+  faceIndex: number,
+): void {
+  if (fillCount <= 0) return;
+  const current = part.mesh.material;
+  if (!Array.isArray(current) || current.length === 0) return;
+
+  const geometry = part.mesh.geometry;
+  const materialIndex = materialIndexForFace(geometry, faceIndex, current.length);
+
+  if (geometry.groups.length === 0 && fillStart > 0) {
+    geometry.addGroup(0, fillStart, 0);
+  }
+  geometry.addGroup(fillStart, fillCount, materialIndex);
 }
 
 function applyFlatMaterial(part: PartEntry): void {
@@ -882,6 +2157,7 @@ function applyFlatMaterial(part: PartEntry): void {
     flat.depthWrite = source.depthWrite;
   }
   flat.needsUpdate = true;
+  part.mesh.geometry.clearGroups();
   part.mesh.material = flat;
 }
 
@@ -1169,6 +2445,7 @@ function completeMirror(): void {
   rebuildParts();
   for (const part of parts) part.mesh.visible = true;
   renderParts();
+  syncWireframeOverlay();
   partsStatus.textContent = `Mirrored ${formatCount(mirrored)} ${
     side === '+x' ? '+X' : '-X'
   } part${mirrored === 1 ? '' : 's'} to the other side. Save a scene version to keep it.`;
@@ -1221,13 +2498,21 @@ function rebuildParts(): void {
     for (const part of users) {
       const source = partMaterial(part);
       if (!source) continue;
-      const clone = source.clone();
-      part.mesh.material = clone;
-      const material = clone as THREE.MeshStandardMaterial;
-      if (!/body/i.test(part.name) && material.color) {
-        material.color.set(PART_COLORS[parts.indexOf(part) % PART_COLORS.length]);
+      const cloneMaterial = (material: THREE.Material): THREE.Material => {
+        const clone = material.clone();
+        const standard = clone as THREE.MeshStandardMaterial;
+        if (!/body/i.test(part.name) && standard.color) {
+          standard.color.set(PART_COLORS[parts.indexOf(part) % PART_COLORS.length]);
+        }
+        standard.needsUpdate = true;
+        return clone;
+      };
+      const current = part.mesh.material;
+      if (Array.isArray(current)) {
+        part.mesh.material = current.map(cloneMaterial);
+      } else {
+        part.mesh.material = cloneMaterial(current);
       }
-      material.needsUpdate = true;
     }
   }
 
@@ -1239,6 +2524,12 @@ function rebuildParts(): void {
   renderParts();
   updateSelectionUi();
   updateSelectionOverlay();
+  if (toggleWireframe.checked) {
+    rebuildWireframeOverlay();
+  } else {
+    disposeWireframeOverlay();
+    wireframeLayer.visible = false;
+  }
 }
 
 function renderParts(): void {
@@ -1257,6 +2548,7 @@ function renderParts(): void {
     visibility.addEventListener('change', () => {
       part.mesh.visible = visibility.checked;
       updateSelectionOverlay();
+      syncWireframeOverlay();
     });
 
     const color = document.createElement('input');
@@ -1266,20 +2558,26 @@ function renderParts(): void {
     color.title = `Colour for ${part.name}`;
     color.setAttribute('aria-label', `Colour for ${part.name}`);
     color.addEventListener('input', () => {
-      const current = partMaterial(part);
+      const current = part.mesh.material;
       if (!current) return;
-      const shared = parts.some(
-        (other) => other.id !== part.id && partMaterial(other) === current,
-      );
-      let target = current;
-      if (shared) {
-        target = current.clone();
-        part.mesh.material = target;
+      const materials = Array.isArray(current) ? current : [current];
+      if (materials.length === 0) return;
+      if (!Array.isArray(current)) {
+        const shared = parts.some(
+          (other) => other.id !== part.id && partMaterial(other) === current,
+        );
+        if (shared) {
+          const clone = current.clone();
+          materials[0] = clone;
+          part.mesh.material = clone;
+        }
       }
-      const material = target as THREE.MeshStandardMaterial;
-      if (material.color) {
-        material.color.set(color.value);
-        material.needsUpdate = true;
+      for (const entry of materials) {
+        const material = entry as THREE.MeshStandardMaterial;
+        if (material.color) {
+          material.color.set(color.value);
+          material.needsUpdate = true;
+        }
       }
     });
 
@@ -1353,8 +2651,11 @@ function renderParts(): void {
   downloadSceneButton.disabled = parts.length === 0;
   completeMirrorButton.disabled = parts.length === 0;
   fillHolesButton.disabled = parts.length === 0 || !activePart();
+  removeCenterCapsButton.disabled = parts.length === 0;
   const active = activePart();
   fillSelectedHoleButton.disabled = !active || selection.size === 0;
+  bridgeEdgeButton.disabled = !canBridgeSelection();
+  createKnifeEdgeButton.disabled = !active;
   wheelMasterButton.disabled =
     !active ||
     !/wheel/i.test(active.name) ||
@@ -1408,10 +2709,14 @@ function updateSelectionUi(): void {
   moveSelectedButton.disabled = count === 0 || !moveTargetId;
   deleteSelectedButton.disabled = count === 0;
   fillSelectedHoleButton.disabled = count === 0 || !active;
+  bridgeEdgeButton.disabled = !canBridgeSelection();
+  createKnifeEdgeButton.disabled = !active;
 
   for (const button of selectModeButtons) {
     button.classList.toggle('active', button.dataset.selectMode === selectMode);
   }
+
+  syncTransformGizmo();
 }
 
 function clearSelection(): void {
@@ -2228,6 +3533,220 @@ function deleteSelectedFaces(): void {
   }. Save a scene version to keep it.`;
 }
 
+function removeCenterlineCaps(): void {
+  if (!currentRoot) {
+    showError('Load a model before removing center caps.');
+    return;
+  }
+
+  currentRoot.updateMatrixWorld(true);
+  const modelBox = new THREE.Box3().setFromObject(currentRoot);
+  const modelSize = modelBox.isEmpty()
+    ? new THREE.Vector3(1, 1, 1)
+    : modelBox.getSize(new THREE.Vector3());
+  const modelScale = Math.max(modelSize.x, modelSize.y, modelSize.z, 1e-4);
+  // World-space threshold: at typical car scale this is ~0.1 mm, tight enough to
+  // keep only the flat cap triangles at x = 0 and leave nearby seam detail intact.
+  const tolerance = Math.max(1e-4, modelScale * 1e-5);
+
+  const targets = parts.filter(
+    (part) => part.mesh.visible && /^Body_[+-]X$/i.test(part.name),
+  );
+  if (targets.length === 0) {
+    showError('No visible Body_+X or Body_-X parts to remove center caps from.');
+    return;
+  }
+
+  const capsByPart = new Map<PartEntry, Set<number>>();
+  const capOnly: PartEntry[] = [];
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  for (const part of targets) {
+    const total = Math.floor(faceCount(part.mesh));
+    const faces = new Set<number>();
+    for (let face = 0; face < total; face += 1) {
+      const [ia, ib, ic] = triangleIndices(part.mesh, face);
+      vertexWorld(part.mesh, ia, a);
+      vertexWorld(part.mesh, ib, b);
+      vertexWorld(part.mesh, ic, c);
+      if (
+        Math.abs(a.x) <= tolerance &&
+        Math.abs(b.x) <= tolerance &&
+        Math.abs(c.x) <= tolerance
+      ) {
+        faces.add(face);
+      }
+    }
+    if (faces.size === 0) continue;
+    if (faces.size === total) {
+      capOnly.push(part);
+      continue;
+    }
+    capsByPart.set(part, faces);
+  }
+
+  if (capOnly.length > 0) {
+    showError(
+      `Every face of ${capOnly.map((part) => part.name).join(', ')} lies on the centerline; no change made.`,
+    );
+    return;
+  }
+
+  if (capsByPart.size === 0) {
+    showError('No centerline cap faces found on Body_+X or Body_-X.');
+    return;
+  }
+
+  let removed = 0;
+  const report: string[] = [];
+  for (const [part, faces] of capsByPart) {
+    const remaining = subsetGeometry(part.mesh.geometry, faces, false);
+    if (!remaining) continue;
+    part.mesh.geometry.dispose();
+    part.mesh.geometry = remaining;
+    removed += faces.size;
+    report.push(
+      `${part.name}: ${formatCount(faces.size)} cap faces removed, ${formatCount(
+        Math.floor(faceCount(part.mesh)),
+      )} tris remain`,
+    );
+  }
+
+  if (removed === 0) {
+    showError('No centerline cap faces could be removed.');
+    return;
+  }
+
+  clearSelection();
+  rebuildParts();
+  partsStatus.textContent = `Removed ${formatCount(removed)} center cap face${
+    removed === 1 ? '' : 's'
+  }. ${report.join('; ')}. Save a scene version to keep it.`;
+  showToast(
+    `Removed ${formatCount(removed)} center cap face${removed === 1 ? '' : 's'}.`,
+    'success',
+  );
+}
+
+interface BridgeLoopResolution {
+  loop?: number[];
+  error?: string;
+}
+
+function resolveBridgeLoop(
+  boundaryEdges: Array<{ a: number; b: number }>,
+  bridge: { a: number; b: number },
+  selectedEdges: Set<string>,
+  selectedVertices: Set<number>,
+): BridgeLoopResolution {
+  const edgeKey = (a: number, b: number): string => (a < b ? `${a}-${b}` : `${b}-${a}`);
+  const start = bridge.a;
+  const target = bridge.b;
+
+  if (start === target) {
+    return { error: 'The bridge endpoints are the same vertex.' };
+  }
+
+  const adjacency = new Map<number, number[]>();
+  for (const edge of boundaryEdges) {
+    const from = adjacency.get(edge.a) ?? [];
+    if (!from.includes(edge.b)) from.push(edge.b);
+    adjacency.set(edge.a, from);
+    const to = adjacency.get(edge.b) ?? [];
+    if (!to.includes(edge.a)) to.push(edge.a);
+    adjacency.set(edge.b, to);
+  }
+
+  const walk = (first: number): number[] | null => {
+    const path = [start];
+    const usedEdges = new Set<string>([edgeKey(start, first)]);
+    let previous = start;
+    let current = first;
+    let guard = 0;
+    while (guard <= boundaryEdges.length + 1) {
+      guard += 1;
+      path.push(current);
+      if (current === target) return path;
+      const neighbors = adjacency.get(current) ?? [];
+      let next: number | undefined;
+      for (const neighbor of neighbors) {
+        if (neighbor === previous) continue;
+        if (!usedEdges.has(edgeKey(current, neighbor))) {
+          next = neighbor;
+          break;
+        }
+      }
+      if (next === undefined) return null;
+      usedEdges.add(edgeKey(current, next));
+      previous = current;
+      current = next;
+    }
+    return null;
+  };
+
+  const paths: number[][] = [];
+  const seen = new Set<string>();
+  for (const first of adjacency.get(start) ?? []) {
+    const path = walk(first);
+    if (!path) continue;
+    const key = path.join(',');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    paths.push(path);
+  }
+
+  if (paths.length === 0) {
+    return {
+      error:
+        'The bridge endpoints are not connected by the open boundary. Select different bridge vertices.',
+    };
+  }
+
+  const pathHasSelection = (path: number[], useVertices: boolean): boolean => {
+    if (useVertices && selectedVertices.size > 0) {
+      if (path.some((vertex) => selectedVertices.has(vertex))) return true;
+    }
+    if (selectedEdges.size > 0) {
+      for (let i = 0; i < path.length - 1; i += 1) {
+        if (selectedEdges.has(edgeKey(path[i], path[i + 1]))) return true;
+      }
+    }
+    return false;
+  };
+
+  const matches = paths.filter((path) => pathHasSelection(path, true));
+
+  if (matches.length === 1) {
+    return { loop: matches[0] };
+  }
+
+  if (matches.length === 0) {
+    return {
+      error:
+        'No boundary path between the bridge endpoints contains the selection. Select a boundary edge on the hole side of the bridge.',
+    };
+  }
+
+  if (selectedEdges.size > 0) {
+    const edgeMatches = paths.filter((path) => pathHasSelection(path, false));
+    if (edgeMatches.length === 1) {
+      return { loop: edgeMatches[0] };
+    }
+  }
+
+  const shortest = Math.min(...matches.map((path) => path.length));
+  const shortestMatches = matches.filter((path) => path.length === shortest);
+  if (shortestMatches.length === 1) {
+    return { loop: shortestMatches[0] };
+  }
+
+  return {
+    error:
+      'The selection matches both sides of the bridge. Select a boundary edge on the hole side of the bridge.',
+  };
+}
+
 function fillHolesInPart(part: PartEntry, selectedHole?: HoleFillSelection): void {
   const geometry = part.mesh.geometry;
   const index = geometry.index;
@@ -2237,22 +3756,7 @@ function fillHolesInPart(part: PartEntry, selectedHole?: HoleFillSelection): voi
     return;
   }
 
-  const quantize = 100000;
-  const canonical = new Int32Array(position.count);
-  const representative: number[] = [];
-  const canonicalMap = new Map<string, number>();
-  for (let vertex = 0; vertex < position.count; vertex += 1) {
-    const key = `${Math.round(position.getX(vertex) * quantize)},${Math.round(
-      position.getY(vertex) * quantize,
-    )},${Math.round(position.getZ(vertex) * quantize)}`;
-    let id = canonicalMap.get(key);
-    if (id === undefined) {
-      id = representative.length;
-      canonicalMap.set(key, id);
-      representative.push(vertex);
-    }
-    canonical[vertex] = id;
-  }
+  const { canonical, representative } = canonicalizePositions(position);
 
   const edgeKey = (a: number, b: number): string => (a < b ? `${a}-${b}` : `${b}-${a}`);
   const edgeMap = new Map<string, { a: number; b: number; count: number; face: number }>();
@@ -2282,6 +3786,18 @@ function fillHolesInPart(part: PartEntry, selectedHole?: HoleFillSelection): voi
       .cross(new THREE.Vector3().subVectors(p2, p0));
   }
 
+  const bridgeEdges = Array.isArray(part.mesh.userData.bridgeEdges)
+    ? (part.mesh.userData.bridgeEdges as Array<{ a: number; b: number }>)
+    : [];
+
+  const insertedBridgeKeys = new Set<string>();
+  for (const bridge of bridgeEdges) {
+    const key = edgeKey(bridge.a, bridge.b);
+    if (edgeMap.has(key)) continue;
+    edgeMap.set(key, { a: bridge.a, b: bridge.b, count: 1, face: -1 });
+    insertedBridgeKeys.add(key);
+  }
+
   const boundary = [...edgeMap.values()].filter((edge) => edge.count === 1);
   if (boundary.length === 0) {
     partsStatus.textContent = `${part.name} has no open holes.`;
@@ -2293,47 +3809,24 @@ function fillHolesInPart(part: PartEntry, selectedHole?: HoleFillSelection): voi
     return;
   }
 
-  const byStart = new Map<number, Array<{ a: number; b: number }>>();
-  for (const edge of boundary) {
-    const list = byStart.get(edge.a) ?? [];
-    list.push({ a: edge.a, b: edge.b });
-    byStart.set(edge.a, list);
-  }
+  let loopsToFill: number[][];
 
-  const unused = new Set(boundary.map((edge) => edgeKey(edge.a, edge.b)));
-  const loops: number[][] = [];
-
-  for (const edge of boundary) {
-    if (!unused.has(edgeKey(edge.a, edge.b))) continue;
-    const loop: number[] = [];
-    let current: { a: number; b: number } | null = { a: edge.a, b: edge.b };
-    let guard = 0;
-    while (current && guard < boundary.length + 1) {
-      guard += 1;
-      const key = edgeKey(current.a, current.b);
-      if (!unused.delete(key)) break;
-      loop.push(current.a);
-      const next: { a: number; b: number } | undefined = (
-        byStart.get(current.b) ?? []
-      ).find((candidate) => unused.has(edgeKey(candidate.a, candidate.b)));
-      current = next ?? null;
-    }
-    if (loop.length >= 3 && loop.length <= 64) loops.push(loop);
-  }
-
-  if (loops.length === 0) {
-    partsStatus.textContent = `${part.name}: found boundaries but no fillable loops.`;
-    if (selectedHole) {
-      showError(`${part.name} has no fillable open boundary loop.`);
+  if (bridgeEdges.length > 0) {
+    if (!selectedHole) {
+      partsStatus.textContent = `${part.name}: a bridge edge is active.`;
+      showError(
+        `A bridge edge is active on ${part.name}. Select a boundary edge on the hole side, then use Fill selected hole.`,
+      );
       return;
     }
-    showToast(`${part.name}: no fillable loops found.`, 'info');
-    return;
-  }
+    if (bridgeEdges.length > 1) {
+      partsStatus.textContent = `${part.name}: multiple bridge edges are active.`;
+      showError(
+        `Multiple bridge edges are active on ${part.name}. Clear them and bridge one hole at a time.`,
+      );
+      return;
+    }
 
-  let loopsToFill = loops;
-
-  if (selectedHole) {
     const selectedEdges = new Set<string>();
     for (const edge of selectedHole.edges) {
       selectedEdges.add(edgeKey(canonical[edge.a], canonical[edge.b]));
@@ -2343,30 +3836,129 @@ function fillHolesInPart(part: PartEntry, selectedHole?: HoleFillSelection): voi
       selectedVertices.add(canonical[vertex]);
     }
 
-    const matched = new Set<number>();
-    for (let index = 0; index < loops.length; index += 1) {
-      const loop = loops[index];
-      let hit = loop.some((vertex) => selectedVertices.has(vertex));
-      if (!hit && selectedEdges.size > 0) {
-        for (let i = 0; i < loop.length; i += 1) {
-          if (selectedEdges.has(edgeKey(loop[i], loop[(i + 1) % loop.length]))) {
-            hit = true;
-            break;
-          }
-        }
-      }
-      if (hit) matched.add(index);
-    }
+    const nonBridgeBoundary = boundary
+      .filter((edge) => !insertedBridgeKeys.has(edgeKey(edge.a, edge.b)))
+      .map((edge) => ({ a: edge.a, b: edge.b }));
+    const resolved = resolveBridgeLoop(
+      nonBridgeBoundary,
+      bridgeEdges[0],
+      selectedEdges,
+      selectedVertices,
+    );
 
-    if (matched.size === 0) {
-      partsStatus.textContent = `${part.name}: selection is not on an open boundary loop.`;
+    if (resolved.error || !resolved.loop) {
+      partsStatus.textContent = `${part.name}: the bridged hole could not be resolved.`;
+      showError(resolved.error ?? `The bridged hole on ${part.name} could not be resolved.`);
+      return;
+    }
+    if (resolved.loop.length < 3 || resolved.loop.length > 64) {
+      partsStatus.textContent = `${part.name}: the bridged loop has an unsupported size.`;
       showError(
-        `No fillable open boundary loop on ${part.name} contains the selected edge or vertex.`,
+        `The bridged loop on ${part.name} has ${resolved.loop.length} vertices; fill supports 3 to 64.`,
       );
       return;
     }
 
-    loopsToFill = loops.filter((_, index) => matched.has(index));
+    loopsToFill = [resolved.loop];
+  } else {
+    const byStart = new Map<number, Array<{ a: number; b: number }>>();
+    for (const edge of boundary) {
+      const list = byStart.get(edge.a) ?? [];
+      list.push({ a: edge.a, b: edge.b });
+      byStart.set(edge.a, list);
+    }
+
+    const unused = new Set(boundary.map((edge) => edgeKey(edge.a, edge.b)));
+    const loops: number[][] = [];
+
+    for (const edge of boundary) {
+      if (!unused.has(edgeKey(edge.a, edge.b))) continue;
+      const loop: number[] = [];
+      let current: { a: number; b: number } | null = { a: edge.a, b: edge.b };
+      let guard = 0;
+      while (current && guard < boundary.length + 1) {
+        guard += 1;
+        const key = edgeKey(current.a, current.b);
+        if (!unused.delete(key)) break;
+        loop.push(current.a);
+        const next: { a: number; b: number } | undefined = (
+          byStart.get(current.b) ?? []
+        ).find((candidate) => unused.has(edgeKey(candidate.a, candidate.b)));
+        current = next ?? null;
+      }
+      if (loop.length >= 3 && loop.length <= 64) loops.push(loop);
+    }
+
+    if (loops.length === 0) {
+      partsStatus.textContent = `${part.name}: found boundaries but no fillable loops.`;
+      if (selectedHole) {
+        showError(`${part.name} has no fillable open boundary loop.`);
+        return;
+      }
+      showToast(`${part.name}: no fillable loops found.`, 'info');
+      return;
+    }
+
+    loopsToFill = loops;
+
+    if (selectedHole) {
+      const selectedEdges = new Set<string>();
+      for (const edge of selectedHole.edges) {
+        selectedEdges.add(edgeKey(canonical[edge.a], canonical[edge.b]));
+      }
+      const selectedVertices = new Set<number>();
+      for (const vertex of selectedHole.vertices) {
+        selectedVertices.add(canonical[vertex]);
+      }
+
+      const matched = new Set<number>();
+      for (let index = 0; index < loops.length; index += 1) {
+        const loop = loops[index];
+        let hit = loop.some((vertex) => selectedVertices.has(vertex));
+        if (!hit && selectedEdges.size > 0) {
+          for (let i = 0; i < loop.length; i += 1) {
+            if (selectedEdges.has(edgeKey(loop[i], loop[(i + 1) % loop.length]))) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (hit) matched.add(index);
+      }
+
+      if (matched.size === 0) {
+        partsStatus.textContent = `${part.name}: selection is not on an open boundary loop.`;
+        showError(
+          `No fillable open boundary loop on ${part.name} contains the selected edge or vertex.`,
+        );
+        return;
+      }
+
+      loopsToFill = loops.filter((_, index) => matched.has(index));
+    }
+  }
+
+  let fillFace = -1;
+  if (selectedHole) {
+    for (const edge of selectedHole.edges) {
+      const entry = edgeMap.get(edgeKey(canonical[edge.a], canonical[edge.b]));
+      if (entry && entry.face >= 0) {
+        fillFace = entry.face;
+        break;
+      }
+    }
+  }
+  if (fillFace < 0) {
+    for (const loop of loopsToFill) {
+      for (let i = 0; i < loop.length; i += 1) {
+        const entry = edgeMap.get(edgeKey(loop[i], loop[(i + 1) % loop.length]));
+        if (entry && entry.face >= 0) {
+          fillFace = entry.face;
+          break;
+        }
+      }
+      if (fillFace >= 0) break;
+    }
   }
 
   const newIndices: number[] = [];
@@ -2457,12 +4049,15 @@ function fillHolesInPart(part: PartEntry, selectedHole?: HoleFillSelection): voi
   const combined = new Constructor(index.count + newIndices.length);
   combined.set(oldArray as unknown as Float32Array, 0);
   combined.set(newIndices, index.count);
+  const originalIndexCount = index.count;
   geometry.setIndex(new THREE.BufferAttribute(combined, 1));
   geometry.computeVertexNormals();
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
+  clearBridgeEdges(part.mesh);
   rebuildParts();
+  assignFillGroup(part, originalIndexCount, newIndices.length, fillFace);
 
   if (selectedHole) clearSelection();
 
@@ -3162,7 +4757,10 @@ fillHolesButton.addEventListener('click', () => {
   const part = activePart();
   if (part) fillHolesInPart(part);
 });
+removeCenterCapsButton.addEventListener('click', removeCenterlineCaps);
 fillSelectedHoleButton.addEventListener('click', fillSelectedHole);
+bridgeEdgeButton.addEventListener('click', bridgeSelectedVertices);
+createKnifeEdgeButton.addEventListener('click', cutKnifeEdge);
 moveTargetSelect.addEventListener('change', () => {
   moveTargetId = moveTargetSelect.value || null;
   updateSelectionUi();
@@ -3211,6 +4809,12 @@ frameButton.addEventListener('click', () => {
 downloadSceneButton.addEventListener('click', downloadScene);
 
 toggleWireframe.addEventListener('change', applyWireframe);
+
+toggleFrontSurface.addEventListener('change', applyWireframeDepth);
+
+toggleSolid.addEventListener('change', () => {
+  modelSlot.visible = toggleSolid.checked;
+});
 
 toggleAutorotate.addEventListener('change', () => {
   controls.autoRotate = toggleAutorotate.checked;

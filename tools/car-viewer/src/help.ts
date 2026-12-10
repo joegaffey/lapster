@@ -73,11 +73,19 @@ export const HELP_SECTIONS: HelpSection[] = [
       },
       {
         term: 'Delete selected',
-        text: 'Remove the selected faces from their mesh. Save a scene version to keep it.',
+        text: 'Remove the selected faces from their mesh. In vertex mode it removes every face touching a selected vertex, leaving a hole. Save a scene version to keep it.',
       },
       {
         term: 'Fill selected hole',
         text: 'Fill only the open boundary loop containing the selected edge or vertex on the active part. Select an edge or vertex on the boundary first; it makes no change if the selection is not on an open boundary.',
+      },
+      {
+        term: 'Bridge edge',
+        text: 'Select exactly two vertices that lie on open boundary edges of the active part to draw a temporary bridge between them. A hole crossing the centerline shows as an open half-hole on Body_+X or Body_-X; bridging its two boundary vertices closes it into a fillable loop. Then select a boundary edge on the hole side and click Fill selected hole. The bridge is only a guide: it is not saved as mesh geometry and is removed when the fill succeeds. Mirror the filled half to the other side when done.',
+      },
+      {
+        term: 'Knife edge',
+        text: 'Cut the surface faces traversed by the line between exactly two selected vertices on the active part. The guide is removed after the cut, the selection is cleared, and the resulting cut faces stay selectable for Delete selected.',
       },
     ],
   },
@@ -88,7 +96,7 @@ export const HELP_SECTIONS: HelpSection[] = [
     entries: [
       {
         term: 'Select / Move / Rotate / Scale',
-        text: 'Switch transform mode. Move, Rotate and Scale attach a gizmo to the active part.',
+        text: 'Switch transform mode. Move with selected vertices on the active part moves only those vertices; otherwise Move, Rotate and Scale attach a gizmo to the active part.',
       },
       {
         term: 'Snap',
@@ -148,6 +156,10 @@ export const HELP_SECTIONS: HelpSection[] = [
         text: 'Triangulate open boundary loops on the active part.',
       },
       {
+        term: 'Remove center caps',
+        text: 'Delete only the flat triangles lying on the centerline (x = 0) from visible Body_+X/Body_-X parts, leaving the halves open at the seam. Uses a tight ~0.1 mm world-space tolerance and refuses to remove a part entirely.',
+      },
+      {
         term: 'Use as wheel master',
         text: 'Replace the other wheel parts with the active wheel’s geometry.',
       },
@@ -183,7 +195,18 @@ export const HELP_SECTIONS: HelpSection[] = [
     title: 'View',
     intro: 'Display options that do not change the model.',
     entries: [
-      { term: 'Wireframe', text: 'Draw mesh edges over the model. Keyboard: W.' },
+      {
+        term: 'Show solid',
+        text: 'Show or hide the solid model geometry. Turning it off leaves the wireframe overlay visible on its own.',
+      },
+      {
+        term: 'Wireframe overlay',
+        text: 'Draw every triangle edge of the visible parts over the model, including while the solid is hidden. Keyboard: W.',
+      },
+      {
+        term: 'Front surface only',
+        text: 'When on (default), the wireframe overlay is depth-tested against the solid so only front-facing, visible edges show. Turn it off for an X-ray overlay that draws every edge through the model.',
+      },
       { term: 'Auto-rotate', text: 'Slowly orbit the camera around the model.' },
       { term: 'Ground grid', text: 'Show the ground grid; it scales with the model.' },
       { term: 'Bounding box', text: 'Show the model’s world-space bounds.' },
@@ -197,7 +220,7 @@ export const HELP_SECTIONS: HelpSection[] = [
     intro: 'Keyboard and pointer shortcuts.',
     entries: [
       { term: 'F', text: 'Frame the selection, the active part, or the whole model.' },
-      { term: 'W', text: 'Toggle wireframe.' },
+      { term: 'W', text: 'Toggle the wireframe overlay.' },
       { term: 'Ctrl / Cmd + Z', text: 'Undo the last part transform.' },
       { term: 'Orbit', text: 'Drag with the left mouse button.' },
       { term: 'Zoom', text: 'Scroll the wheel; zoom follows the cursor.' },
