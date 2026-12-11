@@ -12,591 +12,696 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <canvas id="viewport" aria-label="3D car model preview"></canvas>
-
-    <header class="topbar">
+    <header class="topbar" role="banner">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <h1>Car Model Lab</h1>
       </div>
       <button
-        id="help-open"
-        class="help-open"
+        id="parts-toggle"
+        class="button ghost panel-toggle parts-toggle"
         type="button"
-        title="Open controls and shortcuts help"
-        aria-label="Open controls and shortcuts help"
+        aria-controls="outliner"
+        aria-expanded="false"
+        title="Open the parts drawer"
       >
-        ? Help
+        Parts
       </button>
+      <div class="topbar-actions">
+        <label class="button primary" for="model-file" title="Load a .glb or .gltf model from disk">
+          Load GLB
+        </label>
+        <input
+          id="model-file"
+          class="visually-hidden"
+          type="file"
+          accept=".glb,.gltf"
+          title="Choose a model file"
+          aria-label="Choose a model file"
+        />
+        <button id="frame-button" class="button ghost" type="button" title="Frame the whole model in view (F)">
+          Frame
+        </button>
+        <button
+          id="save-parts-version"
+          class="button primary"
+          type="button"
+          disabled
+          title="Save all parts, including hidden ones, as a new version"
+        >
+          Save scene version
+        </button>
+        <button
+          id="download-scene"
+          class="button ghost"
+          type="button"
+          disabled
+          title="Download the complete current scene as GLB"
+        >
+          Download GLB
+        </button>
+      </div>
+      <div class="topbar-actions topbar-right">
+        <button
+          id="versions-toggle"
+          class="button ghost panel-toggle"
+          type="button"
+          aria-controls="versions"
+          aria-expanded="false"
+          title="Open the versions drawer"
+        >
+          Versions
+        </button>
+        <button
+          id="view-toggle"
+          class="button ghost panel-toggle"
+          type="button"
+          aria-controls="view"
+          aria-expanded="false"
+          title="Open the view options"
+        >
+          View
+        </button>
+        <button
+          id="help-open"
+          class="help-open"
+          type="button"
+          title="Open controls and shortcuts help"
+          aria-label="Open controls and shortcuts help"
+        >
+          ? Help
+        </button>
+      </div>
     </header>
 
-    <aside class="panel" aria-label="Model controls">
-      <details class="section" id="model" open>
-        <summary class="section-summary" title="Model: load, frame and inspect the model">
-          <span class="section-title">Model</span>
-          <button
-            class="section-help"
-            type="button"
-            data-help-section="model"
-            title="Show help for Model"
-            aria-label="Show help for Model"
-          >
-            ?
-          </button>
-        </summary>
-        <div class="section-body">
-          <div class="row">
-            <label class="button primary" for="model-file" title="Load a .glb or .gltf model from disk">
-              Load GLB
-            </label>
-            <button id="frame-button" class="button ghost" type="button" title="Frame the whole model in view (F)">
-              Frame
-            </button>
-          </div>
-          <input
-            id="model-file"
-            class="visually-hidden"
-            type="file"
-            accept=".glb,.gltf"
-            title="Choose a model file"
-            aria-label="Choose a model file"
-          />
-          <p id="file-name" class="file-name">No model loaded</p>
-          <div class="row">
+    <div class="workspace">
+      <aside id="outliner" class="outliner" aria-label="Parts outliner">
+        <div class="column-head" id="outliner-head">
+          <h2 class="column-title">Parts</h2>
+          <div class="outliner-head-actions">
             <button
-              id="download-scene"
-              class="button ghost"
+              class="section-help outliner-help"
               type="button"
-              disabled
-              title="Download the complete current scene as GLB"
+              data-help-section="parts"
+              title="Show help for Parts"
+              aria-label="Show help for Parts"
             >
-              Download GLB
+              ?
             </button>
-          </div>
-          <details class="subsection">
-            <summary class="subsection-summary" title="Model details: file, meshes and size">Model details</summary>
-            <dl class="stats">
-              <div><dt>File</dt><dd id="stat-file-size">—</dd></div>
-              <div><dt>Meshes</dt><dd id="stat-meshes">—</dd></div>
-              <div><dt>Triangles</dt><dd id="stat-triangles">—</dd></div>
-              <div><dt>Materials</dt><dd id="stat-materials">—</dd></div>
-              <div class="stat-wide"><dt>Size (L × W × H)</dt><dd id="stat-size">—</dd></div>
-            </dl>
-          </details>
-          <details class="subsection">
-            <summary class="subsection-summary" title="Import orientation: up axis and flip">Import orientation</summary>
-            <label class="field">
-              <span>Up axis</span>
-              <select id="up-axis" title="Source file up axis" aria-label="Source file up axis">
-                <option value="y">Y up (glTF)</option>
-                <option value="z">Z up (Blender)</option>
-              </select>
-            </label>
-            <label class="toggle">
-              <input
-                id="toggle-flip"
-                type="checkbox"
-                title="Rotate the imported model 180°"
-              />
-              Flip 180°
-            </label>
-            <p class="hint">Ground contact is snapped to Y = 0 in metres.</p>
-          </details>
-        </div>
-      </details>
-
-      <details class="section" id="select">
-        <summary class="section-summary" title="Select: pick faces, edges or vertices">
-          <span class="section-title">Select</span>
-          <button
-            class="section-help"
-            type="button"
-            data-help-section="select"
-            title="Show help for Select"
-            aria-label="Show help for Select"
-          >
-            ?
-          </button>
-        </summary>
-        <div class="section-body">
-          <div class="segmented" role="group" aria-label="Selection mode">
+            <span
+              id="outliner-count"
+              class="outliner-count"
+              aria-live="polite"
+            >0 parts</span>
             <button
-              class="segment active"
-              data-select-mode="face"
+              id="outliner-toggle"
+              class="outliner-toggle"
               type="button"
-              title="Select faces"
-            >
-              Face
-            </button>
-            <button class="segment" data-select-mode="edge" type="button" title="Select edges">
-              Edge
-            </button>
-            <button class="segment" data-select-mode="vertex" type="button" title="Select vertices">
-              Vert
-            </button>
-          </div>
-          <label class="toggle">
-            <input
-              id="toggle-select"
-              type="checkbox"
-              checked
-              title="When on, clicking a selected element deselects it"
-            />
-            Click toggles selection
-          </label>
-          <div class="row">
+              aria-controls="outliner-body"
+              aria-expanded="true"
+              title="Collapse parts list"
+              aria-label="Collapse parts list"
+            ></button>
             <button
-              id="select-all"
-              class="button ghost"
+              id="parts-close"
+              class="drawer-close parts-close"
               type="button"
-              title="Select every face on the active part"
+              title="Close parts"
+              aria-label="Close parts"
             >
-              All faces
-            </button>
-            <button
-              id="select-clear"
-              class="button ghost"
-              type="button"
-              title="Clear the current selection"
-            >
-              Clear
-            </button>
-          </div>
-          <div class="row">
-            <button
-              id="select-undercarriage"
-              class="button ghost"
-              type="button"
-              title="Select the lower, downward-facing body faces on both sides"
-            >
-              Undercarriage
-            </button>
-          </div>
-          <p id="selection-status" class="hint">Click the model. Shift-click adds.</p>
-          <div class="row">
-            <button
-              id="separate-selected"
-              class="button primary"
-              type="button"
-              disabled
-              title="Separate the selected faces into a new part"
-            >
-              Separate
-            </button>
-            <button
-              id="send-selection"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Send the current selection to the agent"
-            >
-              Send to agent
-            </button>
-          </div>
-          <div class="row">
-            <button
-              id="delete-selected"
-              class="button danger"
-              type="button"
-              disabled
-              title="Delete the selected faces; in vertex mode, remove every face touching a selected vertex"
-              aria-label="Delete the selected faces; in vertex mode, remove every face touching a selected vertex"
-            >
-              Delete selected
-            </button>
-          </div>
-          <div class="row">
-            <button
-              id="fill-selected-hole"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Fill the open boundary loop containing the selected edge or vertex on the active part"
-              aria-label="Fill the open boundary loop containing the selected edge or vertex on the active part"
-            >
-              Fill selected hole
-            </button>
-          </div>
-          <div class="row">
-            <button
-              id="bridge-edge"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Connect two open-boundary vertices so the half-hole becomes a fillable loop"
-              aria-label="Connect two open-boundary vertices so the half-hole becomes a fillable loop"
-            >
-              Bridge edge
-            </button>
-          </div>
-          <div class="row">
-            <button
-              id="create-knife-edge"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Cut the surface faces between exactly two selected vertices on the active part"
-              aria-label="Cut the surface faces between exactly two selected vertices on the active part"
-            >
-              Knife edge
+              ×
             </button>
           </div>
         </div>
-      </details>
-
-      <details class="section" id="parts" open>
-        <summary class="section-summary" title="Parts: transform, organise and save the scene">
-          <span class="section-title">Parts</span>
-          <button
-            class="section-help"
-            type="button"
-            data-help-section="parts"
-            title="Show help for Parts"
-            aria-label="Show help for Parts"
-          >
-            ?
-          </button>
-        </summary>
-        <div class="section-body">
-          <div class="segmented transform-modes" role="group" aria-label="Transform mode">
-            <button
-              class="segment active"
-              data-transform="select"
-              type="button"
-              title="Select mode"
-            >
-              Select
-            </button>
-            <button
-              class="segment"
-              data-transform="translate"
-              type="button"
-              title="Move mode: moves selected vertices on the active part, otherwise moves the part"
-            >
-              Move
-            </button>
-            <button class="segment" data-transform="rotate" type="button" title="Rotate mode">
-              Rotate
-            </button>
-            <button class="segment" data-transform="scale" type="button" title="Scale mode">
-              Scale
-            </button>
-          </div>
-          <label class="toggle">
-            <input
-              id="transform-snap"
-              type="checkbox"
-              checked
-              title="Snap moves, rotations and scale"
-            />
-            Snap
-          </label>
-          <label class="toggle">
-            <input
-              id="transform-local"
-              type="checkbox"
-              title="Transform along the part's local axes"
-            />
-            Local space
-          </label>
-          <div class="row">
-            <button
-              id="transform-undo"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Undo the last part transform (Ctrl/Cmd+Z)"
-            >
-              Undo transform
-            </button>
-          </div>
-          <div class="row">
-            <button
-              id="focus-part"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Frame the active part"
-            >
-              Focus
-            </button>
-            <button
-              id="solo-part"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Show only the active part"
-            >
-              Solo
-            </button>
-            <button
-              id="show-all-parts"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Show every part"
-            >
-              Show all
-            </button>
-          </div>
-          <div class="row">
-            <button
-              id="save-parts-version"
-              class="button primary"
-              type="button"
-              disabled
-              title="Save all parts, including hidden ones, as a new version"
-            >
-              Save scene version
-            </button>
-          </div>
+        <div id="outliner-body" class="column-body">
           <ul id="part-list" class="part-list">
             <li class="version-empty">No parts loaded.</li>
           </ul>
-          <p id="parts-status" class="hint">Separate a selection to create a part.</p>
-          <details class="subsection">
-            <summary class="subsection-summary" title="Advanced: move and organise parts">Advanced</summary>
-            <div class="row move-row">
-              <select
-                id="move-target"
-                class="part-target"
-                aria-label="Move selected to part"
-                title="Choose the part to move selected faces into"
-              ></select>
-              <button
-                id="move-selected"
-                class="button ghost"
-                type="button"
-                disabled
-                title="Move selected faces into the chosen part"
-              >
-                Move selected
-              </button>
-            </div>
-            <label class="field">
-              <span>Edit side</span>
-              <select
-                id="work-side"
-                title="Choose which half to edit"
-                aria-label="Choose which half to edit"
-              >
-                <option value="+x">+X side</option>
-                <option value="-x">-X side</option>
-              </select>
+        </div>
+      </aside>
+
+      <main class="stage">
+        <canvas id="viewport" aria-label="3D car model preview"></canvas>
+
+        <div id="empty" class="empty">
+          <div class="empty-card">
+            <div class="empty-icon" aria-hidden="true"></div>
+            <h2>Drop a car model</h2>
+            <p>GLB recommended. Embedded glTF, Draco and meshopt are supported.</p>
+            <label class="button primary" for="model-file" title="Choose a model file" aria-label="Choose a model file">
+              Choose a file
             </label>
-            <label class="toggle">
-              <input
-                id="work-half"
-                type="checkbox"
-                title="Hide the opposite side and edit one half"
-              />
-              Work on selected half (hide other)
-            </label>
-            <div class="row">
+            <p class="empty-hint">Saved server-side · versioned · undoable</p>
+          </div>
+        </div>
+      </main>
+
+      <aside class="inspector" aria-label="Model controls">
+        <div class="inspector-scroll">
+          <details class="section" id="model" open>
+            <summary class="section-summary" title="Model: load, frame and inspect the model">
+              <span class="section-title">Model</span>
               <button
-                id="complete-mirror"
-                class="button primary"
+                class="section-help"
                 type="button"
-                disabled
-                title="Mirror the edited half onto the other side"
+                data-help-section="model"
+                title="Show help for Model"
+                aria-label="Show help for Model"
               >
-                Complete mirror
+                ?
               </button>
+            </summary>
+            <div class="section-body">
+              <p id="file-name" class="file-name">No model loaded</p>
+              <details class="subsection">
+                <summary class="subsection-summary" title="Model details: file, meshes and size">Model details</summary>
+                <dl class="stats">
+                  <div><dt>File</dt><dd id="stat-file-size">—</dd></div>
+                  <div><dt>Meshes</dt><dd id="stat-meshes">—</dd></div>
+                  <div><dt>Triangles</dt><dd id="stat-triangles">—</dd></div>
+                  <div><dt>Materials</dt><dd id="stat-materials">—</dd></div>
+                  <div class="stat-wide"><dt>Size (L × W × H)</dt><dd id="stat-size">—</dd></div>
+                </dl>
+              </details>
+              <details class="subsection">
+                <summary class="subsection-summary" title="Import orientation: up axis and flip">Import orientation</summary>
+                <label class="field">
+                  <span>Up axis</span>
+                  <select id="up-axis" title="Source file up axis" aria-label="Source file up axis">
+                    <option value="y">Y up (glTF)</option>
+                    <option value="z">Z up (Blender)</option>
+                  </select>
+                </label>
+                <label class="toggle">
+                  <input
+                    id="toggle-flip"
+                    type="checkbox"
+                    title="Rotate the imported model 180°"
+                  />
+                  Flip 180°
+                </label>
+                <p class="hint">Ground contact is snapped to Y = 0 in metres.</p>
+              </details>
             </div>
-            <div class="row">
+          </details>
+
+          <details class="section" id="select">
+            <summary class="section-summary" title="Select: pick faces, edges or vertices">
+              <span class="section-title">Select</span>
               <button
-                id="separate-wheels"
-                class="button ghost"
+                class="section-help"
                 type="button"
-                title="Detect and split the wheels into their own parts"
+                data-help-section="select"
+                title="Show help for Select"
+                aria-label="Show help for Select"
               >
-                Separate wheels
+                ?
               </button>
+            </summary>
+            <div class="section-body">
+              <div class="segmented" role="group" aria-label="Selection mode">
+                <button
+                  class="segment active"
+                  data-select-mode="face"
+                  type="button"
+                  title="Select faces"
+                >
+                  Face
+                </button>
+                <button class="segment" data-select-mode="edge" type="button" title="Select edges">
+                  Edge
+                </button>
+                <button class="segment" data-select-mode="vertex" type="button" title="Select vertices">
+                  Vert
+                </button>
+              </div>
+              <label class="toggle">
+                <input
+                  id="toggle-select"
+                  type="checkbox"
+                  checked
+                  title="When on, clicking a selected element deselects it"
+                />
+                Click toggles selection
+              </label>
+              <div class="row">
+                <button
+                  id="select-all"
+                  class="button ghost"
+                  type="button"
+                  title="Select every face on the active part"
+                >
+                  All faces
+                </button>
+                <button
+                  id="select-clear"
+                  class="button ghost"
+                  type="button"
+                  title="Clear the current selection"
+                >
+                  Clear
+                </button>
+              </div>
+              <div class="row">
+                <button
+                  id="select-undercarriage"
+                  class="button ghost"
+                  type="button"
+                  title="Select the lower, downward-facing body faces on both sides"
+                >
+                  Undercarriage
+                </button>
+              </div>
+              <div class="row">
+                <button
+                  id="separate-selected"
+                  class="button primary"
+                  type="button"
+                  disabled
+                  title="Separate the selected faces into a new part"
+                >
+                  Separate
+                </button>
+                <button
+                  id="send-selection"
+                  class="button ghost"
+                  type="button"
+                  disabled
+                  title="Send the current selection to the agent"
+                >
+                  Send to agent
+                </button>
+              </div>
+              <div class="row">
+                <button
+                  id="delete-selected"
+                  class="button danger"
+                  type="button"
+                  disabled
+                  title="Delete the selected faces; in vertex mode, remove every face touching a selected vertex"
+                  aria-label="Delete the selected faces; in vertex mode, remove every face touching a selected vertex"
+                >
+                  Delete selected
+                </button>
+              </div>
+              <div class="row">
+                <button
+                  id="fill-selected-hole"
+                  class="button ghost"
+                  type="button"
+                  disabled
+                  title="Fill the open boundary loop containing the selected edge or vertex on the active part"
+                  aria-label="Fill the open boundary loop containing the selected edge or vertex on the active part"
+                >
+                  Fill selected hole
+                </button>
+              </div>
+              <div class="row">
+                <button
+                  id="bridge-edge"
+                  class="button ghost"
+                  type="button"
+                  disabled
+                  title="Connect two open-boundary vertices so the half-hole becomes a fillable loop"
+                  aria-label="Connect two open-boundary vertices so the half-hole becomes a fillable loop"
+                >
+                  Bridge edge
+                </button>
+              </div>
+              <div class="row">
+                <button
+                  id="create-knife-edge"
+                  class="button ghost"
+                  type="button"
+                  disabled
+                  title="Cut the surface faces between exactly two selected vertices on the active part"
+                  aria-label="Cut the surface faces between exactly two selected vertices on the active part"
+                >
+                  Knife edge
+                </button>
+              </div>
             </div>
-            <div class="row">
+          </details>
+
+          <details class="section" id="parts" open>
+            <summary class="section-summary" title="Parts: transform, organise and save the scene">
+              <span class="section-title">Parts</span>
               <button
-                id="fill-holes"
-                class="button ghost"
+                class="section-help"
                 type="button"
-                disabled
-                title="Fill open boundary holes on the active part"
+                data-help-section="parts"
+                title="Show help for Parts"
+                aria-label="Show help for Parts"
               >
-                Fill holes (active)
+                ?
               </button>
-            </div>
-            <div class="row">
-              <button
-                id="remove-center-caps"
-                class="button ghost"
-                type="button"
-                disabled
-                title="Remove faces lying entirely on the centerline from Body_+X/Body_-X."
-                aria-label="Remove faces lying entirely on the centerline from Body_+X/Body_-X."
-              >
-                Remove center caps
-              </button>
-            </div>
-            <div class="row">
-              <button
-                id="wheel-master"
-                class="button ghost"
-                type="button"
-                disabled
-                title="Replace the other wheels with the active wheel"
-              >
-                Use as wheel master
-              </button>
+            </summary>
+            <div class="section-body">
+              <div class="segmented transform-modes" role="group" aria-label="Transform mode">
+                <button
+                  class="segment active"
+                  data-transform="select"
+                  type="button"
+                  title="Select mode"
+                >
+                  Select
+                </button>
+                <button
+                  class="segment"
+                  data-transform="translate"
+                  type="button"
+                  title="Move mode: moves selected vertices on the active part, otherwise moves the part"
+                >
+                  Move
+                </button>
+                <button class="segment" data-transform="rotate" type="button" title="Rotate mode">
+                  Rotate
+                </button>
+                <button class="segment" data-transform="scale" type="button" title="Scale mode">
+                  Scale
+                </button>
+              </div>
+              <label class="toggle">
+                <input
+                  id="transform-snap"
+                  type="checkbox"
+                  checked
+                  title="Snap moves, rotations and scale"
+                />
+                Snap
+              </label>
+              <label class="toggle">
+                <input
+                  id="transform-local"
+                  type="checkbox"
+                  title="Transform along the part's local axes"
+                />
+                Local space
+              </label>
+              <div class="row">
+                <button
+                  id="transform-undo"
+                  class="button ghost"
+                  type="button"
+                  disabled
+                  title="Undo the last part transform (Ctrl/Cmd+Z)"
+                >
+                  Undo transform
+                </button>
+              </div>
+              <div class="row">
+                <button
+                  id="focus-part"
+                  class="button ghost"
+                  type="button"
+                  disabled
+                  title="Frame the active part"
+                >
+                  Focus
+                </button>
+                <button
+                  id="solo-part"
+                  class="button ghost"
+                  type="button"
+                  disabled
+                  title="Show only the active part"
+                >
+                  Solo
+                </button>
+                <button
+                  id="show-all-parts"
+                  class="button ghost"
+                  type="button"
+                  disabled
+                  title="Show every part"
+                >
+                  Show all
+                </button>
+              </div>
+              <div class="symmetry-group" role="group" aria-label="Symmetry">
+                <p class="group-title">Symmetry</p>
+                <label class="field">
+                  <span>Edit side</span>
+                  <select
+                    id="work-side"
+                    title="Choose which half to edit"
+                    aria-label="Choose which half to edit"
+                  >
+                    <option value="+x">+X side</option>
+                    <option value="-x">-X side</option>
+                  </select>
+                </label>
+                <label class="toggle">
+                  <input
+                    id="work-half"
+                    type="checkbox"
+                    title="Hide the opposite side and edit one half"
+                  />
+                  Work on selected half (hide other)
+                </label>
+                <div class="row">
+                  <button
+                    id="complete-mirror"
+                    class="button primary"
+                    type="button"
+                    disabled
+                    title="Mirror the edited half onto the other side"
+                  >
+                    Complete mirror
+                  </button>
+                </div>
+              </div>
+              <details class="subsection">
+                <summary class="subsection-summary" title="Advanced: specialised part tools">Advanced</summary>
+                <div class="row move-row">
+                  <select
+                    id="move-target"
+                    class="part-target"
+                    aria-label="Move selected to part"
+                    title="Choose the part to move selected faces into"
+                  ></select>
+                  <button
+                    id="move-selected"
+                    class="button ghost"
+                    type="button"
+                    disabled
+                    title="Move selected faces into the chosen part"
+                  >
+                    Move selected
+                  </button>
+                </div>
+                <div class="row">
+                  <button
+                    id="separate-wheels"
+                    class="button ghost"
+                    type="button"
+                    title="Detect and split the wheels into their own parts"
+                  >
+                    Separate wheels
+                  </button>
+                </div>
+                <div class="row">
+                  <button
+                    id="fill-holes"
+                    class="button ghost"
+                    type="button"
+                    disabled
+                    title="Fill open boundary holes on the active part"
+                  >
+                    Fill holes (active)
+                  </button>
+                </div>
+                <div class="row">
+                  <button
+                    id="remove-center-caps"
+                    class="button ghost"
+                    type="button"
+                    disabled
+                    title="Remove faces lying entirely on the centerline from Body_+X/Body_-X."
+                    aria-label="Remove faces lying entirely on the centerline from Body_+X/Body_-X."
+                  >
+                    Remove center caps
+                  </button>
+                </div>
+                <div class="row">
+                  <button
+                    id="wheel-master"
+                    class="button ghost"
+                    type="button"
+                    disabled
+                    title="Replace the other wheels with the active wheel"
+                  >
+                    Use as wheel master
+                  </button>
+                </div>
+              </details>
             </div>
           </details>
         </div>
-      </details>
+      </aside>
+    </div>
 
-      <details class="section" id="versions">
-        <summary class="section-summary" title="Versions: inspect and restore saved versions">
-          <span class="section-title">Versions</span>
+    <aside id="versions" class="drawer" aria-label="Versions" aria-hidden="true">
+      <div class="drawer-head">
+        <h2 class="drawer-title">Versions</h2>
+        <button
+          class="section-help"
+          type="button"
+          data-help-section="versions"
+          title="Show help for Versions"
+          aria-label="Show help for Versions"
+        >
+          ?
+        </button>
+        <button
+          id="versions-close"
+          class="drawer-close"
+          type="button"
+          title="Close versions"
+          aria-label="Close versions"
+        >
+          ×
+        </button>
+      </div>
+      <div class="drawer-body">
+        <div class="row">
           <button
-            class="section-help"
+            id="undo-version"
+            class="button ghost"
             type="button"
-            data-help-section="versions"
-            title="Show help for Versions"
-            aria-label="Show help for Versions"
+            disabled
+            title="Revert to the previous server version"
           >
-            ?
+            Undo
           </button>
-        </summary>
-        <div class="section-body">
-          <div class="row">
-            <button
-              id="undo-version"
-              class="button ghost"
-              type="button"
-              disabled
-              title="Revert to the previous server version"
-            >
-              Undo
-            </button>
-            <button
-              id="refresh-versions"
-              class="button ghost"
-              type="button"
-              title="Reload versions and the current model"
-            >
-              Refresh
-            </button>
-          </div>
-          <p id="server-status" class="hint">No server model.</p>
-          <ol id="version-list" class="version-list" aria-label="Model versions">
-            <li class="version-empty">Upload a GLB to start.</li>
-          </ol>
-          <p class="hint">Prompts go in chat. Each processed result appears here as a version.</p>
-        </div>
-      </details>
-
-      <details class="section" id="view">
-        <summary class="section-summary" title="View: display-only options">
-          <span class="section-title">View</span>
           <button
-            class="section-help"
+            id="refresh-versions"
+            class="button ghost"
             type="button"
-            data-help-section="view"
-            title="Show help for View"
-            aria-label="Show help for View"
+            title="Reload versions and the current model"
           >
-            ?
+            Refresh
           </button>
-        </summary>
-        <div class="section-body">
-          <label class="toggle">
-            <input
-              id="toggle-solid"
-              type="checkbox"
-              checked
-              title="Show the solid model geometry"
-              aria-label="Show solid model"
-            />
-            Show solid
-          </label>
-          <label class="toggle">
-            <input
-              id="toggle-wireframe"
-              type="checkbox"
-              title="Draw every triangle edge over the model (W)"
-              aria-label="Wireframe overlay"
-            />
-            Wireframe overlay
-          </label>
-          <label class="toggle">
-            <input
-              id="toggle-front-surface"
-              type="checkbox"
-              checked
-              title="Depth-test the wireframe against the solid so only front-facing edges show"
-              aria-label="Front surface only wireframe"
-            />
-            Front surface only
-          </label>
-          <label class="toggle">
-            <input
-              id="toggle-autorotate"
-              type="checkbox"
-              title="Slowly orbit the camera around the model"
-            />
-            Auto-rotate
-          </label>
-          <label class="toggle">
-            <input
-              id="toggle-grid"
-              type="checkbox"
-              checked
-              title="Show the ground grid"
-            />
-            Ground grid
-          </label>
-          <label class="toggle">
-            <input
-              id="toggle-bounds"
-              type="checkbox"
-              title="Show the model's world-space bounds"
-            />
-            Bounding box
-          </label>
-          <label class="toggle">
-            <input
-              id="toggle-axes"
-              type="checkbox"
-              title="Show X (red), Y (green) and Z (blue) axes"
-            />
-            Axes (X red · Y green · Z blue)
-          </label>
-          <label class="slider">
-            <span>Exposure</span>
-            <input
-              id="exposure"
-              type="range"
-              min="0.3"
-              max="2"
-              step="0.05"
-              value="1"
-              title="Tone-mapping exposure"
-              aria-label="Exposure"
-            />
-            <output id="exposure-value">1.00</output>
-          </label>
         </div>
-      </details>
+        <p id="server-status" class="hint">No server model.</p>
+        <ol id="version-list" class="version-list" aria-label="Model versions">
+          <li class="version-empty">Upload a GLB to start.</li>
+        </ol>
+        <p class="hint">Prompts go in chat. Each processed result appears here as a version.</p>
+      </div>
     </aside>
 
-    <div id="empty" class="empty">
-      <div class="empty-card">
-        <div class="empty-icon" aria-hidden="true"></div>
-        <h2>Drop a car model</h2>
-        <p>GLB recommended. Embedded glTF, Draco and meshopt are supported.</p>
-        <label class="button primary" for="model-file" title="Choose a model file" aria-label="Choose a model file">
-          Choose a file
+    <div id="view" class="popover" aria-label="View: display-only options" aria-hidden="true">
+      <div class="popover-head">
+        <h2 class="popover-title">View</h2>
+        <button
+          class="section-help"
+          type="button"
+          data-help-section="view"
+          title="Show help for View"
+          aria-label="Show help for View"
+        >
+          ?
+        </button>
+        <button
+          id="view-close"
+          class="drawer-close"
+          type="button"
+          title="Close view options"
+          aria-label="Close view options"
+        >
+          ×
+        </button>
+      </div>
+      <div class="popover-body">
+        <label class="toggle">
+          <input
+            id="toggle-solid"
+            type="checkbox"
+            checked
+            title="Show the solid model geometry"
+            aria-label="Show solid model"
+          />
+          Show solid
         </label>
-        <p class="empty-hint">Saved server-side · versioned · undoable</p>
+        <label class="toggle">
+          <input
+            id="toggle-wireframe"
+            type="checkbox"
+            title="Draw every triangle edge over the model (W)"
+            aria-label="Wireframe overlay"
+          />
+          Wireframe overlay
+        </label>
+        <label class="toggle">
+          <input
+            id="toggle-front-surface"
+            type="checkbox"
+            checked
+            title="Depth-test the wireframe against the solid so only front-facing edges show"
+            aria-label="Front surface only wireframe"
+          />
+          Front surface only
+        </label>
+        <label class="toggle">
+          <input
+            id="toggle-autorotate"
+            type="checkbox"
+            title="Slowly orbit the camera around the model"
+          />
+          Auto-rotate
+        </label>
+        <label class="toggle">
+          <input
+            id="toggle-grid"
+            type="checkbox"
+            checked
+            title="Show the ground grid"
+          />
+          Ground grid
+        </label>
+        <label class="toggle">
+          <input
+            id="toggle-bounds"
+            type="checkbox"
+            title="Show the model's world-space bounds"
+          />
+          Bounding box
+        </label>
+        <label class="toggle">
+          <input
+            id="toggle-axes"
+            type="checkbox"
+            title="Show X (red), Y (green) and Z (blue) axes"
+          />
+          Axes (X red · Y green · Z blue)
+        </label>
+        <label class="slider">
+          <span>Exposure</span>
+          <input
+            id="exposure"
+            type="range"
+            min="0.3"
+            max="2"
+            step="0.05"
+            value="1"
+            title="Tone-mapping exposure"
+            aria-label="Exposure"
+          />
+          <output id="exposure-value">1.00</output>
+        </label>
       </div>
     </div>
+
+    <footer class="statusbar" role="contentinfo">
+      <p id="selection-status" class="hint status-item">Click the model. Shift-click adds.</p>
+      <span class="status-divider" aria-hidden="true"></span>
+      <p id="parts-status" class="hint status-item">Separate a selection to create a part.</p>
+      <p class="footer-hint">
+        Drag to orbit · Scroll to zoom · Right-drag to pan · <kbd>F</kbd> frame · <kbd>W</kbd>
+        wireframe overlay · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>?</kbd> help
+      </p>
+    </footer>
 
     <div id="drop-overlay" class="drop-overlay" aria-hidden="true">
       <div class="drop-message">Release to load the model</div>
@@ -616,11 +721,6 @@
       aria-live="polite"
       aria-atomic="false"
     ></div>
-
-    <p class="footer-hint">
-      Drag to orbit · Scroll to zoom · Right-drag to pan · <kbd>F</kbd> frame · <kbd>W</kbd>
-      wireframe overlay · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>?</kbd> help
-    </p>
 
     <dialog id="help-dialog" class="help-dialog" aria-labelledby="help-title">
       <div class="help-dialog-head">

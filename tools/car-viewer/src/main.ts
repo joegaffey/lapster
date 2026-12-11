@@ -74,6 +74,11 @@ const workHalfToggle = byId<HTMLInputElement>('work-half');
 const workSideSelect = byId<HTMLSelectElement>('work-side');
 const completeMirrorButton = byId<HTMLButtonElement>('complete-mirror');
 const partList = byId<HTMLUListElement>('part-list');
+const outlinerCount = byId<HTMLElement>('outliner-count');
+const outlinerToggleButton = byId<HTMLButtonElement>('outliner-toggle');
+const outlinerHead = byId<HTMLElement>('outliner-head');
+const workspace = document.querySelector<HTMLElement>('.workspace')!;
+const stage = document.querySelector<HTMLElement>('.stage')!;
 const partsStatus = byId<HTMLElement>('parts-status');
 const savePartsVersionButton = byId<HTMLButtonElement>('save-parts-version');
 const separateWheelsButton = byId<HTMLButtonElement>('separate-wheels');
@@ -87,6 +92,16 @@ const helpOpenButton = byId<HTMLButtonElement>('help-open');
 const helpCloseButton = byId<HTMLButtonElement>('help-close');
 const helpDialog = byId<HTMLDialogElement>('help-dialog');
 const helpContent = byId<HTMLElement>('help-content');
+const versionsToggleButton = byId<HTMLButtonElement>('versions-toggle');
+const versionsDrawer = byId<HTMLElement>('versions');
+const versionsCloseButton = byId<HTMLButtonElement>('versions-close');
+const viewToggleButton = byId<HTMLButtonElement>('view-toggle');
+const viewPopover = byId<HTMLElement>('view');
+const viewCloseButton = byId<HTMLButtonElement>('view-close');
+const partsToggleButton = byId<HTMLButtonElement>('parts-toggle');
+const partsDrawer = byId<HTMLElement>('outliner');
+const partsCloseButton = byId<HTMLButtonElement>('parts-close');
+const mobileQuery = window.matchMedia('(max-width: 960px)');
 const sectionHelpButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-help-section]'),
 );
@@ -191,6 +206,59 @@ function closeHelp(): void {
   if (helpDialog.open) helpDialog.close();
 }
 
+function setVersionsOpen(open: boolean): void {
+  versionsDrawer.classList.toggle('is-open', open);
+  versionsDrawer.setAttribute('aria-hidden', String(!open));
+  versionsToggleButton.setAttribute('aria-expanded', String(open));
+  if (open) {
+    setViewOpen(false);
+    setPartsOpen(false);
+  }
+}
+
+function setViewOpen(open: boolean): void {
+  viewPopover.classList.toggle('is-open', open);
+  viewPopover.setAttribute('aria-hidden', String(!open));
+  viewToggleButton.setAttribute('aria-expanded', String(open));
+  if (open) {
+    setVersionsOpen(false);
+    setPartsOpen(false);
+  }
+}
+
+function setPartsOpen(open: boolean): void {
+  partsDrawer.classList.toggle('is-open', open);
+  partsToggleButton.setAttribute('aria-expanded', String(open));
+  if (mobileQuery.matches) {
+    partsDrawer.setAttribute('aria-hidden', String(!open));
+  }
+  if (open) {
+    setVersionsOpen(false);
+    setViewOpen(false);
+  }
+}
+
+function syncPartsMode(): void {
+  if (mobileQuery.matches) {
+    partsDrawer.setAttribute(
+      'aria-hidden',
+      String(!partsDrawer.classList.contains('is-open')),
+    );
+  } else {
+    partsDrawer.classList.remove('is-open');
+    partsDrawer.removeAttribute('aria-hidden');
+    partsToggleButton.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function setOutlinerCollapsed(collapsed: boolean): void {
+  workspace.classList.toggle('is-outliner-collapsed', collapsed);
+  outlinerToggleButton.setAttribute('aria-expanded', String(!collapsed));
+  const label = collapsed ? 'Expand parts list' : 'Collapse parts list';
+  outlinerToggleButton.title = label;
+  outlinerToggleButton.setAttribute('aria-label', label);
+}
+
 /* ------------------------------------------------------------------ */
 /* Renderer, scene, camera                                             */
 /* ------------------------------------------------------------------ */
@@ -208,9 +276,19 @@ function createRenderer(): THREE.WebGLRenderer {
   }
 }
 
+function stageSize(): { width: number; height: number } {
+  return {
+    width: Math.max(1, Math.round(canvas.clientWidth || stage.clientWidth || 1)),
+    height: Math.max(1, Math.round(canvas.clientHeight || stage.clientHeight || 1)),
+  };
+}
+
 const renderer = createRenderer();
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight, false);
+{
+  const initialSize = stageSize();
+  renderer.setSize(initialSize.width, initialSize.height, false);
+}
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1;
@@ -240,7 +318,13 @@ function makeBackground(): THREE.Texture {
 
 scene.background = makeBackground();
 
-const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.05, 1000);
+const initialCameraSize = stageSize();
+const camera = new THREE.PerspectiveCamera(
+  38,
+  initialCameraSize.width / initialCameraSize.height,
+  0.05,
+  1000,
+);
 camera.position.set(4.5, 3.2, 5.5);
 
 const controls = new OrbitControls(camera, canvas);
@@ -2646,13 +2730,21 @@ function renderParts(): void {
     partList.append(empty);
   }
 
-  savePartsVersionButton.disabled = parts.length === 0 || !currentVersionId;
-  savePartsVersionButton.title = 'Saves all parts, including hidden ones';
-  downloadSceneButton.disabled = parts.length === 0;
-  completeMirrorButton.disabled = parts.length === 0;
-  fillHolesButton.disabled = parts.length === 0 || !activePart();
-  removeCenterCapsButton.disabled = parts.length === 0;
   const active = activePart();
+  const partCount = parts.length;
+  outlinerCount.textContent = `${formatCount(partCount)} ${
+    partCount === 1 ? 'part' : 'parts'
+  }${active ? ` · ${active.name}` : ''}`;
+  outlinerCount.title = active
+    ? `${partCount} ${partCount === 1 ? 'part' : 'parts'}; active: ${active.name}`
+    : `${partCount} ${partCount === 1 ? 'part' : 'parts'}`;
+
+  savePartsVersionButton.disabled = partCount === 0 || !currentVersionId;
+  savePartsVersionButton.title = 'Saves all parts, including hidden ones';
+  downloadSceneButton.disabled = partCount === 0;
+  completeMirrorButton.disabled = partCount === 0;
+  fillHolesButton.disabled = partCount === 0 || !active;
+  removeCenterCapsButton.disabled = partCount === 0;
   fillSelectedHoleButton.disabled = !active || selection.size === 0;
   bridgeEdgeButton.disabled = !canBridgeSelection();
   createKnifeEdgeButton.disabled = !active;
@@ -4695,6 +4787,58 @@ refreshVersionsButton.addEventListener('click', () => {
 helpOpenButton.addEventListener('click', () => openHelp());
 helpCloseButton.addEventListener('click', closeHelp);
 
+versionsToggleButton.addEventListener('click', () => {
+  setVersionsOpen(!versionsDrawer.classList.contains('is-open'));
+});
+versionsCloseButton.addEventListener('click', () => setVersionsOpen(false));
+viewToggleButton.addEventListener('click', () => {
+  setViewOpen(!viewPopover.classList.contains('is-open'));
+});
+viewCloseButton.addEventListener('click', () => setViewOpen(false));
+partsToggleButton.addEventListener('click', () => {
+  setPartsOpen(!partsDrawer.classList.contains('is-open'));
+});
+partsCloseButton.addEventListener('click', () => setPartsOpen(false));
+outlinerToggleButton.addEventListener('click', () => {
+  setOutlinerCollapsed(outlinerToggleButton.getAttribute('aria-expanded') === 'true');
+});
+outlinerHead.addEventListener('click', (event) => {
+  if (mobileQuery.matches) return;
+  if (event.target instanceof Node && outlinerToggleButton.contains(event.target)) return;
+  if (event.target instanceof Element && event.target.closest('[data-help-section]')) return;
+  setOutlinerCollapsed(!workspace.classList.contains('is-outliner-collapsed'));
+});
+
+mobileQuery.addEventListener('change', syncPartsMode);
+syncPartsMode();
+
+document.addEventListener('pointerdown', (event) => {
+  const target = event.target as Node | null;
+  if (!target) return;
+  if (
+    versionsDrawer.classList.contains('is-open') &&
+    !versionsDrawer.contains(target) &&
+    !versionsToggleButton.contains(target)
+  ) {
+    setVersionsOpen(false);
+  }
+  if (
+    viewPopover.classList.contains('is-open') &&
+    !viewPopover.contains(target) &&
+    !viewToggleButton.contains(target)
+  ) {
+    setViewOpen(false);
+  }
+  if (
+    mobileQuery.matches &&
+    partsDrawer.classList.contains('is-open') &&
+    !partsDrawer.contains(target) &&
+    !partsToggleButton.contains(target)
+  ) {
+    setPartsOpen(false);
+  }
+});
+
 for (const button of sectionHelpButtons) {
   button.addEventListener('click', (event) => {
     event.preventDefault();
@@ -4884,6 +5028,21 @@ window.addEventListener('keydown', (event) => {
     closeHelp();
     return;
   }
+  if (event.key === 'Escape' && mobileQuery.matches && partsDrawer.classList.contains('is-open')) {
+    event.preventDefault();
+    setPartsOpen(false);
+    return;
+  }
+  if (event.key === 'Escape' && versionsDrawer.classList.contains('is-open')) {
+    event.preventDefault();
+    setVersionsOpen(false);
+    return;
+  }
+  if (event.key === 'Escape' && viewPopover.classList.contains('is-open')) {
+    event.preventDefault();
+    setViewOpen(false);
+    return;
+  }
   if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
   const target = event.target as HTMLElement | null;
   if (target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return;
@@ -4917,12 +5076,15 @@ window.addEventListener('keydown', (event) => {
 /* ------------------------------------------------------------------ */
 
 function resize(): void {
-  camera.aspect = window.innerWidth / window.innerHeight;
+  const { width, height } = stageSize();
+  camera.aspect = width / height;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.setSize(width, height, false);
 }
 
+const stageResizeObserver = new ResizeObserver(() => resize());
+stageResizeObserver.observe(stage);
 window.addEventListener('resize', resize);
 
 updateStage(2, new THREE.Vector3(4, 1.5, 4));
