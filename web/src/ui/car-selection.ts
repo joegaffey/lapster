@@ -33,6 +33,14 @@ export const CAR_OPTIONS: CarOption[] = [
     defaultPaint: 0,
   },
   {
+    id: "skort",
+    name: "Skort",
+    url: "../../fixtures/cars/skort/skort.sima",
+    engine: "i4",
+    vehicle: "sports",
+    category: "road",
+  },
+  {
     id: "mazda-rx7-drift",
     name: "Mazda RX-7 Drift",
     url: "../../fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima",

@@ -72,6 +72,7 @@ export const CAR_SETUP_SECTIONS: CarSetupSection[] = [
   {
     title: "Chassis",
     fields: [
+      number("chassis.mass", "Mass", 200, 5_000, 10, "kg"),
       number("chassis.inertia.0", "Inertia X", 50, 10_000, 10, "kg·m²"),
       number("chassis.inertia.1", "Inertia Y", 50, 10_000, 10, "kg·m²"),
       number("chassis.inertia.2", "Inertia Z", 50, 10_000, 10, "kg·m²"),
@@ -243,6 +244,10 @@ export function setupCarSetupDialog(
       const value = getSetupPath(setup, path);
       if (field?.kind === "json") {
         input.value = JSON.stringify(value);
+      } else if (value === undefined || value === null) {
+        // Additive optional fields (for example chassis.mass) may be omitted
+        // from legacy payloads; leave them blank so Apply keeps the current value.
+        input.value = "";
       } else {
         const factor = field?.factor ?? 1;
         input.value = formatNumber(Number(value) * factor, field?.step);
@@ -261,6 +266,9 @@ export function setupCarSetupDialog(
         }
         setSetupPath(setup, path, parsed);
       } else {
+        if (input.value.trim() === "") {
+          continue;
+        }
         const value = Number(input.value);
         if (!Number.isFinite(value)) {
           throw new Error(`${field?.label ?? path} is not a number`);

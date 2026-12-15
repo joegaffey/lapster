@@ -30,6 +30,12 @@ open. `CarTuning.drivetrain.differential` carries the same value in the setup
 JSON (`lapster/setup@1`, additive optional field with `serde(default)`). This is
 a generic car setup, not drift-specific physics. See ADR-0029.
 
+`CarTuning.chassis.mass` is an additive optional field in the setup JSON
+(`lapster/setup@1`, `serde(default)`). When present it sets the vehicle mass in
+kilograms during a setup apply; legacy setups omit it and keep the pack's
+physics mass. The canonical source is `crates/sim-types/src/setup.rs`; the
+setup dialog mirror is `web/src/ui/car-setup.ts`.
+
 ## Rules
 
 1. Only the architect edits canonical contracts and mirrors.

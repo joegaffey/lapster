@@ -148,9 +148,40 @@ pub fn bake_car_glb_with_livery(
     manifest_id: Option<&str>,
     livery: Option<&str>,
 ) -> Result<Vec<u8>> {
+    bake_car_glb_with_livery_and_scale(
+        path,
+        use_textures,
+        physics_xml,
+        category,
+        tuning,
+        manifest_id,
+        livery,
+        1.0,
+    )
+}
+
+/// Bake a GLB car with an optional livery overlay and uniform import scale.
+///
+/// The scale applies to the imported visual geometry, wheel positions/radii,
+/// bounds, and the GLB-derived physics dimensions. The scale is folded into
+/// `source_hash` when it differs from 1.0.
+#[allow(clippy::too_many_arguments)]
+pub fn bake_car_glb_with_livery_and_scale(
+    path: &Path,
+    use_textures: bool,
+    physics_xml: Option<&Path>,
+    category: CarCategory,
+    tuning: Option<&CarTuning>,
+    manifest_id: Option<&str>,
+    livery: Option<&str>,
+    scale: f32,
+) -> Result<Vec<u8>> {
+    if !scale.is_finite() || scale <= 0.0 {
+        bail!("car scale must be a positive finite number, got {scale}");
+    }
     let source_bytes =
         fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let mut imported = crate::glb::import_car_with_textures(path, use_textures)?;
+    let mut imported = crate::glb::import_car_with_textures_scaled(path, use_textures, scale)?;
     if let Some(physics_xml) = physics_xml {
         crate::speed_dreams::apply_physics(&mut imported.physics, physics_xml)?;
     }
@@ -191,7 +222,7 @@ pub fn bake_car_glb_with_livery(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "imported-car".to_string());
-    let source_hash = if sanitized.is_some() || livery.is_some() {
+    let source_hash = if sanitized.is_some() || livery.is_some() || scale != 1.0 {
         let mut hasher = Sha256::new();
         hasher.update(&source_bytes);
         if let Some(tuning) = &sanitized {
@@ -205,6 +236,12 @@ pub fn bake_car_glb_with_livery(
             hasher.update(b"livery");
             hasher.update([0]);
             hasher.update(livery.as_bytes());
+        }
+        if scale != 1.0 {
+            hasher.update([0]);
+            hasher.update(b"scale");
+            hasher.update([0]);
+            hasher.update(scale.to_bits().to_le_bytes());
         }
         let digest = hasher.finalize();
         let mut hash = [0u8; 32];

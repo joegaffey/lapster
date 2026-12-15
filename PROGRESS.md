@@ -1,11 +1,29 @@
 # Project Progress
 
-Last updated: 2026-12-07
-Current phase: **Unified track start grid and drift races implemented (ADR-0032); promotion in progress**
+Last updated: 2026-12-15
+Current phase: **Skort road car added (feat/skort); dev preview pending**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Skort road car (2026-12-15)
+
+- Imported the latest Car Model Workbench export (`v_1796909202435_469e79d1`)
+  as the road car `skort`; source GLB, setup, and baked pack live in
+  `fixtures/cars/skort/`.
+- Added `bake-glb --scale <factor>` (4.2 normalizes the 0.946 m workbench
+  miniature to ~3.97 m), glass-node name detection, and mesh-at-origin wheel
+  centre fallback. The baked setup models a race-tuned Mk 2 Escort: 900 kg,
+  2.318 m wheelbase, ~1.60 m track, 5-speed, 8500 rpm redline, 0.55 diff.
+- Added additive optional `CarTuning.chassis.mass` to `lapster/setup@1` and
+  the tuning dialog; legacy setups keep the pack's physics mass.
+- Registered Skort in the road catalog/launcher with an inline-4 audio mapping.
+  Fixed the Vite dev-server audio base URL trailing-slash rewrite.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 184 pass;
+  Playwright viewer 139 pass, 1 skipped (2 unrelated screenshot captures are
+  blank locally under the SwiftShader flags; CI skips screenshot assertions);
+  WebGL2 fallback 2 pass; Drive XR 7 pass.
 
 ## Unified start grid and drift races (2026-12-07)
 
