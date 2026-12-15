@@ -38,6 +38,9 @@ struct GlbTrackSource {
     surfaces: Vec<GlbSurfaceRule>,
     #[serde(default)]
     default_surface: u16,
+    /// Pole-first start grid carried at the top level of the track JSON.
+    #[serde(default)]
+    start_grid: Vec<SpawnPoint>,
     #[serde(default)]
     race: Option<RaceData>,
 }
@@ -300,6 +303,7 @@ pub fn import_track_bytes(source_bytes: &[u8], glb_bytes: &[u8]) -> Result<Impor
         name: source.name,
         length: source.length,
         spawns: vec![spawn],
+        start_grid: source.start_grid,
         pit_boxes: Vec::new(),
         cameras,
         sectors: Vec::new(),
@@ -472,6 +476,7 @@ fn validate_source(source: &GlbTrackSource) -> Result<()> {
     if !ids.contains(&source.default_surface) {
         bail!("default_surface must reference a declared surface");
     }
+    validate_start_grid(&source.start_grid)?;
     if let Some(race) = &source.race {
         validate_race(race)?;
     }
@@ -481,24 +486,36 @@ fn validate_source(source: &GlbTrackSource) -> Result<()> {
 const RACE_POSITION_TOLERANCE: f32 = 1e-3;
 const RACE_ROTATION_TOLERANCE: f32 = 1e-3;
 const RACE_FRACTION_TOLERANCE: f32 = 1e-4;
-const RACE_ROAD_TOLERANCE: f32 = 1e-3;
 
-fn horizontal_distance_to_segment(point: [f32; 3], start: [f32; 3], end: [f32; 3]) -> f32 {
-    let px = point[0];
-    let pz = point[2];
-    let ax = start[0];
-    let az = start[2];
-    let dx = end[0] - ax;
-    let dz = end[2] - az;
-    let length_sq = dx * dx + dz * dz;
-    let t = if length_sq <= f32::EPSILON {
-        0.0
-    } else {
-        (((px - ax) * dx + (pz - az) * dz) / length_sq).clamp(0.0, 1.0)
-    };
-    let nearest_x = ax + dx * t;
-    let nearest_z = az + dz * t;
-    ((px - nearest_x).powi(2) + (pz - nearest_z).powi(2)).sqrt()
+/// Validate the unified pole-first start grid.
+///
+/// A track may have no start grid (free-drive falls back to its spawn and then
+/// the garage-bay layout), but when present it must have at most ten slots with
+/// finite positions and normalized rotations.
+pub fn validate_start_grid(grid: &[SpawnPoint]) -> Result<()> {
+    if grid.len() > 10 {
+        bail!(
+            "start grid must contain at most 10 slots, got {}",
+            grid.len()
+        );
+    }
+    for (index, slot) in grid.iter().enumerate() {
+        if slot.position.iter().any(|value| !value.is_finite()) {
+            bail!("start grid slot {index} position must be finite");
+        }
+        if slot.rotation_xyzw.iter().any(|value| !value.is_finite()) {
+            bail!("start grid slot {index} rotation must be finite");
+        }
+        let rotation_len_sq = slot
+            .rotation_xyzw
+            .iter()
+            .map(|value| value * value)
+            .sum::<f32>();
+        if (rotation_len_sq - 1.0).abs() > RACE_ROTATION_TOLERANCE {
+            bail!("start grid slot {index} rotation must be normalized");
+        }
+    }
+    Ok(())
 }
 
 fn validate_race(race: &RaceData) -> Result<()> {
@@ -561,30 +578,6 @@ fn validate_race(race: &RaceData) -> Result<()> {
         .any(|(position, point)| (position - point).abs() > RACE_POSITION_TOLERANCE)
     {
         bail!("race start_finish position must match layout point 0");
-    }
-
-    if race.grid.is_empty() || race.grid.len() > 10 {
-        bail!(
-            "race grid must contain 1..=10 slots, got {}",
-            race.grid.len()
-        );
-    }
-    for (index, slot) in race.grid.iter().enumerate() {
-        if slot.position.iter().any(|value| !value.is_finite()) {
-            bail!("race grid slot {index} position must be finite");
-        }
-        if slot.rotation_xyzw.iter().any(|value| !value.is_finite()) {
-            bail!("race grid slot {index} rotation must be finite");
-        }
-        let mut nearest = f32::INFINITY;
-        for (point_index, start) in layout.points.iter().enumerate() {
-            let end = layout.points[(point_index + 1) % layout.points.len()];
-            nearest = nearest.min(horizontal_distance_to_segment(slot.position, *start, end));
-        }
-        let max_distance = layout.half_width + RACE_ROAD_TOLERANCE;
-        if nearest > max_distance {
-            bail!("race grid slot {index} is {nearest} m from the route; max is {max_distance} m");
-        }
     }
 
     if race.sectors.is_empty() {

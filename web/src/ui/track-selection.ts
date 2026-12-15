@@ -2,6 +2,7 @@ export interface TrackOption {
   id: string;
   name: string;
   url: string;
+  testOnly?: boolean;
 }
 
 export const TRACK_OPTIONS: TrackOption[] = [
@@ -19,6 +20,7 @@ export const TRACK_OPTIONS: TrackOption[] = [
     id: "race-loop",
     name: "Race Loop",
     url: "../../fixtures/tracks/race-loop/pack.sima",
+    testOnly: true,
   },
   {
     id: "loop-spline-point-terrain",
@@ -27,6 +29,9 @@ export const TRACK_OPTIONS: TrackOption[] = [
   },
 ];
 
+export const USER_TRACK_OPTIONS = TRACK_OPTIONS.filter(
+  (track) => !track.testOnly,
+);
 export const DEFAULT_TRACK = TRACK_OPTIONS[0];
 export const TRACK_STORAGE_KEY = "lapster.track.v1";
 
@@ -36,7 +41,8 @@ export function findTrack(id: string | null | undefined): TrackOption | null {
 
 export function loadSelectedTrack(): TrackOption {
   try {
-    return findTrack(localStorage.getItem(TRACK_STORAGE_KEY)) ?? DEFAULT_TRACK;
+    const stored = findTrack(localStorage.getItem(TRACK_STORAGE_KEY));
+    return stored && !stored.testOnly ? stored : DEFAULT_TRACK;
   } catch {
     return DEFAULT_TRACK;
   }

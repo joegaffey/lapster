@@ -8,6 +8,7 @@ export interface RaceCarState {
   sector: number;
   progress: number;
   distanceM: number;
+  started: boolean;
   lastLapTime: number | null;
   bestLapTime: number | null;
   finished: boolean;
@@ -49,6 +50,34 @@ interface InternalCar extends RaceCarState {
 
 const PLAYER_SLOT = 0;
 
+export interface RaceOrderKeys {
+  finished: boolean;
+  finishTime: number | null;
+  totalDistanceM: number;
+  startRank: number;
+}
+
+/**
+ * Shared ordering rule for race standings. Finished cars rank by finish time,
+ * then grid order; unfinished cars rank by distance covered, then grid order.
+ * Both the local AI race director and the multiplayer shared standings use
+ * this so every client sees the same order.
+ */
+export function compareRaceOrder(a: RaceOrderKeys, b: RaceOrderKeys): number {
+  if (a.finished && b.finished) {
+    const timeA = a.finishTime ?? Number.POSITIVE_INFINITY;
+    const timeB = b.finishTime ?? Number.POSITIVE_INFINITY;
+    return timeA - timeB || a.startRank - b.startRank;
+  }
+  if (a.finished) {
+    return -1;
+  }
+  if (b.finished) {
+    return 1;
+  }
+  return b.totalDistanceM - a.totalDistanceM || a.startRank - b.startRank;
+}
+
 /** Total centreline length of a race layout in metres. */
 export function raceLayoutLength(layout: Layout): number {
   const points = layout.points;
@@ -76,12 +105,56 @@ function initialCar(slot: number, isPlayer: boolean): InternalCar {
     sector: 1,
     progress: 0,
     distanceM: 0,
+    started: false,
     lastLapTime: null,
     bestLapTime: null,
     finished: false,
     finishTime: null,
     gridOffset: null,
   };
+}
+
+export interface RaceTotalDistanceInput {
+  /** Current lap, 1-based. */
+  lap: number;
+  /** Distance travelled within the current lap, in metres. */
+  distanceM: number;
+  /** Track distance at the car's first observed grid position. */
+  gridOffset: number | null | undefined;
+  /** Whether the car has crossed the start line for this race. */
+  started: boolean;
+  layoutLength: number;
+}
+
+/**
+ * Total race distance covered, shared by the local AI race director and the
+ * multiplayer shared standings.
+ *
+ * A grid behind the start line (offset past half the lap) has not covered any
+ * race distance until it crosses the line; a grid ahead of the line starts at
+ * a negative offset, so both produce the same zero-based total at GO. The
+ * result is clamped at zero.
+ */
+export function raceTotalDistanceM(input: RaceTotalDistanceInput): number {
+  const layoutLength = Math.max(0, input.layoutLength);
+  const completedLaps = Math.max(0, input.lap - 1);
+  const offset = input.gridOffset ?? 0;
+  const behindStartLine = offset > layoutLength / 2;
+  let total: number;
+  if (behindStartLine) {
+    if (!input.started) {
+      return 0;
+    }
+    total =
+      layoutLength -
+      offset +
+      completedLaps * layoutLength +
+      input.distanceM;
+  } else {
+    total =
+      completedLaps * layoutLength + input.distanceM - offset;
+  }
+  return Math.max(0, total);
 }
 
 /**
@@ -220,43 +293,29 @@ export class RaceDirector {
   }
 
   private compareStandings(a: RaceStanding, b: RaceStanding): number {
-    if (a.finished && b.finished) {
-      const timeA = a.finishTime ?? Number.POSITIVE_INFINITY;
-      const timeB = b.finishTime ?? Number.POSITIVE_INFINITY;
-      return (
-        timeA - timeB || this.startRank(a.slot) - this.startRank(b.slot)
-      );
-    }
-    if (a.finished) {
-      return -1;
-    }
-    if (b.finished) {
-      return 1;
-    }
-    return (
-      b.totalDistanceM - a.totalDistanceM ||
-      this.startRank(a.slot) - this.startRank(b.slot)
+    return compareRaceOrder(
+      {
+        finished: a.finished,
+        finishTime: a.finishTime,
+        totalDistanceM: a.totalDistanceM,
+        startRank: this.startRank(a.slot),
+      },
+      {
+        finished: b.finished,
+        finishTime: b.finishTime,
+        totalDistanceM: b.totalDistanceM,
+        startRank: this.startRank(b.slot),
+      },
     );
   }
 
   private totalDistance(car: InternalCar): number {
-    const completedLaps = Math.max(0, car.lap - 1);
-    const offset = car.gridOffset ?? 0;
-    const behindStartLine = offset > this.layoutLength / 2;
-    let total: number;
-    if (behindStartLine) {
-      if (!car.started) {
-        return 0;
-      }
-      total =
-        this.layoutLength -
-        offset +
-        completedLaps * this.layoutLength +
-        car.distanceM;
-    } else {
-      total =
-        completedLaps * this.layoutLength + car.distanceM - offset;
-    }
-    return Math.max(0, total);
+    return raceTotalDistanceM({
+      lap: car.lap,
+      distanceM: car.distanceM,
+      gridOffset: car.gridOffset,
+      started: car.started,
+      layoutLength: this.layoutLength,
+    });
   }
 }

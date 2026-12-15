@@ -3302,6 +3302,7 @@ mod tests {
                 position: [0.0, 0.0, 0.0],
                 rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             }],
+            start_grid: Vec::new(),
             pit_boxes: Vec::new(),
             cameras: Vec::new(),
             sectors: Vec::new(),

@@ -721,6 +721,7 @@ mod tests {
             name: String::from("contact"),
             length: 40.0,
             spawns: Vec::new(),
+            start_grid: Vec::new(),
             pit_boxes: Vec::new(),
             cameras: Vec::new(),
             sectors: Vec::new(),

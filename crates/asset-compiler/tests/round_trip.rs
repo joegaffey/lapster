@@ -6,6 +6,7 @@ use glam::Vec3;
 use sim_asset::{sha256, Pack, PackError};
 use sim_types::{
     AssetKind, CarCategory, CarTuning, ChunkKind, PACK_FORMAT_VERSION, PACK_HEADER_SIZE,
+    RACE_DATA_VERSION,
 };
 use std::path::PathBuf;
 
@@ -481,6 +482,7 @@ fn track_bake_is_deterministic_and_round_trips() {
     let metadata = pack.track_metadata_owned().expect("metadata load failed");
     assert_eq!(metadata.name, "Minimal Test Track");
     assert_eq!(metadata.spawns.len(), 1);
+    assert!(metadata.start_grid.is_empty());
     assert_eq!(metadata.surfaces.len(), 3);
     assert_eq!(metadata.sectors.len(), 2);
 
@@ -511,8 +513,18 @@ fn glb_track_bake_is_deterministic_and_round_trips() {
     let metadata = pack.track_metadata_owned().expect("metadata load failed");
     assert_eq!(metadata.name, "Drift Tracks");
     assert_eq!(metadata.spawns.len(), 1);
+    assert_eq!(metadata.start_grid.len(), 6);
     assert_eq!(metadata.surfaces.len(), 5);
     assert_eq!(metadata.surfaces[0].name, "asphalt");
+    let race = pack
+        .track_race_owned()
+        .expect("race accessor")
+        .expect("drift race data");
+    assert_eq!(race.version, RACE_DATA_VERSION);
+    assert_eq!(race.layout.layout_id, "drift-course");
+    assert_eq!(race.layout.points.len(), 257);
+    assert_eq!(race.start_finish.position, race.layout.points[0]);
+    assert_eq!(race.sectors.len(), 4);
     let wall = metadata
         .surfaces
         .iter()
@@ -624,6 +636,18 @@ fn skidpad_fixture_includes_solid_wall_collision() {
     let bytes = std::fs::read(&path).expect("skidpad pack");
     let pack = Pack::from_bytes(&bytes).expect("skidpad pack failed validation");
     let metadata = pack.track_metadata_owned().expect("metadata load failed");
+    assert_eq!(metadata.start_grid.len(), 4);
+    let spawn = metadata.spawns[0].clone();
+    assert_eq!(metadata.start_grid[0].position, spawn.position);
+    assert_eq!(metadata.start_grid[0].rotation_xyzw, spawn.rotation_xyzw);
+    for pair in metadata.start_grid.windows(2) {
+        let a = Vec3::from_array(pair[0].position);
+        let b = Vec3::from_array(pair[1].position);
+        assert!(
+            ((b - a).length() - 8.0).abs() < 1e-4,
+            "first-row bay spacing should be 8 m"
+        );
+    }
     let wall_id = metadata
         .surfaces
         .iter()

@@ -169,8 +169,12 @@ export class PhysicsClient {
     return this.command("place_on_grid", { slot }).then(() => undefined);
   }
 
+  placeOnStartGrid(slot: number): Promise<void> {
+    return this.command("place_on_start_grid", { slot }).then(() => undefined);
+  }
+
   placeOnRaceGrid(slot: number): Promise<void> {
-    return this.command("place_on_race_grid", { slot }).then(() => undefined);
+    return this.placeOnStartGrid(slot);
   }
 
   startRace(laps: number): Promise<void> {

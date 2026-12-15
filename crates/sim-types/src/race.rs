@@ -1,9 +1,9 @@
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize as SerdeDeserialize, Serialize as SerdeSerialize};
 
-use crate::asset::{SectorSpec, SpawnPoint};
+use crate::asset::SectorSpec;
 
-pub const RACE_DATA_VERSION: u16 = 1;
+pub const RACE_DATA_VERSION: u16 = 2;
 
 #[derive(
     Debug,
@@ -20,7 +20,6 @@ pub struct RaceData {
     pub version: u16,
     pub layout: Layout,
     pub start_finish: StartFinish,
-    pub grid: Vec<SpawnPoint>,
     pub sectors: Vec<SectorSpec>,
 }
 
@@ -140,11 +139,6 @@ mod tests {
                 position: [0.0, 0.0, 0.0],
                 rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             },
-            grid: vec![SpawnPoint {
-                name: String::from("grid_0"),
-                position: [0.0, 0.0, 2.0],
-                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
-            }],
             sectors: vec![SectorSpec {
                 name: String::from("sector_1"),
                 start_fraction: 0.0,

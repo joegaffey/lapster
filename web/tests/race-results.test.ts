@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   buildRaceResultRows,
   formatRaceResultTime,
+  raceResultSignature,
 } from "../src/race/race-results.ts";
 import type { RaceStanding, RaceView } from "../src/race/race-director.ts";
 
@@ -17,6 +18,7 @@ function standing(
     sector: 1,
     progress: 0,
     distanceM: 0,
+    started: true,
     lastLapTime: null,
     bestLapTime: null,
     finished: false,
@@ -88,4 +90,36 @@ test("formats result times and unavailable values", () => {
   assert.equal(formatRaceResultTime(null), "—");
   assert.equal(formatRaceResultTime(Number.NaN), "—");
   assert.equal(formatRaceResultTime(-1), "—");
+});
+
+test("result signatures track finish times, positions, and laps", () => {
+  const base = view([
+    standing({ slot: 0, isPlayer: true, position: 1, lap: 3, finished: true, finishTime: 60 }),
+    standing({ slot: 1, position: 2, lap: 2 }),
+  ]);
+  const rows = buildRaceResultRows(base);
+  assert.equal(raceResultSignature(rows), "1:3:60|2:2:");
+
+  const laterFinish = buildRaceResultRows(
+    view([
+      standing({ slot: 0, isPlayer: true, position: 1, lap: 3, finished: true, finishTime: 60 }),
+      standing({ slot: 1, position: 2, lap: 3, finished: true, finishTime: 70 }),
+    ]),
+  );
+  assert.notEqual(raceResultSignature(laterFinish), raceResultSignature(rows));
+
+  const changedPosition = buildRaceResultRows(
+    view([
+      standing({ slot: 1, position: 1, lap: 3, finished: true, finishTime: 50 }),
+      standing({ slot: 0, isPlayer: true, position: 2, lap: 3, finished: true, finishTime: 60 }),
+    ]),
+  );
+  assert.notEqual(
+    raceResultSignature(changedPosition),
+    raceResultSignature(rows),
+  );
+  assert.equal(
+    raceResultSignature(buildRaceResultRows(base)),
+    raceResultSignature(rows),
+  );
 });

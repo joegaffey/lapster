@@ -32,7 +32,7 @@ owners. Lapster does not imply manufacturer affiliation.
 
 - SHA-256: `b1ac25f657fc19a93087c3dbe3751e748f673837e74e9a3921df3e645063a777`
 - ID: `sc-deckard-conejo`
-- Schema: 3
+- Schema: 4
 - 11,352 vertices, 13,058 triangles, 4 materials, 3 textures, 7 draw calls.
 - Textured body + interior, glass, four donor wheels, brake/reverse lamp meshes.
 - Body/interior are split so cockpit mode can use the interior material without

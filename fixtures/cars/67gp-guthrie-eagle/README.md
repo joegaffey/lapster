@@ -30,7 +30,7 @@ imply manufacturer affiliation.
 - SHA-256: `9bb0c85d17084e22bc7902a0c03c6410efa99d145b7f7ddf69ae4505b0b86921`
 - Byte size: 5,329,844 bytes.
 - ID: `67gp-guthrie-eagle`
-- Schema: 3
+- Schema: 4
 - 9,105 vertices, 19,328 triangles, 3 materials, 2 textures, 6 draw calls.
 - Textured body, glass, and a single wheel model reused at all four corners.
   Body glass nodes use the shared transparent `Glass` material.

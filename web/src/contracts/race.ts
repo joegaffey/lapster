@@ -1,4 +1,4 @@
-export const RACE_DATA_VERSION = 1;
+export const RACE_DATA_VERSION = 2;
 
 export type Vec3 = [number, number, number];
 export type Quat = [number, number, number, number];
@@ -7,12 +7,6 @@ export type LayoutDirection = "forward" | "reverse";
 export interface StartFinish {
   section_id: string;
   fraction: number;
-  position: Vec3;
-  rotation_xyzw: Quat;
-}
-
-export interface GridSlot {
-  name: string;
   position: Vec3;
   rotation_xyzw: Quat;
 }
@@ -35,7 +29,6 @@ export interface RaceData {
   version: number;
   layout: Layout;
   start_finish: StartFinish;
-  grid: GridSlot[];
   sectors: Sector[];
 }
 
@@ -64,17 +57,6 @@ function isQuat(value: unknown): value is Quat {
     Array.isArray(value) &&
     value.length === 4 &&
     value.every(isFiniteNumber)
-  );
-}
-
-function isSpawn(value: unknown): value is GridSlot {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return (
-    typeof value.name === "string" &&
-    isVec3(value.position) &&
-    isQuat(value.rotation_xyzw)
   );
 }
 
@@ -119,9 +101,6 @@ export function isRaceData(value: unknown): value is RaceData {
     return false;
   }
 
-  if (!Array.isArray(value.grid) || !value.grid.every(isSpawn)) {
-    return false;
-  }
   if (!Array.isArray(value.sectors) || !value.sectors.every(isSector)) {
     return false;
   }

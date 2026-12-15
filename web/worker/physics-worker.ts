@@ -323,6 +323,14 @@ self.onmessage = async (event: MessageEvent) => {
       publishAiFrames(true);
       post("ack", { id: message.id, tick: Number(simulation.tick()) });
       break;
+    case "place_on_start_grid":
+      simulation.place_on_start_grid(message.slot ?? 0);
+      nextDeadline = performance.now();
+      markDiagnosticsBaseline();
+      publish();
+      publishAiFrames(true);
+      post("ack", { id: message.id, tick: Number(simulation.tick()) });
+      break;
     case "place_on_race_grid":
       simulation.place_on_race_grid(message.slot ?? 0);
       nextDeadline = performance.now();

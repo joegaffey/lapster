@@ -408,7 +408,7 @@ mod tests {
     use crate::vehicle::{Vehicle, WheelState};
     use glam::Quat;
     use sim_types::{
-        Layout, LayoutDirection, RaceData, SectorSpec, SpawnPoint, StartFinish, RACE_DATA_VERSION,
+        Layout, LayoutDirection, RaceData, SectorSpec, StartFinish, RACE_DATA_VERSION,
     };
 
     fn race_data(points: Vec<[f32; 3]>, closed: bool) -> RaceData {
@@ -427,11 +427,6 @@ mod tests {
                 position: [0.0, 0.0, 0.0],
                 rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
             },
-            grid: vec![SpawnPoint {
-                name: String::from("grid_0"),
-                position: [0.0, 0.0, 0.0],
-                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
-            }],
             sectors: vec![SectorSpec {
                 name: String::from("sector_1"),
                 start_fraction: 0.0,

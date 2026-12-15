@@ -356,6 +356,7 @@ pub fn bake_track(dir: &Path) -> Result<Vec<u8>> {
     if source.metadata.spawns.is_empty() {
         bail!("track metadata must contain at least one spawn point");
     }
+    track_pack::validate_start_grid(&source.metadata.start_grid)?;
 
     let (visual, visual_bounds, stats) = build_track_visual(&source.visual)?;
     let (collision, collision_bounds) = build_track_collision(&source.collision.primitives)?;

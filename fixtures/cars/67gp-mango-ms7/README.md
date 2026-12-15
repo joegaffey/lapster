@@ -28,7 +28,7 @@ Mango and related marks belong to their respective owners. Lapster does not impl
 - SHA-256: `07435078735f756ac4778535d12bdc119852b81e644cbaea04f60cfb5943eb7d`
 - Byte size: 5,092,956 bytes.
 - ID: `67gp-mango-ms7`
-- Schema: 3
+- Schema: 4
 - 5,571 vertices, 12,540 triangles, 3 materials,
   2 textures, 6 draw calls, 6 meshes.
 - Textured body, glass, and a single wheel model reused at all four corners.

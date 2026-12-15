@@ -6,6 +6,7 @@ export interface RaceResultRow {
   laps: number;
   time: number | null;
   timeText: string;
+  isPlayer?: boolean;
 }
 
 /** Formats a race result time as `m:ss.ss`, or a dash when unavailable. */
@@ -16,6 +17,16 @@ export function formatRaceResultTime(seconds: number | null): string {
   const minutes = Math.floor(seconds / 60);
   const remainder = seconds - minutes * 60;
   return `${minutes}:${remainder.toFixed(2).padStart(5, "0")}`;
+}
+
+/**
+ * Stable signature for a set of result rows. Callers use it to skip DOM and XR
+ * overlay refreshes unless a finish time, position, or lap actually changed.
+ */
+export function raceResultSignature(rows: RaceResultRow[]): string {
+  return rows
+    .map((row) => `${row.position}:${row.laps}:${row.time ?? ""}`)
+    .join("|");
 }
 
 /**
@@ -35,6 +46,7 @@ export function buildRaceResultRows(view: RaceView): RaceResultRow[] {
         laps,
         time: finished ? car.finishTime : null,
         timeText: formatRaceResultTime(finished ? car.finishTime : null),
+        isPlayer: car.isPlayer,
       };
     });
 }

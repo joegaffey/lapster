@@ -28,7 +28,7 @@ Upping and related marks belong to their respective owners. Lapster does not imp
 - SHA-256: `cbb95ee516302ab04e8d8046b106fee1f51b7f9d607b0350e199d426083677ad`
 - Byte size: 5,258,708 bytes.
 - ID: `67gp-upping-ut19`
-- Schema: 3
+- Schema: 4
 - 7,950 vertices, 17,619 triangles, 3 materials,
   2 textures, 6 draw calls, 6 meshes.
 - Textured body, glass, and a single wheel model reused at all four corners.
