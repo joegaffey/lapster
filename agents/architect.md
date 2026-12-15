@@ -7,6 +7,7 @@ owned_paths:
   - AGENTS.md
   - GOALS.md
   - agents/**
+  - .agents/skills/**
   - .opencode/**
   - opencode.json
   - docs/**

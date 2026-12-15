@@ -8,6 +8,7 @@ permission:
     "AGENTS.md": allow
     "GOALS.md": allow
     "agents/**": allow
+    ".agents/skills/**": allow
     ".opencode/**": allow
     "opencode.json": allow
     "docs/**": allow

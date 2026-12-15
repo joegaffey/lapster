@@ -47,9 +47,14 @@ detailed workflow, geometry conventions, and validation checks.
 
 1. Download the full-scene GLB from Car Model Workbench with
    `onlyVisible: false` so hidden parts are included.
-2. Put the GLB under `fixtures/cars/`.
-3. Bake it with `asset-compiler` into `.sima`.
-4. Register the result in `web/src/ui/car-selection.ts`.
+2. Put the GLB under `fixtures/cars/<id>/`, with a `setup.json` and README.
+3. Bake it with `asset-compiler` into `.sima` (`--scale` if the export is not
+   in metres; `--setup` for physics).
+4. Register the result in `web/src/ui/car-selection.ts`, `index.html`, audio
+   mappings, and tests.
 
-`.sima` is a runtime artefact, not editable source. The editable mesh and its
-local version history stay in Car Model Workbench, not in this repository.
+Follow `.agents/skills/import-car/SKILL.md` for the full checklist and the
+input data to collect from the user. `.sima` is a runtime artefact, not
+editable source.
+The editable mesh and its local version history stay in Car Model Workbench,
+not in this repository.
