@@ -12,10 +12,11 @@ and this file before continuing. Detailed history is archived in
 - Imported the latest Car Model Workbench export (`v_1796909202435_469e79d1`)
   as the road car `skort`; source GLB, setup, and baked pack live in
   `fixtures/cars/skort/`.
-- Added `bake-glb --scale <factor>` (4.2 normalizes the 0.946 m workbench
-  miniature to ~3.97 m), glass-node name detection, and mesh-at-origin wheel
-  centre fallback. The baked setup models a race-tuned Mk 2 Escort: 900 kg,
-  2.318 m wheelbase, ~1.60 m track, 5-speed, 8500 rpm redline, 0.55 diff.
+- Added `bake-glb --scale <factor>` (3.6 normalizes the 0.946 m workbench
+  miniature to ~3.4 m / 1.31 m high, matching the other road cars), glass-node
+  name detection, and mesh-at-origin wheel centre fallback. The baked setup
+  models a race-tuned Mk 2 Escort: 900 kg, 1.987 m wheelbase, ~1.375 m track,
+  5-speed, 8500 rpm redline, 0.55 diff.
 - Added additive optional `CarTuning.chassis.mass` to `lapster/setup@1` and
   the tuning dialog; legacy setups keep the pack's physics mass.
 - Registered Skort in the road catalog/launcher with an inline-4 audio mapping.

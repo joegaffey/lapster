@@ -8,21 +8,35 @@ sponsored by Ford; any resemblance to a Ford Escort is nominal only.
 
 - **Source:** Car Model Workbench, latest exported version
   `v_1796909202435_469e79d1` (`/home/joe/code/car-model-workbench/.data/versions/v_1796909202435_469e79d1.glb`).
-- **`skort.glb` sha256:** `6c8b813a89c3c2c63f721f9ef6f65f257e962adaed6eae886e803d247bcb5d91`
+- **`skort.glb` sha256:** `baf51b86bfb3fe3e5ede41852ded1d51486222b0ddfa1b80d074f2717a9caef8`
 
 ## Files
 
-- `skort.glb`: source model copied verbatim from Car Model Workbench.
+- `skort.glb`: source model from Car Model Workbench; geometry, scene, buffers,
+  meshes, and transforms are preserved from the export, with material
+  `baseColorFactor` values normalized for vertex-paint classification.
 - `setup.json`: race-tuned `lapster/setup@1` `CarTuning` override.
 - `skort.sima`: baked pack used by the garage and drive fixtures.
 
 ## Scale
 
-The workbench export is a 0.946 m miniature. Baking at `--scale 4.2` yields a
-~3.97 m long car, matching a compact rally-derived road car and giving a
-2.318 m wheelbase, ~1.604 m track, and 0.345 m wheel radius. The `--scale`
-flag uniformly scales the visual geometry, wheel centres/radii/widths, bounds,
-and the GLB-derived physics dimensions.
+The workbench export is a 0.946 m miniature. Baking at `--scale 4.2` was too
+big compared with the other road cars (~3.97 m long), so the fixture bakes at
+`--scale 3.6`: ~3.40 m long (1.72 m wide, 1.31 m high), giving a 1.987 m
+wheelbase, ~1.375 m track, and 0.296 m wheel radius, matching the compact
+road-car footprint used by the other fixtures. The `--scale` flag uniformly
+scales the visual geometry, wheel centres/radii/widths, bounds, and the
+GLB-derived physics dimensions.
+
+## Material normalization
+
+The fixture GLB normalizes the base colours the importer turns into vertex
+colours: `Body_+X` / `Body_-X` are paint red `[0.42, 0.015, 0.015, 1]` so the
+body is recolorable in the garage paint picker, `rear_light` /
+`rear_light_mirror` are orange-red `[0.84, 0.06, 0.03, 1]` so the renderer
+splits them out as rear/brake lights before recolouring, and the four wheel
+materials are dark `[0.012, 0.012, 0.014, 1]`. All other materials are
+unchanged.
 
 ## Model stats
 
@@ -32,8 +46,9 @@ splits the `glass` and `glass_mirror` nodes into a semi-transparent
 
 ## Physics summary
 
-- 900 kg mass, inertia `[420, 1050, 350]`, CG `[0.0, 0.33, -0.30]`.
-- 2.318 m wheelbase, ~1.604 m track, ~0.345 m wheel radius.
+- 900 kg mass, inertia `[420, 1050, 350]`, CG `[0.0, 0.33, -0.26]`.
+- 1.987 m wheelbase (~1.152 m front axle, ~0.835 m rear axle), ~1.375 m
+  track, ~0.296 m wheel radius.
 - Front suspension: travel 0.09 m, spring 85,000 N/m, bump 9,500, rebound
   12,500, anti-roll 22,000.
 - Rear suspension: travel 0.10 m, spring 70,000 N/m, bump 8,500, rebound
@@ -51,5 +66,5 @@ splits the `glass` and `glass_mirror` nodes into a semi-transparent
 ```bash
 cargo run -p asset-compiler -- bake-glb fixtures/cars/skort/skort.glb \
   fixtures/cars/skort/skort.sima --id skort \
-  --setup fixtures/cars/skort/setup.json --category road --scale 4.2
+  --setup fixtures/cars/skort/setup.json --category road --scale 3.6
 ```

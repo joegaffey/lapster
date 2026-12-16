@@ -207,6 +207,56 @@ fn glb_import_splits_glass_by_node_name() {
 }
 
 #[test]
+fn skort_fixture_body_is_paintable_and_wheels_are_dark() {
+    let path = fixture_dir("fixtures/cars/skort/skort.sima");
+    let bytes = std::fs::read(&path).expect("skort fixture pack");
+    let pack = Pack::from_bytes(&bytes).expect("skort fixture pack failed validation");
+    let visual = pack.car_visual_owned().expect("skort visual");
+
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .expect("skort body mesh");
+    let body = &visual.mesh_buffers[body_index];
+    assert!(
+        !body.colors.is_empty(),
+        "skort body should be vertex-coloured"
+    );
+    let paint_vertices = body
+        .colors
+        .iter()
+        .filter(|color| color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8)
+        .count();
+    assert!(
+        paint_vertices * 5 >= body.colors.len(),
+        "skort body needs at least 20% paint-red vertices for the garage paint picker \
+         (found {paint_vertices} of {})",
+        body.colors.len()
+    );
+
+    for label in ["FL", "FR", "RL", "RR"] {
+        let wheel_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == format!("wheel_{label}"))
+            .expect("skort wheel mesh");
+        let wheel = &visual.mesh_buffers[wheel_index];
+        assert!(
+            !wheel.colors.is_empty(),
+            "wheel {label} should be vertex-coloured"
+        );
+        assert!(
+            wheel
+                .colors
+                .iter()
+                .all(|color| color.iter().all(|channel| *channel <= 0.05)),
+            "wheel {label} vertex colours should be dark"
+        );
+    }
+}
+
+#[test]
 fn glb_scale_rejects_invalid_values() {
     let input = fixture_dir("fixtures/cars/skort/skort.glb");
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {

@@ -65,7 +65,7 @@ Audio
    - triangle/vertex/material count and obvious loose/missing parts.
 3. If the model is a miniature or oversized, choose one **uniform** scale from
    the target length or wheelbase. Example: Skort's workbench model is 0.946 m
-   long; `--scale 4.2` yields ~3.97 m and a 2.318 m wheelbase.
+   long; `--scale 3.6` yields ~3.4 m and a 1.987 m wheelbase.
 4. `bake-glb` uses `--scale <factor>` (default 1.0) which scales geometry,
    wheel centres/radii/widths, bounds, and GLB-derived physics dimensions. The
    scale is folded into `source_hash`.
@@ -81,7 +81,7 @@ For a GLB car, write `fixtures/cars/<id>/setup.json` as `CarTuning`
   valid.
 - `chassis.centerOfGravity` is in car coordinates. If the model origin is not
   centred between the axles, set CG Z (negative is forward) to obtain the target
-  weight split. Example: Skort uses CG `[0, 0.33, -0.30]` for ~55/45 front/rear.
+  weight split. Example: Skort uses CG `[0, 0.33, -0.26]` for ~55/45 front/rear.
 - `drivetrain.differential`: `0.0` open, intermediate LSD, `1.0` welded.
 - Handling comes from setup/tyres, not car-id or category physics branches.
 - Respect the sanitizer ranges in `crates/sim-types/src/setup.rs` (e.g. mass

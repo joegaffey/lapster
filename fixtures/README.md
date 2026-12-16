@@ -54,7 +54,7 @@ cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb \
   --setup fixtures/cars/mazda-rx7/drift-setup.json --livery drift --category drift
 cargo run -p asset-compiler -- bake-glb fixtures/cars/skort/skort.glb \
   fixtures/cars/skort/skort.sima --id skort --setup fixtures/cars/skort/setup.json \
-  --category road --scale 4.2
+  --category road --scale 3.6
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/drift-sketchfab
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/race-loop
 tools/speed-dreams/build-car.sh fixtures/sources/cars/sc-deckard-conejo \
