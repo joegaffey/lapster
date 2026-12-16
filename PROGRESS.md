@@ -23,6 +23,16 @@ and this file before continuing. Detailed history is archived in
   Controls with persisted manual override (`selectedDeviceId`) and an Auto
   option, so bogus entries such as a USB speaker cannot mask the real gamepad;
   the device list updates live when a pad wakes on a button press.
+- Driving input selector in Settings > Controls (`lapster.driving-input.v1`,
+  dev variant `.dev.v1`): `Auto (Wheel → Gamepad → Keyboard)`, `Wheel`,
+  `Gamepad`, and `Keyboard`, with a status line showing the active source and
+  explicit-fallback text when a selected device is unavailable. Exactly one
+  active source owns steering, throttle, brake, clutch, handbrake, and gears;
+  non-driving gamepad actions (Pause, Camera, Reset, Ready, menu navigation)
+  and keyboard C/R/Esc stay available. Switching away from Wheel stops FFB and
+  skips wheel telemetry; an explicit `WheelFfb.setFfbActive` gate prevents both
+  mailbox and telemetry from reapplying force while inactive, and FFB resumes
+  when Wheel becomes active again.
 - Single-player pause: Esc and gamepad Start/Pause toggle the ☰ app menu and
   freeze physics (worker and main-thread), AI, race clock, countdown timers,
   audio/remote audio/start-beep contexts (no hanging tone), FFB, and wheel
@@ -34,10 +44,9 @@ and this file before continuing. Detailed history is archived in
   close). `RaceDirector.pause/resume` excludes paused time from elapsed and
   finish times. Audio toggle while paused toggles mute preference; FPS counter
   continues updating while paused.
-- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 195; CI
-  viewer 148 passed/1 skipped; focused specs 52 passed; WebGL2 fallback 2/2;
-  Drive XR 7/7. Local non-CI viewer has 2 known SwiftShader screenshot diffs
-  (garage/track viewer).
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 202; CI
+  viewer 152 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
+  viewer has 2 known SwiftShader screenshot diffs (garage/track viewer).
 - Addresses TD-0042.
 
 ## Unified start grid and drift races (2026-12-07)

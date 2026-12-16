@@ -89,6 +89,14 @@ import {
   gamepadStorageKey,
   type GamepadSample,
 } from "../src/input/gamepad.ts";
+import {
+  drivingInputStorageKey,
+  loadDrivingInputPreference,
+  resolveDrivingInput,
+  sanitizeDrivingInputPreference,
+  type DrivingInputPreference,
+  type DrivingInputSource,
+} from "../src/input/driving-input.ts";
 import { RelayClient } from "../src/net/relay.ts";
 import {
   MULTIPLAYER_INTERPOLATION_MS,
@@ -431,6 +439,7 @@ const raceOverlay = document.querySelector<HTMLCanvasElement>("#race-overlay")!;
 const raceOverlayCtx = raceOverlay.getContext("2d", { willReadFrequently: true });
 
 const CAMERA_STORAGE_KEY = BUILD_CHANNEL === "dev" ? "lapster.camera.dev.v1" : "lapster.camera.v1";
+const DRIVING_INPUT_STORAGE_KEY = drivingInputStorageKey(BUILD_CHANNEL === "dev");
 const keys = new Set<string>();
 const wheelButtons = new Map<string, boolean>();
 const GAMEPAD_MENU_BUTTONS = [
@@ -457,6 +466,7 @@ let lastSpeedMps = 0;
 let previousForward = false;
 let previousReverse = false;
 let previousPadThrottle = 0;
+let previousWheelThrottle = 0;
 type CameraMode = "chase" | "bonnet" | "cockpit" | "isometric";
 let cameraMode: CameraMode = "chase";
 let bodyVisible = true;
@@ -509,6 +519,11 @@ let sessionAiRoster: Array<{ id: string; engine: string; vehicle: string }> = []
 let wheel: WheelFfb | null = null;
 let ffbSab: SharedArrayBuffer | null = null;
 let gamepadManager: GamepadManager | null = null;
+let drivingInputPreference: DrivingInputPreference = loadDrivingInputPreference(
+  undefined,
+  DRIVING_INPUT_STORAGE_KEY,
+);
+let activeDrivingSource: DrivingInputSource = "keyboard";
 const storedAudioPreference = loadAudioPreference();
 let audioEnabled = storedAudioPreference.enabled;
 let audioMuted = storedAudioPreference.muted;
@@ -2429,6 +2444,12 @@ function reconcileWorkerPause(): Promise<void> {
   return workerPauseChain;
 }
 
+function syncWheelFfbGate(): void {
+  wheel?.setFfbActive(
+    activeDrivingSource === "wheel" && !gamePaused && !document.hidden,
+  );
+}
+
 function reconcileGamePause(): void {
   const next =
     !mpMode &&
@@ -2440,12 +2461,12 @@ function reconcileGamePause(): void {
   }
   gamePaused = next;
   appMenuController?.setPaused(next);
+  syncWheelFfbGate();
   const nowMs = performance.now();
   if (next) {
     raceDirector?.pause(nowMs);
     pauseCountdownTimers(nowMs);
     suspendPausedMedia();
-    wheel?.stop();
     keys.clear();
     queuedShift = 0;
     queuedNeutral = false;
@@ -2455,6 +2476,7 @@ function reconcileGamePause(): void {
     previousForward = false;
     previousReverse = false;
     previousPadThrottle = 0;
+    previousWheelThrottle = 0;
     wheelButtons.clear();
     writeNeutralWorkerInput();
   } else {
@@ -2702,6 +2724,7 @@ function reset() {
   previousForward = false;
   previousReverse = false;
   previousPadThrottle = 0;
+  previousWheelThrottle = 0;
   wheelGearUntil = 0;
   shiftTimer = 0;
   queuedShift = 0;
@@ -3488,11 +3511,11 @@ async function boot() {
   armAudioGesture();
   document.addEventListener("visibilitychange", () => {
     reconcileGamePause();
+    syncWheelFfbGate();
     if (document.hidden) {
       // Background suspension applies in every mode, including multiplayer
       // where the simulation and race clock keep running.
       suspendPausedMedia();
-      wheel?.stop();
     } else if (mpMode) {
       // Multiplayer never sets gamePaused; resume the contexts suspended on
       // hide without pausing simulation.
@@ -4223,8 +4246,18 @@ async function boot() {
   window.addEventListener("pagehide", () => gamepadManager?.destroy());
   let directWheelSteering = true;
   let appliedDirectSteering = false;
+  function resolveActiveDrivingSource(): DrivingInputSource {
+    return resolveDrivingInput(drivingInputPreference, {
+      wheelHasSteering: wheel?.hasSteering === true,
+      gamepadConnected: gamepadManager?.getState().connected === true,
+    });
+  }
   function syncDirectSteering(): void {
-    const enabled = directWheelSteering && wheel?.hasSteering === true;
+    activeDrivingSource = resolveActiveDrivingSource();
+    const enabled =
+      directWheelSteering &&
+      wheel?.hasSteering === true &&
+      activeDrivingSource === "wheel";
     if (enabled === appliedDirectSteering) {
       return;
     }
@@ -4232,10 +4265,20 @@ async function boot() {
     (driver as unknown as { set_direct_steering?: (enabled: boolean) => void })
       .set_direct_steering?.(enabled);
   }
+  const applyDrivingInputPreference = (
+    preference: DrivingInputPreference,
+  ): void => {
+    drivingInputPreference = sanitizeDrivingInputPreference(preference);
+    activeDrivingSource = resolveActiveDrivingSource();
+    syncDirectSteering();
+    syncWheelFfbGate();
+  };
   const settings = setupAssistsDialog(driver, {
     category: selectedCategory,
     wheel: wheel ?? undefined,
     gamepad: gamepadManager ?? undefined,
+    drivingInput: true,
+    onDrivingInputChange: applyDrivingInputPreference,
     onChange: (next) => {
       autoGears = next.autoGears;
       autoClutch = next.autoClutch;
@@ -4336,6 +4379,7 @@ async function boot() {
     const gamepadPoll = gamepadManager?.poll() ?? null;
     const padSample = gamepadPoll?.sample ?? null;
     syncDirectSteering();
+    syncWheelFfbGate();
     const now = nowMs / 1000;
     const delta = Math.min(Math.max(now - lastFrame, 0), 0.05);
     lastFrame = now;
@@ -4356,6 +4400,7 @@ async function boot() {
       previousForward = false;
       previousReverse = false;
       previousPadThrottle = 0;
+      previousWheelThrottle = 0;
       syncPausedWheelButtons();
       writeNeutralWorkerInput();
       raceDirector?.pause(performance.now());
@@ -4387,6 +4432,8 @@ async function boot() {
     const pad: GamepadSample | null =
       useGamepad && padSample ? padSample : null;
 
+    // Non-driving gamepad actions stay available regardless of which device
+    // owns the driving controls.
     if (pad?.reset) {
       reset();
       return true;
@@ -4395,10 +4442,40 @@ async function boot() {
       toggleCameraMode();
     }
 
-    if (wheel?.hasSteering) {
-      steer = wheel.steering;
-    } else if (pad && pad.steer !== 0) {
-      steer = pad.steer;
+    // Advance every wheel button edge each frame so a button pressed while the
+    // wheel is inactive cannot fire later when the wheel becomes active.
+    const wheelShiftUp = wheelButtonPressed("shiftUp");
+    const wheelGearUp = wheelButtonPressed("gearUp");
+    const wheelShiftDown = wheelButtonPressed("shiftDown");
+    const wheelGearDown = wheelButtonPressed("gearDown");
+    const wheelNeutral = wheelButtonPressed("neutral");
+    const wheelReverse = wheelButtonPressed("reverse");
+    const wheelReady = wheelButtonPressed("ready");
+    if (wheelReady || pad?.ready) {
+      requestRaceReady();
+    }
+
+    const source = activeDrivingSource;
+    const rawPadThrottle = pad ? pad.throttle : 0;
+    const rawPadBrake = pad ? pad.brake : 0;
+    const rawWheelThrottle = wheelChannel("throttle");
+    const rawWheelBrake = wheelChannel("brake");
+    const padThrottlePressed =
+      rawPadThrottle > 0.05 && previousPadThrottle <= 0.05;
+    const wheelThrottlePressed =
+      rawWheelThrottle > 0.05 && previousWheelThrottle <= 0.05;
+    const keyboard = source === "keyboard";
+    const forwardKey =
+      keyboard && (keys.has("w") || keys.has("arrowup"));
+    const reverseKey =
+      keyboard && (keys.has("s") || keys.has("arrowdown"));
+    const forwardPressed = forwardKey && !previousForward;
+    const reversePressed = reverseKey && !previousReverse;
+
+    if (source === "wheel") {
+      steer = wheel?.hasSteering === true ? wheel.steering : 0;
+    } else if (source === "gamepad") {
+      steer = pad ? pad.steer : 0;
     } else {
       const steerLeft = keys.has("a") || keys.has("arrowleft");
       const steerRight = keys.has("d") || keys.has("arrowright");
@@ -4406,84 +4483,93 @@ async function boot() {
       steer = rateLimitSteering(steer, targetSteer, playerSteeringRate, delta);
     }
 
-    const padThrottle = pad ? pad.throttle : 0;
-    const padBrake = pad ? pad.brake : 0;
-    const padThrottlePressed =
-      padThrottle > 0.05 && previousPadThrottle <= 0.05;
-    const forwardKey = keys.has("w") || keys.has("arrowup");
-    const reverseKey = keys.has("s") || keys.has("arrowdown");
-    const forwardPressed = forwardKey && !previousForward;
-    const reversePressed = reverseKey && !previousReverse;
     const stopped = Math.abs(lastSpeedMps) < STOP_SPEED_MPS;
     const gearBefore = gear;
     if (autoGears && stopped && gear === 0) {
-      if (
-        (forwardPressed || padThrottlePressed) &&
-        !reverseKey &&
-        padBrake < 0.05
-      ) {
-        gear = 1;
-      } else if (
-        reversePressed &&
-        !forwardKey &&
-        padThrottle < 0.05
-      ) {
-        gear = -1;
+      if (source === "keyboard") {
+        if (forwardPressed && !reverseKey) {
+          gear = 1;
+        } else if (reversePressed && !forwardKey) {
+          gear = -1;
+        }
+      } else if (source === "gamepad") {
+        if (padThrottlePressed && rawPadBrake < 0.05) {
+          gear = 1;
+        }
+      } else if (source === "wheel") {
+        if (wheelThrottlePressed && rawWheelBrake < 0.05) {
+          gear = 1;
+        }
       }
     }
     previousForward = forwardKey;
     previousReverse = reverseKey;
-    previousPadThrottle = padThrottle;
+    previousPadThrottle = rawPadThrottle;
+    previousWheelThrottle = rawWheelThrottle;
+
     let throttle = 0;
     let brake = 0;
-
-    if (forwardKey && reverseKey) {
-      brake = 1;
-    } else if (forwardKey) {
-      if (gear < 0) {
+    if (source === "keyboard") {
+      if (forwardKey && reverseKey) {
         brake = 1;
-        if (autoGears && stopped && forwardPressed) {
-          gear = 1;
+      } else if (forwardKey) {
+        if (gear < 0) {
+          brake = 1;
+          if (autoGears && stopped && forwardPressed) {
+            gear = 1;
+          }
+        } else {
+          throttle = 1;
         }
-      } else {
-        throttle = 1;
-      }
-    } else if (reverseKey) {
-      if (gear > 0) {
-        brake = 1;
-        if (autoGears && stopped && reversePressed) {
-          gear = -1;
+      } else if (reverseKey) {
+        if (gear > 0) {
+          brake = 1;
+          if (autoGears && stopped && reversePressed) {
+            gear = -1;
+          }
+        } else if (gear < 0) {
+          throttle = 1;
         }
-      } else if (gear < 0) {
-        throttle = 1;
       }
+    } else if (source === "wheel") {
+      throttle = rawWheelThrottle;
+      brake = rawWheelBrake;
+    } else if (source === "gamepad") {
+      throttle = rawPadThrottle;
+      brake = rawPadBrake;
     }
 
-    throttle = Math.max(throttle, wheelChannel("throttle"), padThrottle);
-    brake = Math.max(brake, wheelChannel("brake"), padBrake);
-    let handbrake = Math.max(
-      keys.has(" ") ? 1 : 0,
-      wheelChannel("handbrake"),
-      pad ? pad.handbrake : 0,
-    );
+    let handbrake = 0;
+    if (source === "keyboard") {
+      handbrake = keys.has(" ") ? 1 : 0;
+    } else if (source === "wheel") {
+      handbrake = wheelChannel("handbrake");
+    } else if (source === "gamepad") {
+      handbrake = pad ? pad.handbrake : 0;
+    }
 
-    const keyShiftUp = queuedShift > 0;
-    const keyShiftDown = queuedShift < 0;
-    const keyNeutral = queuedNeutral;
-    const keyReverse = queuedReverse;
+    const keyShiftUp = keyboard && queuedShift > 0;
+    const keyShiftDown = keyboard && queuedShift < 0;
+    const keyNeutral = keyboard && queuedNeutral;
+    const keyReverse = keyboard && queuedReverse;
     queuedShift = 0;
     queuedNeutral = false;
     queuedReverse = false;
 
-    const shiftUp = wheelButtonPressed("shiftUp") || Boolean(pad?.shiftUp);
-    const gearUp = wheelButtonPressed("gearUp");
-    const shiftDown = wheelButtonPressed("shiftDown") || Boolean(pad?.shiftDown);
-    const gearDown = wheelButtonPressed("gearDown");
-    const neutral = wheelButtonPressed("neutral") || Boolean(pad?.neutral);
-    const reverse = wheelButtonPressed("reverse") || Boolean(pad?.reverse);
-    if (wheelButtonPressed("ready") || pad?.ready) {
-      requestRaceReady();
-    }
+    const shiftUp =
+      (source === "wheel" && wheelShiftUp) ||
+      (source === "gamepad" && Boolean(pad?.shiftUp));
+    const gearUp = source === "wheel" && wheelGearUp;
+    const shiftDown =
+      (source === "wheel" && wheelShiftDown) ||
+      (source === "gamepad" && Boolean(pad?.shiftDown));
+    const gearDown = source === "wheel" && wheelGearDown;
+    const neutral =
+      (source === "wheel" && wheelNeutral) ||
+      (source === "gamepad" && Boolean(pad?.neutral));
+    const reverse =
+      (source === "wheel" && wheelReverse) ||
+      (source === "gamepad" && Boolean(pad?.reverse));
     let manualGear = false;
 
     if (neutral || keyNeutral) {
@@ -4494,23 +4580,27 @@ async function boot() {
       gear = -1;
       manualGear = true;
     }
-    let numberedGear = 0;
-    for (let index = 1; index <= 8; index += 1) {
-      if (index <= maxGear && wheelChannel(`gear${index}`) > 0.5) {
-        numberedGear = index;
-        break;
+    if (source === "wheel") {
+      let numberedGear = 0;
+      for (let index = 1; index <= 8; index += 1) {
+        if (index <= maxGear && wheelChannel(`gear${index}`) > 0.5) {
+          numberedGear = index;
+          break;
+        }
       }
-    }
-    if (numberedGear > 0) {
-      if (gear !== numberedGear) {
-        gear = numberedGear;
+      if (numberedGear > 0) {
+        if (gear !== numberedGear) {
+          gear = numberedGear;
+        }
+        heldNumberedGear = numberedGear;
+        manualGear = true;
+      } else if (heldNumberedGear > 0) {
+        heldNumberedGear = 0;
+        gear = 0;
+        manualGear = true;
       }
-      heldNumberedGear = numberedGear;
-      manualGear = true;
-    } else if (heldNumberedGear > 0) {
+    } else {
       heldNumberedGear = 0;
-      gear = 0;
-      manualGear = true;
     }
     if (shiftUp || gearUp || keyShiftUp) {
       if (gear > 0 && gear < maxGear) {
@@ -4545,11 +4635,16 @@ async function boot() {
       autoShiftCooldown = Math.max(autoShiftCooldown, 0.35);
     }
 
-    const manualClutch = Math.max(
-      keys.has("shift") ? 1 : 0,
-      wheelChannel("clutch"),
-      pad ? pad.clutch : 0,
-    );
+    const manualClutch =
+      source === "keyboard"
+        ? keys.has("shift")
+          ? 1
+          : 0
+        : source === "wheel"
+          ? wheelChannel("clutch")
+          : pad
+            ? pad.clutch
+            : 0;
     let clutch = manualClutch;
     if (autoClutch) {
       if (shiftTimer > 0) {
@@ -4608,7 +4703,9 @@ async function boot() {
             telemetry.wheels,
             limiterActive,
           );
-          wheel?.updateTelemetry(telemetry);
+          if (activeDrivingSource === "wheel") {
+            wheel?.updateTelemetry(telemetry);
+          }
           updateHud(telemetry);
         }
       } else {
@@ -4629,7 +4726,9 @@ async function boot() {
           telemetry.wheels,
           limiterActive,
         );
-        wheel?.updateTelemetry(telemetry);
+        if (activeDrivingSource === "wheel") {
+          wheel?.updateTelemetry(telemetry);
+        }
         updateHud(telemetry);
       }
 
