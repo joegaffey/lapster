@@ -174,6 +174,8 @@ export class RaceDirector {
   private readonly startOrder: number[];
   private readonly cars = new Map<number, InternalCar>();
   private startTime: number | null = null;
+  private paused = false;
+  private pauseStart: number | null = null;
 
   constructor(options: RaceDirectorOptions) {
     this.totalLaps = Math.max(1, Math.trunc(options.totalLaps));
@@ -193,12 +195,42 @@ export class RaceDirector {
   start(now: number = this.now()): void {
     if (this.startTime === null) {
       this.startTime = now;
+      if (this.paused) {
+        this.pauseStart = now;
+      }
     }
+  }
+
+  /** Freezes the race clock at `now` until resume() is called. */
+  pause(now: number = this.now()): void {
+    if (this.paused) {
+      return;
+    }
+    this.paused = true;
+    this.pauseStart = now;
+  }
+
+  /** Resumes a paused race clock, excluding the paused interval. */
+  resume(now: number = this.now()): void {
+    if (!this.paused) {
+      return;
+    }
+    this.paused = false;
+    if (this.startTime !== null && this.pauseStart !== null) {
+      this.startTime += Math.max(0, now - this.pauseStart);
+    }
+    this.pauseStart = null;
+  }
+
+  get isPaused(): boolean {
+    return this.paused;
   }
 
   /** Clears lap progress, finish records, and the race clock. */
   reset(): void {
     this.startTime = null;
+    this.paused = false;
+    this.pauseStart = null;
     this.cars.clear();
     this.cars.set(PLAYER_SLOT, initialCar(PLAYER_SLOT, true));
     for (const slot of this.aiSlots) {
@@ -217,7 +249,9 @@ export class RaceDirector {
     if (this.startTime === null) {
       return 0;
     }
-    return Math.max(0, (now - this.startTime) / 1000);
+    const effectiveNow =
+      this.paused && this.pauseStart !== null ? this.pauseStart : now;
+    return Math.max(0, (effectiveNow - this.startTime) / 1000);
   }
 
   updatePlayer(view: RaceStateView, now: number = this.now()): void {

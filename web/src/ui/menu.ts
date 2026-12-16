@@ -1,3 +1,8 @@
+import {
+  firstStandardGamepad,
+  gamepadButtonValue,
+} from "../input/gamepad.ts";
+
 const STYLE_ID = "lapster-app-menu-style";
 
 const STYLE = `
@@ -107,6 +112,9 @@ const STYLE = `
 #app-menu .app-menu-body > *:hover {
   background: #1c2430;
 }
+#app-menu .app-menu-body > [hidden] {
+  display: none;
+}
 #app-menu .app-menu-body > *:focus-visible {
   outline: 2px solid #38bdf8;
   outline-offset: 2px;
@@ -161,15 +169,38 @@ function ensureStyle(): void {
   document.head.append(style);
 }
 
+export interface AppMenuOptions {
+  onOpen?: () => void;
+  onClose?: () => void;
+  gamepadNavigation?: boolean;
+}
+
+export interface AppMenuController {
+  open(): void;
+  close(): void;
+  toggle(): void;
+  isOpen(): boolean;
+  setPaused(paused: boolean): void;
+}
+
+interface NavButtons {
+  up: boolean;
+  down: boolean;
+  a: boolean;
+  b: boolean;
+}
+
 /**
  * Collapse the viewer controls into a single hamburger button that opens a
  * native menu dialog. Existing controls keep their IDs and handlers; they are
  * moved into the dialog rather than rebuilt.
  */
-export function setupMenu(): void {
+export function setupMenu(
+  options: AppMenuOptions = {},
+): AppMenuController | null {
   const controls = document.querySelector<HTMLElement>("#viewer-controls");
   if (!controls || document.querySelector("#app-menu")) {
-    return;
+    return null;
   }
 
   ensureStyle();
@@ -190,6 +221,14 @@ export function setupMenu(): void {
 
   const body = document.createElement("div");
   body.className = "app-menu-body";
+
+  const resumeButton = document.createElement("button");
+  resumeButton.id = "menu-resume";
+  resumeButton.type = "button";
+  resumeButton.textContent = "Resume";
+  resumeButton.hidden = true;
+  resumeButton.setAttribute("data-testid", "menu-resume");
+  body.append(resumeButton);
 
   // Move the existing controls (and the Info toggle injected by setupHud)
   // into the dialog. Their listeners move with the nodes. Marked static
@@ -214,28 +253,205 @@ export function setupMenu(): void {
   openButton.setAttribute("aria-expanded", "false");
   controls.append(openButton);
 
+  let lastOpen = false;
+  let pausedState = false;
+  let navFrame: number | null = null;
+  let navPrevious: NavButtons | null = null;
+
   const setExpanded = (expanded: boolean) => {
     openButton.setAttribute("aria-expanded", String(expanded));
+  };
+
+  const focusableMenuItems = (): HTMLElement[] =>
+    Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        ".app-menu-body button, .app-menu-body a[href], .app-menu-body select",
+      ),
+    ).filter(
+      (item) =>
+        !item.hidden &&
+        !item.hasAttribute("hidden") &&
+        item.getAttribute("aria-hidden") !== "true" &&
+        !(item as HTMLButtonElement).disabled &&
+        item.getClientRects().length > 0,
+    );
+
+  const focusMenuItem = (delta: number) => {
+    const items = focusableMenuItems();
+    if (items.length === 0) {
+      return;
+    }
+    const active =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const current = active ? items.indexOf(active) : -1;
+    const next =
+      current === -1
+        ? delta > 0
+          ? 0
+          : items.length - 1
+        : (current + delta + items.length) % items.length;
+    items[next].focus();
+  };
+
+  const activateFocusedMenuItem = () => {
+    const items = focusableMenuItems();
+    const active =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    if (!active || !items.includes(active)) {
+      return;
+    }
+    active.click();
+  };
+
+  const stopGamepadNavigation = () => {
+    if (navFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(navFrame);
+    }
+    navFrame = null;
+    navPrevious = null;
+  };
+
+  const pollGamepad = () => {
+    if (!dialog.open) {
+      navPrevious = null;
+      return;
+    }
+    if (document.querySelector("dialog[open]:not(#app-menu)")) {
+      navPrevious = null;
+      return;
+    }
+    const pad = firstStandardGamepad();
+    if (!pad) {
+      navPrevious = null;
+      return;
+    }
+    const current = readNavButtons(pad);
+    const previous = navPrevious;
+    navPrevious = current;
+    if (!previous) {
+      return;
+    }
+    const pressed = (name: keyof NavButtons) =>
+      current[name] && !previous[name];
+    if (pressed("down")) {
+      focusMenuItem(1);
+    } else if (pressed("up")) {
+      focusMenuItem(-1);
+    }
+    if (pressed("b")) {
+      close();
+      return;
+    }
+    if (pressed("a")) {
+      activateFocusedMenuItem();
+    }
+  };
+
+  const readNavButtons = (
+    pad: Parameters<typeof gamepadButtonValue>[0],
+  ): NavButtons => ({
+    up: gamepadButtonValue(pad, 12) > 0.5,
+    down: gamepadButtonValue(pad, 13) > 0.5,
+    a: gamepadButtonValue(pad, 0) > 0.5,
+    b: gamepadButtonValue(pad, 1) > 0.5,
+  });
+
+  const startGamepadNavigation = () => {
+    if (
+      options.gamepadNavigation === false ||
+      navFrame !== null ||
+      typeof requestAnimationFrame !== "function"
+    ) {
+      return;
+    }
+    const pad = firstStandardGamepad();
+    navPrevious = pad ? readNavButtons(pad) : null;
+    const tick = () => {
+      navFrame = null;
+      if (!dialog.open) {
+        navPrevious = null;
+        return;
+      }
+      pollGamepad();
+      if (!dialog.open) {
+        return;
+      }
+      navFrame = requestAnimationFrame(tick);
+    };
+    navFrame = requestAnimationFrame(tick);
+  };
+
+  const notifyOpenState = () => {
+    const open = dialog.open;
+    if (open === lastOpen) {
+      return;
+    }
+    lastOpen = open;
+    setExpanded(open);
+    if (open) {
+      startGamepadNavigation();
+      options.onOpen?.();
+    } else {
+      stopGamepadNavigation();
+      options.onClose?.();
+    }
+  };
+
+  const open = () => {
+    if (!dialog.open) {
+      dialog.showModal();
+    }
+    notifyOpenState();
   };
 
   const close = () => {
     if (dialog.open) {
       dialog.close();
     }
-    setExpanded(false);
+    notifyOpenState();
+  };
+
+  const toggle = () => {
+    if (dialog.open) {
+      close();
+    } else {
+      open();
+    }
+  };
+
+  const setPaused = (paused: boolean) => {
+    pausedState = paused;
+    resumeButton.hidden = !pausedState;
+    if (!pausedState && document.activeElement === resumeButton) {
+      resumeButton.blur();
+    }
   };
 
   openButton.addEventListener("click", () => {
     if (dialog.open) {
       return;
     }
-    dialog.showModal();
-    setExpanded(true);
+    open();
   });
 
   closeButton.addEventListener("click", close);
-  dialog.addEventListener("close", () => setExpanded(false));
-  dialog.addEventListener("cancel", () => setExpanded(false));
+  resumeButton.addEventListener("click", close);
+  dialog.addEventListener("close", () => notifyOpenState());
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
+  dialog.addEventListener("toggle", () => {
+    if (dialog.open) {
+      startGamepadNavigation();
+    } else {
+      stopGamepadNavigation();
+    }
+  });
 
   // Close before the activated item's own handler runs so that Settings,
   // Tuning, and Info can open as a second layer. Links still navigate.
@@ -273,4 +489,12 @@ export function setupMenu(): void {
     }
   });
   observer.observe(controls, { childList: true });
+
+  return {
+    open,
+    close,
+    toggle,
+    isOpen: () => dialog.open,
+    setPaused,
+  };
 }

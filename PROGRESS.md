@@ -1,11 +1,38 @@
 # Project Progress
 
-Last updated: 2026-12-07
-Current phase: **Unified track start grid and drift races implemented (ADR-0032); promotion in progress**
+Last updated: 2026-12-16
+Current phase: **Gamepad input and pause menu implemented on `feat/gamepad-input`; PR pending**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Gamepad input and pause menu (2026-12-16)
+
+- Added Gamepad API support in Drive with auto-configured standard bindings and
+  per-device user overrides in Settings > Controls: analog steer/throttle/brake,
+  handbrake, clutch, shifts (up/down/neutral/reverse), camera view cycle, reset,
+  race Ready, and Pause. Defaults are left-stick steer (deadzone 0.15, left
+  positive), RT/LT throttle/brake, A handbrake, B clutch, RB/LB shift, D-pad
+  Up/Down neutral/reverse, Y camera, X reset, Start pause; A also triggers
+  Ready when the Ready gate is shown. Bindings persist per `gamepad.id` under
+  `lapster.gamepad.v1` (dev variant `.dev.v1`) with press-to-capture remap and
+  reset-to-auto.
+- Single-player pause: Esc and gamepad Start/Pause toggle the ☰ app menu and
+  freeze physics (worker and main-thread), AI, race clock, countdown timers,
+  audio/remote audio/start-beep contexts (no hanging tone), FFB, and wheel
+  updates; Resume/Esc/Start/close resumes. Settings/Tuning opened from the
+  paused menu keep play paused until closed, and hidden tabs pause with audio
+  suspended. Multiplayer never pauses simulation/audio/race clock; Esc/Start
+  still toggles the ☰ menu, and background audio suspends on hidden.
+- Basic gamepad navigation for the ☰ menu (D-pad Up/Down focus, A activate, B
+  close). `RaceDirector.pause/resume` excludes paused time from elapsed and
+  finish times. Audio toggle while paused toggles mute preference; FPS counter
+  continues updating while paused.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 191; CI
+  viewer 147 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
+  viewer has 2 known SwiftShader screenshot diffs (garage/track viewer).
+- Addresses TD-0042.
 
 ## Unified start grid and drift races (2026-12-07)
 
