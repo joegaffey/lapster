@@ -1,7 +1,7 @@
 # Project Progress
 
 Last updated: 2026-12-16
-Current phase: **Gamepad input and pause menu implemented on `feat/gamepad-input`; PR pending**
+Current phase: **Gamepad input and pause menu implemented on `feat/gamepad-input` (PR #103 to dev)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
@@ -18,6 +18,11 @@ and this file before continuing. Detailed history is archived in
   Ready when the Ready gate is shown. Bindings persist per `gamepad.id` under
   `lapster.gamepad.v1` (dev variant `.dev.v1`) with press-to-capture remap and
   reset-to-auto.
+- Multi-device selection ranks standard-mapped/axis-capable controllers first,
+  ignores disconnected entries, and exposes a Device picker in Settings >
+  Controls with persisted manual override (`selectedDeviceId`) and an Auto
+  option, so bogus entries such as a USB speaker cannot mask the real gamepad;
+  the device list updates live when a pad wakes on a button press.
 - Single-player pause: Esc and gamepad Start/Pause toggle the ☰ app menu and
   freeze physics (worker and main-thread), AI, race clock, countdown timers,
   audio/remote audio/start-beep contexts (no hanging tone), FFB, and wheel
@@ -29,9 +34,10 @@ and this file before continuing. Detailed history is archived in
   close). `RaceDirector.pause/resume` excludes paused time from elapsed and
   finish times. Audio toggle while paused toggles mute preference; FPS counter
   continues updating while paused.
-- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 191; CI
-  viewer 147 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
-  viewer has 2 known SwiftShader screenshot diffs (garage/track viewer).
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 195; CI
+  viewer 148 passed/1 skipped; focused specs 52 passed; WebGL2 fallback 2/2;
+  Drive XR 7/7. Local non-CI viewer has 2 known SwiftShader screenshot diffs
+  (garage/track viewer).
 - Addresses TD-0042.
 
 ## Unified start grid and drift races (2026-12-07)

@@ -14,29 +14,61 @@ async function waitForDrive(page: Page) {
 async function installFakeGamepads(page: Page, disableHid = false) {
   await page.addInitScript(() => {
     const pads: any[] = [];
-    const makePad = (id: string, mapping = "standard") => ({
+    const makePad = (
+      id: string,
+      mapping = "standard",
+      options: {
+        index?: number;
+        axes?: number[];
+        buttons?: number;
+        connected?: boolean;
+      } = {},
+    ) => ({
       id,
-      index: 0,
-      connected: true,
+      index: options.index ?? 0,
+      connected: options.connected ?? true,
       mapping,
-      axes: [0, 0, 0, 0],
-      buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+      axes: options.axes ?? [0, 0, 0, 0],
+      buttons: Array.from({ length: options.buttons ?? 17 }, () => ({
+        pressed: false,
+        value: 0,
+      })),
       timestamp: 0,
     });
+    const getGamepads = () => {
+      const result: any[] = [];
+      for (const pad of pads) {
+        result[pad.index] = pad;
+      }
+      return result;
+    };
     (window as any).__fakeGamepads = pads;
     Object.defineProperty(navigator, "getGamepads", {
       configurable: true,
-      value: () => pads,
+      value: getGamepads,
     });
     (window as any).__connectFakeGamepad = (
       id: string,
       mapping = "standard",
+      options: {
+        index?: number;
+        axes?: number[];
+        buttons?: number;
+        connected?: boolean;
+      } = {},
     ) => {
       const existing = pads.find((pad: any) => pad.id === id);
       if (existing) {
         return existing;
       }
-      const pad = makePad(id, mapping);
+      let index = options.index;
+      if (index === undefined) {
+        index = 0;
+        while (pads.some((pad: any) => pad.index === index)) {
+          index += 1;
+        }
+      }
+      const pad = makePad(id, mapping, { ...options, index });
       pads.push(pad);
       window.dispatchEvent(new Event("gamepadconnected"));
       return pad;
@@ -141,10 +173,27 @@ async function tapPadButton(
   await setPadButton(page, id, button, 0);
 }
 
-async function connectPad(page: Page, id: string): Promise<void> {
-  await page.evaluate((padId) => {
-    (window as any).__connectFakeGamepad(padId);
-  }, id);
+async function connectPad(
+  page: Page,
+  id: string,
+  options: {
+    mapping?: string;
+    index?: number;
+    axes?: number[];
+    buttons?: number;
+    connected?: boolean;
+  } = {},
+): Promise<void> {
+  await page.evaluate(
+    ({ padId, connectOptions }) => {
+      (window as any).__connectFakeGamepad(
+        padId,
+        connectOptions.mapping ?? "standard",
+        connectOptions,
+      );
+    },
+    { padId: id, connectOptions: options },
+  );
   await nextFrames(page);
 }
 
@@ -495,6 +544,103 @@ test("Settings Controls configures gamepads without a wheel, persists per device
   await expect(
     page.locator("#gamepad-binding-camera .gamepad-binding-value"),
   ).toHaveText("B");
+  expect(pageErrors).toEqual([]);
+});
+
+test("multiple gamepads prefer the standard controller and support manual selection", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await installFakeGamepads(page, true);
+  const url =
+    "/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=gamepad-multi-device";
+  await page.goto(url);
+  await waitForDrive(page);
+  const speaker = "USB Speaker";
+  const standard = "Fake Standard Gamepad";
+  await connectPad(page, speaker, {
+    index: 0,
+    mapping: "",
+    axes: [],
+    buttons: 2,
+  });
+  await connectPad(page, standard, { index: 1, mapping: "standard" });
+
+  // The real standard pad drives pause/Start even though the speaker is at
+  // array index 0.
+  await tapPadButton(page, standard, 9);
+  await expect(page.locator("#app-menu")).toBeVisible();
+  await expect(page.locator("#menu-resume")).toBeVisible();
+
+  // Menu D-pad navigation also uses the standard pad rather than the speaker.
+  await tapPadButton(page, standard, 13);
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.id ?? ""))
+    .toBe("menu-resume");
+
+  await page.locator("#assists-open").click();
+  await page.locator("#tab-controls").click();
+  const deviceSelect = page.locator("#gamepad-device");
+  await expect(deviceSelect).toHaveValue("");
+  await expect(deviceSelect.locator("option")).toHaveCount(3);
+  await expect(deviceSelect).toContainText(
+    "Auto (prefer standard gamepad)",
+  );
+  await expect(deviceSelect).toContainText("USB Speaker · index 0 · mapping: —");
+  await expect(deviceSelect).toContainText(
+    "Fake Standard Gamepad · index 1 · mapping: standard",
+  );
+  await expect(page.locator("#gamepad-status")).toContainText(standard);
+  await expect(page.locator("#gamepad-status")).not.toContainText("manual");
+  await expect(page.locator("#gamepad-device-hint")).toContainText(
+    "Multiple devices detected",
+  );
+
+  // Choosing the speaker overrides auto selection and persists.
+  await deviceSelect.selectOption(speaker);
+  await expect(page.locator("#gamepad-status")).toContainText(speaker);
+  await expect(page.locator("#gamepad-status")).toContainText("manual device");
+  expect(
+    await page.evaluate(
+      () => JSON.parse(localStorage.getItem("lapster.gamepad.v1") ?? "null").selectedDeviceId,
+    ),
+  ).toBe(speaker);
+
+  // Auto returns to the standard gamepad and clears the stored preference.
+  await deviceSelect.selectOption("");
+  await expect(page.locator("#gamepad-status")).toContainText(standard);
+  await expect(page.locator("#gamepad-status")).not.toContainText(
+    "manual device",
+  );
+  expect(
+    await page.evaluate(() => {
+      const stored = JSON.parse(
+        localStorage.getItem("lapster.gamepad.v1") ?? "null",
+      );
+      return stored?.selectedDeviceId;
+    }),
+  ).toBeUndefined();
+
+  // Select the speaker again and confirm it survives reload.
+  await deviceSelect.selectOption(speaker);
+  await expect(page.locator("#gamepad-status")).toContainText(speaker);
+  await page.reload();
+  await waitForDrive(page);
+  await connectPad(page, speaker, {
+    index: 0,
+    mapping: "",
+    axes: [],
+    buttons: 2,
+  });
+  await connectPad(page, standard, { index: 1, mapping: "standard" });
+  await page.locator("#menu-open").click();
+  await page.locator("#assists-open").click();
+  await page.locator("#tab-controls").click();
+  await expect(page.locator("#gamepad-device")).toHaveValue(speaker);
+  await expect(page.locator("#gamepad-status")).toContainText(speaker);
+  await page.locator("#gamepad-device").selectOption("");
+  await expect(page.locator("#gamepad-status")).toContainText(standard);
   expect(pageErrors).toEqual([]);
 });
 

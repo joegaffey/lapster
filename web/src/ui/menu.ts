@@ -1,6 +1,6 @@
 import {
-  firstStandardGamepad,
   gamepadButtonValue,
+  preferredGamepad,
 } from "../input/gamepad.ts";
 
 const STYLE_ID = "lapster-app-menu-style";
@@ -324,7 +324,7 @@ export function setupMenu(
       navPrevious = null;
       return;
     }
-    const pad = firstStandardGamepad();
+    const pad = preferredGamepad();
     if (!pad) {
       navPrevious = null;
       return;
@@ -368,7 +368,7 @@ export function setupMenu(
     ) {
       return;
     }
-    const pad = firstStandardGamepad();
+    const pad = preferredGamepad();
     navPrevious = pad ? readNavButtons(pad) : null;
     const tick = () => {
       navFrame = null;

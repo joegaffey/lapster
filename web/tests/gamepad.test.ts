@@ -22,17 +22,29 @@ import {
   type StorageLike,
 } from "../src/input/gamepad.ts";
 
-function makePad(id = "Fake Standard Gamepad"): GamepadPadLike & {
+function makePad(
+  id = "Fake Standard Gamepad",
+  options: {
+    index?: number;
+    mapping?: string;
+    axes?: number[];
+    buttons?: number;
+    connected?: boolean;
+  } = {},
+): GamepadPadLike & {
   buttons: Array<{ pressed: boolean; value: number }>;
   axes: number[];
 } {
   return {
     id,
-    index: 0,
-    connected: true,
-    mapping: "standard",
-    axes: [0, 0, 0, 0],
-    buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+    index: options.index ?? 0,
+    connected: options.connected ?? true,
+    mapping: options.mapping ?? "standard",
+    axes: options.axes ?? [0, 0, 0, 0],
+    buttons: Array.from({ length: options.buttons ?? 17 }, () => ({
+      pressed: false,
+      value: 0,
+    })),
   };
 }
 
@@ -337,5 +349,165 @@ test("manager auto-selects, hot-plugs, captures, persists, and resets per device
   assert.equal(disconnected.connected, false);
   assert.equal(disconnected.id, "");
   reloaded.destroy();
+  manager.destroy();
+});
+
+
+test("manager prefers standard/real gamepads over a bogus USB speaker and picks up late devices", () => {
+  const storage = memoryStorage();
+  const speaker = makePad("USB Speaker", {
+    index: 0,
+    mapping: "",
+    axes: [],
+    buttons: 2,
+  });
+  const standard = makePad("Xbox Controller", { index: 1 });
+  let pads: Array<GamepadPadLike | null> = [speaker];
+  const manager = new GamepadManager({ storage, getGamepads: () => pads });
+  let state = manager.getState();
+  assert.equal(state.connected, true);
+  assert.equal(state.id, "USB Speaker");
+  assert.deepEqual(state.devices, [
+    { id: "USB Speaker", index: 0, mapping: "" },
+  ]);
+
+  pads = [speaker, standard];
+  state = manager.refresh();
+  assert.equal(state.id, "Xbox Controller");
+  assert.equal(state.index, 1);
+  assert.deepEqual(state.devices, [
+    { id: "USB Speaker", index: 0, mapping: "" },
+    { id: "Xbox Controller", index: 1, mapping: "standard" },
+  ]);
+
+  // Reconnecting with the speaker first again still selects the standard pad.
+  pads = [speaker, standard];
+  const reloaded = new GamepadManager({ storage, getGamepads: () => pads });
+  assert.equal(reloaded.getState().id, "Xbox Controller");
+  assert.equal(reloaded.getState().devices.length, 2);
+
+  // A real non-standard pad with axes still beats a button-only speaker.
+  const nonStandard = makePad("Generic Wheel Pad", {
+    index: 2,
+    mapping: "",
+    axes: [0, 0, 0],
+    buttons: 10,
+  });
+  pads = [speaker, nonStandard];
+  assert.equal(reloaded.refresh().id, "Generic Wheel Pad");
+  reloaded.destroy();
+  manager.destroy();
+});
+
+test("manager notifies when the device list changes without changing the active pad", () => {
+  const storage = memoryStorage();
+  const standard = makePad("Xbox Controller", { index: 1 });
+  const speaker = makePad("USB Speaker", {
+    index: 0,
+    mapping: "",
+    axes: [],
+    buttons: 2,
+  });
+  let pads: Array<GamepadPadLike | null> = [standard];
+  const manager = new GamepadManager({ storage, getGamepads: () => pads });
+  const states: string[] = [];
+  manager.subscribe((state) => {
+    states.push(state.devices.map((device) => device.id).join(","));
+  });
+  assert.equal(states.length, 1);
+  pads = [speaker, standard];
+  manager.refresh();
+  assert.equal(manager.getState().id, "Xbox Controller");
+  assert.equal(states[states.length - 1], "USB Speaker,Xbox Controller");
+  manager.destroy();
+});
+
+test("manager ignores disconnected entries and manual selection persists and resets to auto", () => {
+  const storage = memoryStorage();
+  const speaker = makePad("USB Speaker", {
+    index: 0,
+    mapping: "",
+    axes: [],
+    buttons: 2,
+  });
+  const standard = makePad("Xbox Controller", { index: 1 });
+  const disconnected = makePad("Ghost Pad", {
+    index: 2,
+    mapping: "standard",
+    connected: false,
+  });
+  let pads: Array<GamepadPadLike | null> = [null, disconnected];
+  const manager = new GamepadManager({ storage, getGamepads: () => pads });
+  assert.equal(manager.getState().connected, false);
+  assert.deepEqual(manager.getState().devices, []);
+
+  pads = [disconnected, speaker, standard];
+  let state = manager.refresh();
+  assert.equal(state.id, "Xbox Controller");
+  assert.deepEqual(state.devices, [
+    { id: "USB Speaker", index: 0, mapping: "" },
+    { id: "Xbox Controller", index: 1, mapping: "standard" },
+  ]);
+
+  manager.selectDevice("USB Speaker");
+  state = manager.getState();
+  assert.equal(state.id, "USB Speaker");
+  assert.equal(state.selectedDeviceId, "USB Speaker");
+  assert.equal(loadGamepadStore(storage).selectedDeviceId, "USB Speaker");
+
+  const reloaded = new GamepadManager({ storage, getGamepads: () => pads });
+  assert.equal(reloaded.getState().id, "USB Speaker");
+  assert.equal(reloaded.getState().selectedDeviceId, "USB Speaker");
+
+  // If the chosen device disconnects, auto selection takes over but the
+  // remembered preference returns when it reconnects.
+  pads = [standard];
+  assert.equal(reloaded.refresh().id, "Xbox Controller");
+  assert.equal(reloaded.getState().selectedDeviceId, "USB Speaker");
+  pads = [speaker, standard];
+  assert.equal(reloaded.refresh().id, "USB Speaker");
+
+  reloaded.selectDevice(null);
+  assert.equal(reloaded.getState().selectedDeviceId, null);
+  assert.equal(reloaded.getState().id, "Xbox Controller");
+  assert.equal(loadGamepadStore(storage).selectedDeviceId, undefined);
+
+  reloaded.destroy();
+  manager.destroy();
+});
+
+test("partial store data without selectedDeviceId still loads", () => {
+  const storage = memoryStorage();
+  storage.setItem(
+    GAMEPAD_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      devices: { "Xbox Controller": { camera: { kind: "button", index: 2 } } },
+    }),
+  );
+  const store = loadGamepadStore(storage);
+  assert.equal(store.selectedDeviceId, undefined);
+  assert.deepEqual(store.devices["Xbox Controller"]?.camera, {
+    kind: "button",
+    index: 2,
+  });
+  const standard = makePad("Xbox Controller", { index: 0 });
+  const manager = new GamepadManager({
+    storage,
+    getGamepads: () => [standard],
+  });
+  assert.equal(manager.getState().id, "Xbox Controller");
+  assert.deepEqual(manager.getState().bindings.camera, {
+    kind: "button",
+    index: 2,
+  });
+  assert.equal(manager.getState().selectedDeviceId, null);
+
+  const sanitized = sanitizeGamepadStore({
+    version: 1,
+    devices: {},
+    selectedDeviceId: 42,
+  });
+  assert.equal(sanitized.selectedDeviceId, undefined);
   manager.destroy();
 });

@@ -173,6 +173,7 @@ export function resolveGamepadBindings(
 export interface GamepadProfileStore {
   version: 1;
   devices: Record<string, GamepadOverrides>;
+  selectedDeviceId?: string;
 }
 
 export interface StorageLike {
@@ -208,6 +209,12 @@ export function sanitizeGamepadStore(value: unknown): GamepadProfileStore {
     if (Object.keys(overrides).length > 0) {
       store.devices[deviceId] = overrides;
     }
+  }
+  if (
+    typeof record.selectedDeviceId === "string" &&
+    record.selectedDeviceId.length > 0
+  ) {
+    store.selectedDeviceId = record.selectedDeviceId;
   }
   return store;
 }
@@ -477,11 +484,19 @@ export class GamepadSampler {
   }
 }
 
+export interface GamepadDeviceInfo {
+  id: string;
+  index: number;
+  mapping: string;
+}
+
 export interface GamepadDeviceState {
   connected: boolean;
   id: string;
   name: string;
   index: number;
+  devices: GamepadDeviceInfo[];
+  selectedDeviceId: string | null;
   bindings: GamepadBindings;
   hasOverrides: boolean;
   capture: GamepadAction | null;
@@ -516,15 +531,160 @@ function defaultGetGamepads(): ArrayLike<GamepadPadLike | null> {
   return [];
 }
 
-export function firstStandardGamepad(): GamepadPadLike | null {
-  const pads = defaultGetGamepads();
+export interface GamepadPadEntry {
+  pad: GamepadPadLike;
+  arrayIndex: number;
+  browserIndex: number;
+}
+
+function normaliseBrowserIndex(
+  pad: GamepadPadLike,
+  fallback: number,
+): number {
+  if (
+    typeof pad.index === "number" &&
+    Number.isFinite(pad.index) &&
+    pad.index >= 0
+  ) {
+    return Math.trunc(pad.index);
+  }
+  return fallback;
+}
+
+/**
+ * Filters `navigator.getGamepads()` output down to live entries and records
+ * both the array slot and the browser's gamepad index (which can differ from
+ * the slot when entries are sparse or reordered).
+ */
+export function listConnectedGamepads(
+  pads: ArrayLike<GamepadPadLike | null | undefined>,
+): GamepadPadEntry[] {
+  const entries: GamepadPadEntry[] = [];
   for (let index = 0; index < pads.length; index += 1) {
     const pad = pads[index];
-    if (pad && pad.mapping === "standard") {
-      return pad;
+    if (!pad || pad.connected === false) {
+      continue;
+    }
+    entries.push({
+      pad,
+      arrayIndex: index,
+      browserIndex: normaliseBrowserIndex(pad, index),
+    });
+  }
+  entries.sort(
+    (a, b) =>
+      a.browserIndex - b.browserIndex || a.arrayIndex - b.arrayIndex,
+  );
+  return entries;
+}
+
+/**
+ * Scores how likely a gamepad entry is to be a real controller. Standard
+ * mapped pads dominate; otherwise pads with axes and more buttons beat
+ * button-only/no-input devices such as USB speakers exposed by Chrome.
+ */
+export function gamepadScore(pad: GamepadPadLike): number {
+  const axes = pad.axes?.length ?? 0;
+  const buttons = pad.buttons?.length ?? 0;
+  if (pad.mapping === "standard") {
+    return 10000 + Math.min(axes, 32) * 10 + Math.min(buttons, 64);
+  }
+  if (axes > 0) {
+    return 1000 + Math.min(axes, 16) * 20 + Math.min(buttons, 64);
+  }
+  if (buttons > 0) {
+    return 100 + Math.min(buttons, 16);
+  }
+  return 0;
+}
+
+export function pickBestGamepad(
+  entries: GamepadPadEntry[],
+  options: {
+    preferId?: string | null;
+    currentId?: string | null;
+    currentIndex?: number | null;
+  } = {},
+): GamepadPadEntry | null {
+  if (entries.length === 0) {
+    return null;
+  }
+  let pool = entries;
+  if (options.preferId) {
+    const matches = entries.filter(
+      (entry) => entry.pad.id === options.preferId,
+    );
+    if (matches.length > 0) {
+      pool = matches;
     }
   }
-  return null;
+  const isCurrent = (entry: GamepadPadEntry) =>
+    Boolean(
+      options.currentId &&
+        entry.pad.id === options.currentId &&
+        (options.currentIndex === undefined ||
+          options.currentIndex === null ||
+          entry.browserIndex === options.currentIndex),
+    );
+  const sorted = [...pool].sort((a, b) => {
+    const scoreDiff = gamepadScore(b.pad) - gamepadScore(a.pad);
+    if (scoreDiff !== 0) {
+      return scoreDiff;
+    }
+    const currentDiff = Number(isCurrent(b)) - Number(isCurrent(a));
+    if (currentDiff !== 0) {
+      return currentDiff;
+    }
+    return (
+      a.browserIndex - b.browserIndex || a.arrayIndex - b.arrayIndex
+    );
+  });
+  return sorted[0] ?? null;
+}
+
+function gamepadDevicesFromEntries(
+  entries: GamepadPadEntry[],
+): GamepadDeviceInfo[] {
+  return entries.map((entry) => ({
+    id: entry.pad.id,
+    index: entry.browserIndex,
+    mapping: entry.pad.mapping ?? "",
+  }));
+}
+
+function gamepadDevicesEqual(
+  a: GamepadDeviceInfo[],
+  b: GamepadDeviceInfo[],
+): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let index = 0; index < a.length; index += 1) {
+    const left = a[index];
+    const right = b[index];
+    if (
+      left.id !== right.id ||
+      left.index !== right.index ||
+      left.mapping !== right.mapping
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Best connected real gamepad across the browser's current device list. */
+export function preferredGamepad(
+  pads: ArrayLike<GamepadPadLike | null | undefined> = defaultGetGamepads(),
+): GamepadPadLike | null {
+  return pickBestGamepad(listConnectedGamepads(pads))?.pad ?? null;
+}
+
+export function firstStandardGamepad(): GamepadPadLike | null {
+  const entries = listConnectedGamepads(defaultGetGamepads()).filter(
+    (entry) => entry.pad.mapping === "standard",
+  );
+  return pickBestGamepad(entries)?.pad ?? null;
 }
 
 function captureAxisSign(
@@ -552,7 +712,10 @@ export class GamepadManager {
   private activeId: string | null = null;
   private activeName = "";
   private activeIndex: number | null = null;
+  private activeArrayIndex: number | null = null;
   private activeConnected = false;
+  private devices: GamepadDeviceInfo[] = [];
+  private selectedDeviceId: string | null = null;
   private hasOverrides = false;
   private captureAction: GamepadAction | null = null;
   private capturePrevButtons: boolean[] | null = null;
@@ -566,6 +729,7 @@ export class GamepadManager {
       options.steeringDeadzone ?? GAMEPAD_STEER_DEADZONE;
     this.getGamepads = options.getGamepads ?? defaultGetGamepads;
     this.store = loadGamepadStore(this.storage, this.storageKey);
+    this.selectedDeviceId = this.store.selectedDeviceId ?? null;
     this.onConnectionChange = () => {
       this.updateActive(this.readPads());
     };
@@ -610,44 +774,33 @@ export class GamepadManager {
     }
   }
 
-  private updateActive(pads: Array<GamepadPadLike | null>): GamepadPadLike | null {
-    let active: GamepadPadLike | null = null;
-    let activeIndex = -1;
-    if (
-      this.activeIndex !== null &&
-      this.activeIndex >= 0 &&
-      this.activeIndex < pads.length
-    ) {
-      const candidate = pads[this.activeIndex];
-      if (
-        candidate &&
-        (this.activeId === null || candidate.id === this.activeId)
-      ) {
-        active = candidate;
-        activeIndex = this.activeIndex;
-      }
-    }
-    if (!active) {
-      for (let index = 0; index < pads.length; index += 1) {
-        const candidate = pads[index];
-        if (candidate) {
-          active = candidate;
-          activeIndex = index;
-          break;
-        }
-      }
-    }
+  private updateActive(pads: Array<GamepadPadLike | null>): {
+    pad: GamepadPadLike | null;
+    changed: boolean;
+  } {
+    const entries = listConnectedGamepads(pads);
+    const nextDevices = gamepadDevicesFromEntries(entries);
+    const devicesChanged = !gamepadDevicesEqual(nextDevices, this.devices);
+    const selected = pickBestGamepad(entries, {
+      preferId: this.selectedDeviceId,
+      currentId: this.activeId,
+      currentIndex: this.activeIndex,
+    });
+    const active = selected?.pad ?? null;
     const nextId = active?.id ?? null;
     const nextConnected = nextId !== null;
-    const nextIndex = nextConnected ? activeIndex : null;
-    const changed =
+    const nextIndex = nextConnected ? selected!.browserIndex : null;
+    const nextArrayIndex = nextConnected ? selected!.arrayIndex : null;
+    const activeChanged =
       nextId !== this.activeId ||
       nextIndex !== this.activeIndex ||
+      nextArrayIndex !== this.activeArrayIndex ||
       nextConnected !== this.activeConnected;
-    if (changed) {
+    if (activeChanged) {
       this.activeId = nextId;
       this.activeName = active?.id ?? "";
       this.activeIndex = nextIndex;
+      this.activeArrayIndex = nextArrayIndex;
       this.activeConnected = nextConnected;
       this.capturePrevButtons = null;
       this.capturePrevAxes = null;
@@ -658,9 +811,47 @@ export class GamepadManager {
         this.bindings = defaultGamepadBindings();
         this.hasOverrides = false;
       }
+    }
+    if (devicesChanged) {
+      this.devices = nextDevices;
+    }
+    const changed = activeChanged || devicesChanged;
+    if (changed) {
       this.notify();
     }
-    return active;
+    return { pad: active, changed };
+  }
+
+  private locateActivePad(pads: Array<GamepadPadLike | null>): GamepadPadLike | null {
+    if (this.activeId === null) {
+      return null;
+    }
+    const entries = listConnectedGamepads(pads);
+    const exact = entries.find(
+      (entry) =>
+        entry.pad.id === this.activeId &&
+        (this.activeIndex === null || entry.browserIndex === this.activeIndex),
+    );
+    if (exact) {
+      return exact.pad;
+    }
+    return entries.find((entry) => entry.pad.id === this.activeId)?.pad ?? null;
+  }
+
+  selectDevice(id: string | null): void {
+    const nextId = typeof id === "string" && id.length > 0 ? id : null;
+    this.store = loadGamepadStore(this.storage, this.storageKey);
+    if (nextId === null) {
+      delete this.store.selectedDeviceId;
+    } else {
+      this.store.selectedDeviceId = nextId;
+    }
+    saveGamepadStore(this.store, this.storage, this.storageKey);
+    this.selectedDeviceId = nextId;
+    const result = this.updateActive(this.readPads());
+    if (!result.changed) {
+      this.notify();
+    }
   }
 
   private loadDeviceBindings(deviceId: string): void {
@@ -696,6 +887,8 @@ export class GamepadManager {
       id: this.activeId ?? "",
       name: this.activeName,
       index: this.activeIndex ?? -1,
+      devices: this.devices.map((device) => ({ ...device })),
+      selectedDeviceId: this.selectedDeviceId,
       bindings,
       hasOverrides: this.hasOverrides,
       capture: this.captureAction,
@@ -710,12 +903,8 @@ export class GamepadManager {
     this.captureAction = action;
     this.capturePrevButtons = null;
     this.capturePrevAxes = null;
-    const pads = this.readPads();
-    const active =
-      this.activeIndex !== null && this.activeIndex < pads.length
-        ? pads[this.activeIndex]
-        : null;
-    if (active && (this.activeId === null || active.id === this.activeId)) {
+    const active = this.locateActivePad(this.readPads());
+    if (active) {
       this.captureBaseline(active);
     }
     this.notify();
@@ -845,7 +1034,7 @@ export class GamepadManager {
 
   poll(): GamepadManagerPoll {
     const pads = this.readPads();
-    const active = this.updateActive(pads);
+    const { pad: active } = this.updateActive(pads);
     if (!active) {
       const sample = this.sampler.sample(null, this.bindings, this.steeringDeadzone);
       return { state: this.getState(), sample, captured: false };
