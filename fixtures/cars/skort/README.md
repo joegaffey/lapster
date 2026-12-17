@@ -7,8 +7,8 @@ sponsored by Ford; any resemblance to a Ford Escort is nominal only.
 ## Source
 
 - **Source:** Car Model Workbench, latest exported version
-  `v_1796909202435_469e79d1` (`/home/joe/code/car-model-workbench/.data/versions/v_1796909202435_469e79d1.glb`).
-- **`skort.glb` sha256:** `baf51b86bfb3fe3e5ede41852ded1d51486222b0ddfa1b80d074f2717a9caef8`
+  `v_1797536939537_483ddc1f` (`/home/joe/code/car-model-workbench/.data/versions/v_1797536939537_483ddc1f.glb`).
+- **`skort.glb` sha256:** `05a371132b3420d30a7628ef57fef0324912323bb397f06bdd62951e5d89b3ba`
 
 ## Files
 
@@ -40,7 +40,7 @@ unchanged.
 
 ## Model stats
 
-Before bake: 33 parts, 4 wheels, 10,862 triangles, 14,600 vertices. The import
+Before bake: 37 parts, 4 wheels, 10,804 triangles, 14,464 vertices. The import
 splits the `glass` and `glass_mirror` nodes into a semi-transparent
 `body_glass` mesh and resolves wheel centres from the mesh-at-origin geometry.
 
