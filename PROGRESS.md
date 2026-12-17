@@ -1,11 +1,69 @@
 # Project Progress
 
-Last updated: 2026-12-07
-Current phase: **Unified track start grid and drift races implemented (ADR-0032); promotion in progress**
+Last updated: 2026-12-16
+Current phase: **Gamepad input and pause menu implemented on `feat/gamepad-input` (PR #103 to dev)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Gamepad input and pause menu (2026-12-16)
+
+- Added Gamepad API support in Drive with auto-configured standard bindings and
+  per-device user overrides in Settings > Controls: analog steer/throttle/brake,
+  handbrake, clutch, shifts (up/down/neutral/reverse), camera view cycle, reset,
+  race Ready, and Pause. Defaults are left-stick steer (deadzone 0.15, left
+  positive), RT/LT throttle/brake, A handbrake, B clutch, RB/LB shift, D-pad
+  Up/Down neutral/reverse, Y camera, X reset, Start pause; A also triggers
+  Ready when the Ready gate is shown. Bindings persist per `gamepad.id` under
+  `lapster.gamepad.v1` (dev variant `.dev.v1`) with press-to-capture remap and
+  reset-to-auto.
+- Multi-device selection ranks standard-mapped/axis-capable controllers first,
+  ignores disconnected entries, and exposes a Device picker in Settings >
+  Controls with persisted manual override (`selectedDeviceId`) and an Auto
+  option, so bogus entries such as a USB speaker cannot mask the real gamepad;
+  the device list updates live when a pad wakes on a button press.
+- Driving input selector in Settings > Controls (`lapster.driving-input.v1`,
+  dev variant `.dev.v1`): `Auto (Wheel → Gamepad → Keyboard)`, `Wheel`,
+  `Gamepad`, and `Keyboard`, with a status line showing the active source and
+  explicit-fallback text when a selected device is unavailable. Exactly one
+  active source owns steering, throttle, brake, clutch, handbrake, and gears;
+  non-driving gamepad actions (Pause, Camera, Reset, Ready, menu navigation)
+  and keyboard C/R/Esc stay available. Switching away from Wheel stops FFB and
+  skips wheel telemetry; an explicit `WheelFfb.setFfbActive` gate prevents both
+  mailbox and telemetry from reapplying force while inactive, and FFB resumes
+  when Wheel becomes active again.
+- Gamepad automatic-gearbox reverse now mirrors keyboard `S`: LT selects
+  reverse from rest, brakes while forward, holds neutral when held through a
+  stop, and requires release/re-press to reverse; RT brakes while reversing and
+  requires release/re-press after a stop to go forward. The manual D-pad
+  reverse action remains available.
+- Manual gears keep fixed gamepad pedal identities (RT throttle in every gear,
+  LT brake) and use the sequential shift pattern `… 1 → N → R` / `R → N → 1`
+  across gamepad, wheel, and keyboard shift actions; `N → R` requires the car
+  to be stopped and a fresh shift-down press, and the explicit Reverse action
+  remains. Drift manual reverse and sequential keyboard/gamepad shifts are
+  covered by Playwright tests.
+- Single-player pause: Esc and gamepad Start/Pause toggle the ☰ app menu and
+  freeze physics (worker and main-thread), AI, race clock, countdown timers,
+  audio/remote audio/start-beep contexts (no hanging tone), FFB, and wheel
+  updates; Resume/Esc/Start/close resumes. Settings/Tuning opened from the
+  paused menu keep play paused until closed, and hidden tabs pause with audio
+  suspended. Multiplayer never pauses simulation/audio/race clock; Esc/Start
+  still toggles the ☰ menu, and background audio suspends on hidden.
+- Basic gamepad navigation for the ☰ menu (D-pad Up/Down focus, A activate, B
+  close). `RaceDirector.pause/resume` excludes paused time from elapsed and
+  finish times. Audio toggle while paused toggles mute preference; FPS counter
+  continues updating while paused.
+- Agent workflow: `web` and `editor` worker role cards and the protocol now
+  require focused verification only (scoped unit tests plus touched specs);
+  workers must not run unfiltered full viewer/editor or workspace-wide suites.
+  The architect runs the full batch gate once per batch and PR CI mirrors full
+  regression; no separate full-regression test agent was added.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 202; CI
+  viewer 156 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
+  viewer has 2 known SwiftShader screenshot diffs (garage/track viewer).
+- Addresses TD-0042.
 
 ## Unified start grid and drift races (2026-12-07)
 

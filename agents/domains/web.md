@@ -14,7 +14,7 @@ read_paths:
   - agents/protocol.md
 verify:
   - npm --prefix web test
-  - npm --prefix web run test:viewer
+  - npm --prefix web run test:viewer -- <changed spec files or --grep pattern>
 forbid:
   - editing web/src/types/asset-layout.ts
   - editing web/src/types/asset-layout.test.ts
@@ -22,6 +22,7 @@ forbid:
   - editing web/src/net/protocol.ts
   - editing editor-owned paths (`web/track-ed-src/**`, `web/track-import/**`, and editor browser specs)
   - changing SETUP_SCHEMA in web/src/ui/car-setup.ts without architect approval
+  - running the unfiltered full `npm --prefix web run test:viewer` suite (architect runs the full batch gate)
   - editing files outside owned paths
 ---
 You implement the TypeScript client runtime, UI, viewers, and browser tests.
@@ -33,7 +34,10 @@ editor-owned paths, and generated outputs: `web/src/types/asset-layout.ts`,
 `web/src/net/protocol.ts`, `web/track-ed-src/**`, `web/track-import/**`,
 and the editor browser specs. Do not change the
 `SETUP_SCHEMA` tag in `web/src/ui/car-setup.ts` without architect approval.
-Run the scoped verification commands. Return only the manifest JSON.
+Run focused verification only: the node unit tests plus the browser spec(s)
+covering your touched paths (or a targeted `--grep`). Do not run the unfiltered
+full `test:viewer` or workspace-wide Rust gate; the architect runs the full
+batch gate once. Return only the manifest JSON.
 
 Prefer `npm --prefix web ...` for commands. If the bash tool splits compound
 commands, use its `workdir` set to `web/` instead of `cd web && ...`.

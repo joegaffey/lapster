@@ -171,6 +171,86 @@ test("manual gearbox option keeps the selected gear", async ({ page }) => {
   await page.keyboard.up("w");
 });
 
+test("manual sequential shifts with keyboard Q and E", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.goto(
+    "/web/drive/?track=../../fixtures/tracks/skidpad05/pack.sima&car=../../fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima&category=drift&v=manual-sequential-keys",
+  );
+  await page.bringToFront();
+  await waitForReady(page);
+  await page.locator("#view").click({ position: { x: 640, y: 360 } });
+  await page.waitForFunction(
+    () => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return state.gear === 1 && state.speedKph < 0.05;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // Q shifts down: 1 -> N -> R at rest.
+  await page.keyboard.press("q", { delay: 150 });
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === 0,
+    undefined,
+    { timeout: 10_000 },
+  );
+  await page.keyboard.press("q", { delay: 150 });
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === -1,
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // E shifts up: R -> N -> 1.
+  await page.keyboard.press("e", { delay: 150 });
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === 0,
+    undefined,
+    { timeout: 10_000 },
+  );
+  await page.keyboard.press("e", { delay: 150 });
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === 1,
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // Roll forward, shift to neutral, then shift down again while moving:
+  // N -> R is refused until stopped.
+  await page.keyboard.down("w");
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).speedKph > 12,
+    undefined,
+    { timeout: 15_000 },
+  );
+  await page.keyboard.up("w");
+  await page.keyboard.press("q", { delay: 100 });
+  await page.waitForFunction(
+    () => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return state.gear === 0 && state.speedKph > 2;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const rollingNeutral = await telemetry(page);
+  expect(rollingNeutral.gear).toBe(0);
+  expect(rollingNeutral.speedKph).toBeGreaterThan(1.08);
+
+  await page.keyboard.press("q", { delay: 100 });
+  await page.waitForFunction(
+    (tick) => JSON.parse((window as any).__driveViewer.telemetry()).tick > tick + 5,
+    rollingNeutral.tick,
+    { timeout: 10_000 },
+  );
+  const stillNeutral = await telemetry(page);
+  expect(stillNeutral.gear).toBe(0);
+  expect(stillNeutral.speedKph).toBeGreaterThan(1.08);
+  expect(pageErrors).toEqual([]);
+});
+
 test("manual clutch disengages drive torque", async ({ page }) => {
   await page.goto("/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=manual-clutch");
   await page.bringToFront();

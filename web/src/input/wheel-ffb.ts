@@ -97,6 +97,7 @@ export class WheelFfb {
   private lastFfbTarget: string | null = null;
   private stopped = true;
   private manualStop = false;
+  private ffbEnabled = true;
   private readonly ffbSab: SharedArrayBuffer | null;
   error = "";
 
@@ -163,6 +164,32 @@ export class WheelFfb {
 
   get connected(): boolean {
     return this.manager.isConnected;
+  }
+
+  get ffbActive(): boolean {
+    return this.ffbEnabled;
+  }
+
+  /**
+   * Gate all force output. When inactive, effects are stopped immediately and
+   * `tick()` returns before reading the mailbox or telemetry, so a fresh
+   * mailbox sample cannot reapply force while another input source owns the
+   * car. Re-enabling clears stale send state so the next fresh sample resumes
+   * without replaying old force.
+   */
+  setFfbActive(active: boolean): void {
+    const next = Boolean(active);
+    if (next === this.ffbEnabled) {
+      return;
+    }
+    this.ffbEnabled = next;
+    this.stopped = true;
+    this.lastSent = Number.NaN;
+    this.lastOutput = 0;
+    this.lastBase = 0;
+    if (!next) {
+      this.stopAllEffects();
+    }
   }
 
   get channels(): Record<string, number> {
@@ -327,6 +354,11 @@ export class WheelFfb {
     if (latch) {
       this.manualStop = true;
     }
+    // Repeated stop calls while inactive (for example every frame when another
+    // driving source owns the car) are already effect-free.
+    if (this.stopped && this.lastOutput === 0 && !latch) {
+      return;
+    }
     this.stopped = true;
     this.lastSent = Number.NaN;
     this.lastOutput = 0;
@@ -379,7 +411,7 @@ export class WheelFfb {
   }
 
   private tick(): void {
-    if (this.manualStop || !this.connected) {
+    if (!this.ffbEnabled || this.manualStop || !this.connected) {
       return;
     }
     const target = this.ffbSession();
