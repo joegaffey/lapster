@@ -23,6 +23,11 @@ test("RX-7 drift and stock map redline to their own high rates", () => {
   approx(samplePlaybackRate("mazda-rx7", "rotary2", 8000), 0.8);
 });
 
+test("Skort inline-4 maps idle and redline to its own rate range", () => {
+  approx(samplePlaybackRate("skort", "i4", 1100), 0.35);
+  approx(samplePlaybackRate("skort", "i4", 8500), 1.05);
+});
+
 test("unknown car with rotary2 still clamps to the generic fallback", () => {
   const rate = samplePlaybackRate("unknown-car", "rotary2", 900);
   approx(rate, 0.7);

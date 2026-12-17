@@ -238,6 +238,8 @@ Never read: `target/`, `web/node_modules/`, `web/track-ed-src/node_modules/`,
 
 Only opencode has committed adapters: `.opencode/agents/*.md` and
 `opencode.json`. Other assistants use this file and `agents/` directly.
+Agent Skills use the cross-client `.agents/skills/<name>/SKILL.md` layout; see
+`.agents/skills/import-car/SKILL.md` for adding a car model.
 
 Portable pattern:
 https://gist.github.com/joegaffey/27366c537daf1b9e5799e2c71bdac4f7

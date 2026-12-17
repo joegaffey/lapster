@@ -35,6 +35,7 @@ fn run() -> Result<()> {
                 args.id.as_deref(),
                 args.setup.as_deref(),
                 args.livery.as_deref(),
+                args.scale,
             )?;
         }
         [command, dir] if command == "bake-glb-track" => {
@@ -103,6 +104,16 @@ fn parse_scale(value: &str) -> Result<f32> {
         .with_context(|| format!("invalid track scale {value}"))?;
     if !scale.is_finite() || scale <= 0.0 {
         bail!("track scale must be a positive finite number, got {scale}");
+    }
+    Ok(scale)
+}
+
+fn parse_car_scale(value: &str) -> Result<f32> {
+    let scale: f32 = value
+        .parse()
+        .with_context(|| format!("invalid car scale {value}"))?;
+    if !scale.is_finite() || scale <= 0.0 {
+        bail!("car scale must be a positive finite number, got {scale}");
     }
     Ok(scale)
 }
@@ -240,6 +251,7 @@ struct GlbArgs {
     id: Option<String>,
     setup: Option<PathBuf>,
     livery: Option<String>,
+    scale: f32,
 }
 
 fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
@@ -251,6 +263,7 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
     let mut id = None;
     let mut setup = None;
     let mut livery = None;
+    let mut scale = 1.0;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -280,6 +293,11 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
                 let value = args.get(index).context("--livery requires a value")?;
                 livery = Some(parse_livery(value)?);
             }
+            "--scale" => {
+                index += 1;
+                let value = args.get(index).context("--scale requires a value")?;
+                scale = parse_car_scale(value)?;
+            }
             flag if flag.starts_with("--") => bail!("unknown bake-glb option {flag}"),
             value if input.is_none() => input = Some(PathBuf::from(value)),
             value if out.is_none() => out = Some(PathBuf::from(value)),
@@ -296,6 +314,7 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
         id,
         setup,
         livery,
+        scale,
     })
 }
 
@@ -316,9 +335,10 @@ fn bake_glb(
     id: Option<&str>,
     setup: Option<&Path>,
     livery: Option<&str>,
+    scale: f32,
 ) -> Result<()> {
     let tuning = setup.map(parse_setup).transpose()?;
-    let bytes = bake::bake_car_glb_with_livery(
+    let bytes = bake::bake_car_glb_with_livery_and_scale(
         input,
         textures,
         physics_xml,
@@ -326,6 +346,7 @@ fn bake_glb(
         tuning.as_ref(),
         id,
         livery,
+        scale,
     )?;
     let output = out
         .map(Path::to_path_buf)
@@ -335,8 +356,13 @@ fn bake_glb(
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
     fs::write(&output, &bytes).with_context(|| format!("failed to write {}", output.display()))?;
+    let scale_note = if (scale - 1.0).abs() > f32::EPSILON {
+        format!(" at scale {scale}")
+    } else {
+        String::new()
+    };
     println!(
-        "baked GLB {} -> {} ({} bytes){}",
+        "baked GLB {} -> {}{scale_note} ({} bytes){}",
         input.display(),
         output.display(),
         bytes.len(),
@@ -351,6 +377,6 @@ fn read_pack(path: &str) -> Result<Vec<u8>> {
 
 fn usage() {
     eprintln!(
-        "usage:\n  asset-compiler bake <car|track> <dir> [out]\n  asset-compiler bake-glb <car.glb> [out] --category <road|gp67|drift> [--id <manifest-id>] [--setup <file>] [--livery <drift>] [--textures] [--physics-xml <file>]\n  asset-compiler bake-glb-track <dir> [out]\n  asset-compiler bake-ac-track <dir> [out] [--scale <factor>] [--texture-overrides <file>]\n  asset-compiler set-category <pack> <road|gp67|drift> [out]\n  asset-compiler inspect <pack>\n  asset-compiler validate <pack>"
+        "usage:\n  asset-compiler bake <car|track> <dir> [out]\n  asset-compiler bake-glb <car.glb> [out] --category <road|gp67|drift> [--id <manifest-id>] [--setup <file>] [--livery <drift>] [--scale <factor>] [--textures] [--physics-xml <file>]\n  asset-compiler bake-glb-track <dir> [out]\n  asset-compiler bake-ac-track <dir> [out] [--scale <factor>] [--texture-overrides <file>]\n  asset-compiler set-category <pack> <road|gp67|drift> [out]\n  asset-compiler inspect <pack>\n  asset-compiler validate <pack>"
     );
 }

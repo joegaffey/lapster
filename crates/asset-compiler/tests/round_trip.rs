@@ -1,6 +1,6 @@
 use asset_compiler::bake::{
-    bake_car, bake_car_glb, bake_car_glb_with_livery, bake_car_glb_with_options, bake_glb_track,
-    bake_track, set_category,
+    bake_car, bake_car_glb, bake_car_glb_with_livery, bake_car_glb_with_livery_and_scale,
+    bake_car_glb_with_options, bake_glb_track, bake_track, set_category,
 };
 use glam::Vec3;
 use sim_asset::{sha256, Pack, PackError};
@@ -92,6 +92,190 @@ fn glb_car_bake_without_textures_merges_body_groups() {
     let material = &visual.materials[body.material as usize];
     assert_eq!(material.name, "imported_body");
     assert!(material.base_color_texture.is_none());
+}
+
+#[test]
+fn glb_car_bake_with_scale_scales_geometry_and_physics() {
+    let input = fixture_dir("fixtures/cars/skort/skort.glb");
+    let stock = bake_car_glb(&input, CarCategory::Road).expect("stock skort GLB bake failed");
+    let scaled = bake_car_glb_with_livery_and_scale(
+        &input,
+        false,
+        None,
+        CarCategory::Road,
+        None,
+        Some("skort"),
+        None,
+        4.2,
+    )
+    .expect("scaled skort GLB bake failed");
+
+    let stock_pack = Pack::from_bytes(&stock).expect("stock pack failed validation");
+    let scaled_pack = Pack::from_bytes(&scaled).expect("scaled pack failed validation");
+    assert_ne!(
+        stock_pack.manifest().source_hash,
+        scaled_pack.manifest().source_hash,
+        "scaled source hash should differ from stock"
+    );
+
+    let stock_physics = stock_pack.car_physics_owned().expect("stock physics");
+    let scaled_physics = scaled_pack.car_physics_owned().expect("scaled physics");
+    let scale = 4.2;
+    let close = |actual: f32, expected: f32| {
+        assert!(
+            (actual - expected).abs() <= expected.abs().max(1.0) * 1e-5,
+            "expected {expected}, got {actual}"
+        );
+    };
+    close(scaled_physics.wheelbase, stock_physics.wheelbase * scale);
+    close(
+        scaled_physics.track_width[0],
+        stock_physics.track_width[0] * scale,
+    );
+    close(
+        scaled_physics.track_width[1],
+        stock_physics.track_width[1] * scale,
+    );
+    for (stock_wheel, scaled_wheel) in stock_physics.wheels.iter().zip(&scaled_physics.wheels) {
+        for axis in 0..3 {
+            close(
+                scaled_wheel.position[axis],
+                stock_wheel.position[axis] * scale,
+            );
+        }
+        close(scaled_wheel.radius, stock_wheel.radius * scale);
+        close(scaled_wheel.width, stock_wheel.width * scale);
+        close(
+            scaled_wheel.suspension.ride_height,
+            stock_wheel.suspension.ride_height * scale,
+        );
+    }
+
+    let stock_bounds = stock_pack.manifest().bounds;
+    let scaled_bounds = scaled_pack.manifest().bounds;
+    for axis in 0..3 {
+        close(scaled_bounds.min[axis], stock_bounds.min[axis] * scale);
+        close(scaled_bounds.max[axis], stock_bounds.max[axis] * scale);
+    }
+
+    let stock_visual = stock_pack.car_visual_owned().expect("stock visual");
+    let scaled_visual = scaled_pack.car_visual_owned().expect("scaled visual");
+    for (stock_wheel, scaled_wheel) in stock_visual.wheels.iter().zip(&scaled_visual.wheels) {
+        for axis in 0..3 {
+            close(
+                scaled_wheel.transform.translation[axis],
+                stock_wheel.transform.translation[axis] * scale,
+            );
+        }
+        close(scaled_wheel.radius, stock_wheel.radius * scale);
+        close(scaled_wheel.width, stock_wheel.width * scale);
+    }
+    for (stock_mesh, scaled_mesh) in stock_visual
+        .mesh_buffers
+        .iter()
+        .zip(&scaled_visual.mesh_buffers)
+    {
+        assert_eq!(stock_mesh.positions.len(), scaled_mesh.positions.len());
+        for (stock_pos, scaled_pos) in stock_mesh.positions.iter().zip(&scaled_mesh.positions) {
+            for axis in 0..3 {
+                close(scaled_pos[axis], stock_pos[axis] * scale);
+            }
+        }
+    }
+}
+
+#[test]
+fn glb_import_splits_glass_by_node_name() {
+    let input = fixture_dir("fixtures/cars/skort/skort.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("skort GLB bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("skort pack failed validation");
+    let visual = pack.car_visual_owned().expect("skort visual");
+    let glass_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_glass")
+        .expect("workbench glass nodes should produce a body_glass mesh");
+    let glass = &visual.meshes[glass_index];
+    assert_eq!(
+        visual.materials[glass.material as usize].name,
+        "imported_glass"
+    );
+    assert!(
+        !visual.mesh_buffers[glass_index].indices.is_empty(),
+        "body_glass mesh should contain triangles"
+    );
+}
+
+#[test]
+fn skort_fixture_body_is_paintable_and_wheels_are_dark() {
+    let path = fixture_dir("fixtures/cars/skort/skort.sima");
+    let bytes = std::fs::read(&path).expect("skort fixture pack");
+    let pack = Pack::from_bytes(&bytes).expect("skort fixture pack failed validation");
+    let visual = pack.car_visual_owned().expect("skort visual");
+
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .expect("skort body mesh");
+    let body = &visual.mesh_buffers[body_index];
+    assert!(
+        !body.colors.is_empty(),
+        "skort body should be vertex-coloured"
+    );
+    let paint_vertices = body
+        .colors
+        .iter()
+        .filter(|color| color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8)
+        .count();
+    assert!(
+        paint_vertices * 5 >= body.colors.len(),
+        "skort body needs at least 20% paint-red vertices for the garage paint picker \
+         (found {paint_vertices} of {})",
+        body.colors.len()
+    );
+
+    for label in ["FL", "FR", "RL", "RR"] {
+        let wheel_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == format!("wheel_{label}"))
+            .expect("skort wheel mesh");
+        let wheel = &visual.mesh_buffers[wheel_index];
+        assert!(
+            !wheel.colors.is_empty(),
+            "wheel {label} should be vertex-coloured"
+        );
+        assert!(
+            wheel
+                .colors
+                .iter()
+                .all(|color| color.iter().all(|channel| *channel <= 0.05)),
+            "wheel {label} vertex colours should be dark"
+        );
+    }
+}
+
+#[test]
+fn glb_scale_rejects_invalid_values() {
+    let input = fixture_dir("fixtures/cars/skort/skort.glb");
+    for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let error = bake_car_glb_with_livery_and_scale(
+            &input,
+            false,
+            None,
+            CarCategory::Road,
+            None,
+            None,
+            None,
+            scale,
+        )
+        .expect_err("invalid GLB scale should be rejected");
+        assert!(
+            format!("{error:#}").contains("scale"),
+            "unexpected error: {error:#}"
+        );
+    }
 }
 
 #[test]

@@ -1546,7 +1546,9 @@ pub(crate) fn build_car(
     let synthetic_cockpit = cockpit_gauges && brake_lights && !has_interior;
     let cockpit_dials = select_cockpit_dials(open_wheel, has_interior);
     let has_cockpit_gauges = synthetic_cockpit || has_interior;
-    let (brake_light_buffers, reverse_light_buffers) = if brake_lights {
+    let vertex_recolorable = is_recolorable(&body_buffers, textured_body);
+    let should_split_rear_lights = brake_lights || (!textured_body && vertex_recolorable);
+    let (brake_light_buffers, reverse_light_buffers) = if should_split_rear_lights {
         split_rear_lights(&mut body_buffers, &body_mesh.bounds, textured_body)
     } else {
         (None, None)
@@ -1567,7 +1569,6 @@ pub(crate) fn build_car(
             }
         }
     }
-    let vertex_recolorable = is_recolorable(&body_buffers, textured_body);
     let recolorable = vertex_recolorable || painted_body_texture.is_some();
     let original_body = vertex_recolorable.then(|| body_buffers.clone());
     recolor_paint(&mut body_buffers, body_color);
@@ -3722,6 +3723,94 @@ mod tests {
             10,
             "each bay clones its own painted body texture"
         );
+    }
+
+    #[test]
+    fn vertex_painted_garage_splits_rear_lights_from_body_paint() {
+        let mut visual = test_car_visual();
+        let body = &mut visual.mesh_buffers[0];
+        body.positions = vec![
+            [-1.0, 0.0, -2.0],
+            [1.0, 0.0, -2.0],
+            [1.0, 1.0, -2.0],
+            [-1.0, 1.0, -2.0],
+            [-1.0, 0.0, 2.0],
+            [1.0, 0.0, 2.0],
+            [1.0, 1.0, 2.0],
+            [-1.0, 1.0, 2.0],
+        ];
+        body.normals = vec![[0.0, 1.0, 0.0]; 8];
+        body.uvs = vec![[0.0, 0.0]; 8];
+        body.colors = vec![
+            [0.8, 0.1, 0.1],
+            [0.8, 0.1, 0.1],
+            [0.8, 0.1, 0.1],
+            [0.8, 0.1, 0.1],
+            [0.9, 0.3, 0.1],
+            [0.9, 0.3, 0.1],
+            [0.9, 0.3, 0.1],
+            [0.9, 0.3, 0.1],
+        ];
+        body.indices = vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+        visual.meshes[0].vertex_count = 8;
+        visual.meshes[0].index_count = 12;
+        visual.meshes[0].bounds = Aabb {
+            min: [-1.0, 0.0, -2.0],
+            max: [1.0, 1.0, 2.0],
+        };
+
+        let physics = test_car_physics();
+        let manifest = test_manifest("tail-light-car");
+        let car = GarageCar {
+            physics: &physics,
+            visual: &visual,
+            manifest: &manifest,
+        };
+        let camera = bay_camera(Vec3::ZERO, Quat::IDENTITY);
+        let (scene, bay) =
+            build_concrete_car_scene(&car, 0, 1, 0, camera, false).expect("garage car scene");
+
+        assert!(bay.recolorable, "paint-red body stays recolorable");
+        assert!(bay.original_body.is_some());
+        let orange_red = [0.9, 0.3, 0.1];
+        assert!(orange_red[1] > orange_red[2] * 1.1);
+
+        let light_mesh = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "bay_0_brake_lights")
+            .expect("rear lights split into their own mesh");
+        assert!(!light_mesh.indices.is_empty());
+        assert!(light_mesh
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == orange_red));
+        assert!(light_mesh
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color != BAY_COLORS[1]));
+
+        let body_mesh = &scene.meshes[bay.body_mesh_index];
+        assert!(body_mesh
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color != orange_red));
+        assert_eq!(body_mesh.indices.len(), 6, "rear-light triangles removed");
+        assert!(body_mesh
+            .indices
+            .iter()
+            .all(|index| body_mesh.vertices[*index as usize].color == BAY_COLORS[0]));
+
+        let repainted = recolored_body_vertices(&bay, 1).expect("vertex-recolorable body rebuilds");
+        let body_indices: Vec<usize> = body_mesh
+            .indices
+            .iter()
+            .map(|index| *index as usize)
+            .collect();
+        assert!(body_indices
+            .iter()
+            .all(|index| repainted[*index].color == BAY_COLORS[1]));
+        assert!(repainted.iter().any(|vertex| vertex.color == BAY_COLORS[1]));
     }
 
     #[test]

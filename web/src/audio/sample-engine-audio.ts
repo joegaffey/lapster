@@ -84,6 +84,11 @@ const CAR_MAPPINGS: Record<string, SampleMapping> = {
     rateLow: 0.6, rateHigh: 2, curve: 1.75,
     gain: 0.28, loadGain: 0.35,
   },
+  skort: {
+    rpmLow: 1100, rpmHigh: 8500,
+    rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
+    gain: 0.28, loadGain: 0.35,
+  },
   "67gp-cavallo-123": {
     rpmLow: 1000, rpmHigh: 10000,
     rateLow: 0.5, rateHigh: 2, curve: 2.05,
@@ -156,6 +161,12 @@ const SAMPLE_DEFS: Record<string, SampleDef> = {
 // the engine-profile loop is only a fallback for unknown packs.
 const CAR_DEFS: Record<string, CarDef> = {
   "sc-deckard-conejo": { recorded: "speed-dreams/v8-ears68.wav" },
+  skort: {
+    recorded: "speed-dreams/cars/formulaford.wav",
+    refRpm: 3800,
+    rateMin: 0.35,
+    rateMax: 1.05,
+  },
   "mazda-rx7": { recorded: "speed-dreams/rotary2.wav" },
   "mazda-rx7-drift": { recorded: "speed-dreams/rotary2.wav" },
   "67gp-cavallo-123": { recorded: "speed-dreams/cars/f123bis.wav" },
@@ -167,7 +178,13 @@ const CAR_DEFS: Record<string, CarDef> = {
 };
 
 const DEFAULT_SAMPLE = SAMPLE_DEFS.v8cross;
+// Vite's dev server may rewrite this URL without the trailing slash (e.g.
+// "/web/assets/audio"), so restore it to keep relative sample paths resolving
+// inside the audio directory rather than one level up.
 const ASSET_BASE = new URL("../assets/audio/", import.meta.url);
+if (!ASSET_BASE.pathname.endsWith("/")) {
+  ASSET_BASE.pathname += "/";
+}
 
 const query = new URLSearchParams(globalThis.location?.search ?? "");
 const SOURCE = query.get("sampleSource") === "fallback" ? "fallback" : "recorded";

@@ -82,7 +82,7 @@ const STYLE = `
 }
 #app-menu .app-menu-body {
   display: flex;
-  flex: 1;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 6px;
   min-height: 0;
