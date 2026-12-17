@@ -55,6 +55,11 @@ and this file before continuing. Detailed history is archived in
   close). `RaceDirector.pause/resume` excludes paused time from elapsed and
   finish times. Audio toggle while paused toggles mute preference; FPS counter
   continues updating while paused.
+- Agent workflow: `web` and `editor` worker role cards and the protocol now
+  require focused verification only (scoped unit tests plus touched specs);
+  workers must not run unfiltered full viewer/editor or workspace-wide suites.
+  The architect runs the full batch gate once per batch and PR CI mirrors full
+  regression; no separate full-regression test agent was added.
 - Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 202; CI
   viewer 156 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
   viewer has 2 known SwiftShader screenshot diffs (garage/track viewer).
