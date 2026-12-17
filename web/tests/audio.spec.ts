@@ -21,7 +21,7 @@ test("audio worklet starts and mutes from the toolbar", async ({ page }) => {
   const button = page.locator("#audio-toggle");
   await expect(button).toBeEnabled();
   await expect(button).toHaveText("Audio: Tap to start");
-  await page.locator("#menu-open").click();
+  await page.locator("#view").click({ position: { x: 640, y: 360 } });
   await page.waitForFunction(
     () => (window as any).__driveAudio?.status === "running",
     undefined,
@@ -48,6 +48,14 @@ test("audio worklet starts and mutes from the toolbar", async ({ page }) => {
   await clickMenuControl(page, "#audio-toggle");
   await expect(button).toHaveText("Audio: Muted");
   await expect(button).toHaveAttribute("aria-pressed", "false");
+  await page.waitForFunction(
+    () => (window as any).__driveAudio?.contextState === "running",
+    undefined,
+    { timeout: 10_000 },
+  );
+  expect(
+    await page.evaluate(() => (window as any).__driveAudio?.muted),
+  ).toBe(true);
   expect(pageErrors).toEqual([]);
 });
 
@@ -277,7 +285,8 @@ test("main-thread fallback starts player audio with AI requested", async ({
     "/web/drive/?track=race-loop&race=1&ai=2&category=gp67&physics=main&v=audio-main-ai",
   );
   await waitForReady(page);
-  await page.locator("#menu-open").click();
+  await page.locator("#race-ready").click();
+  await expect(page.locator("#race-prerace")).toBeHidden();
   await page.waitForFunction(
     () => (window as any).__driveAudio?.status === "running",
     undefined,

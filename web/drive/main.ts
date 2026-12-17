@@ -8,7 +8,7 @@ import {
 } from "../src/assets/editor-track.ts";
 import { loadPackFromBytes, loadPackFromUrl, withPackVersion } from "../src/assets/loader.ts";
 import { setupHud } from "../src/ui/hud.ts";
-import { setupMenu } from "../src/ui/menu.ts";
+import { setupMenu, type AppMenuController } from "../src/ui/menu.ts";
 import { isRaceStateView, type RaceStateView } from "../src/contracts/race-state.ts";
 import { RaceDirector, raceLayoutLength, type RaceView } from "../src/race/race-director.ts";
 import {
@@ -84,6 +84,19 @@ import {
 import { REMOTE_MAX_DISTANCE } from "../src/audio/remote-engine-mix.ts";
 import { WheelFfb } from "../src/input/wheel-ffb.ts";
 import { rateLimitSteering } from "../src/input/steering-rate.ts";
+import {
+  GamepadManager,
+  gamepadStorageKey,
+  type GamepadSample,
+} from "../src/input/gamepad.ts";
+import {
+  drivingInputStorageKey,
+  loadDrivingInputPreference,
+  resolveDrivingInput,
+  sanitizeDrivingInputPreference,
+  type DrivingInputPreference,
+  type DrivingInputSource,
+} from "../src/input/driving-input.ts";
 import { RelayClient } from "../src/net/relay.ts";
 import {
   MULTIPLAYER_INTERPOLATION_MS,
@@ -173,7 +186,21 @@ interface DriveContactProxyApi {
 const AUDIO_STORAGE_KEY =
   BUILD_CHANNEL === "dev" ? "lapster.audio.dev.v1" : "lapster.audio.v1";
 setupHud();
-setupMenu();
+let appMenuController: AppMenuController | null = null;
+appMenuController = setupMenu({
+  onOpen: () => {
+    reconcileGamePause();
+  },
+  onClose: () => {
+    if (pauseReconcileTimer !== null) {
+      clearTimeout(pauseReconcileTimer);
+    }
+    pauseReconcileTimer = setTimeout(() => {
+      pauseReconcileTimer = null;
+      reconcileGamePause();
+    }, 0);
+  },
+});
 checkForUpdate();
 
 const params = new URLSearchParams(window.location.search);
@@ -412,8 +439,18 @@ const raceOverlay = document.querySelector<HTMLCanvasElement>("#race-overlay")!;
 const raceOverlayCtx = raceOverlay.getContext("2d", { willReadFrequently: true });
 
 const CAMERA_STORAGE_KEY = BUILD_CHANNEL === "dev" ? "lapster.camera.dev.v1" : "lapster.camera.v1";
+const DRIVING_INPUT_STORAGE_KEY = drivingInputStorageKey(BUILD_CHANNEL === "dev");
 const keys = new Set<string>();
 const wheelButtons = new Map<string, boolean>();
+const GAMEPAD_MENU_BUTTONS = [
+  "shiftUp",
+  "gearUp",
+  "shiftDown",
+  "gearDown",
+  "neutral",
+  "reverse",
+  "ready",
+] as const;
 const STOP_SPEED_MPS = 0.3;
 let steer = 0;
 let gear = 1;
@@ -428,6 +465,9 @@ let heldNumberedGear = 0;
 let lastSpeedMps = 0;
 let previousForward = false;
 let previousReverse = false;
+let previousPadThrottle = 0;
+let previousPadBrake = 0;
+let previousWheelThrottle = 0;
 type CameraMode = "chase" | "bonnet" | "cockpit" | "isometric";
 let cameraMode: CameraMode = "chase";
 let bodyVisible = true;
@@ -479,6 +519,12 @@ const aiAudioProfiles = new Map<number, { engine: string; vehicle: string; car: 
 let sessionAiRoster: Array<{ id: string; engine: string; vehicle: string }> = [];
 let wheel: WheelFfb | null = null;
 let ffbSab: SharedArrayBuffer | null = null;
+let gamepadManager: GamepadManager | null = null;
+let drivingInputPreference: DrivingInputPreference = loadDrivingInputPreference(
+  undefined,
+  DRIVING_INPUT_STORAGE_KEY,
+);
+let activeDrivingSource: DrivingInputSource = "keyboard";
 const storedAudioPreference = loadAudioPreference();
 let audioEnabled = storedAudioPreference.enabled;
 let audioMuted = storedAudioPreference.muted;
@@ -497,7 +543,20 @@ let raceGeneration = 0;
 let inputLocked = false;
 // `?spectate=1..9` follows an AI car with a locked, neutral player input.
 let spectatorMode = false;
-let countdownTimers: ReturnType<typeof setTimeout>[] = [];
+interface CountdownTimer {
+  id: ReturnType<typeof setTimeout> | null;
+  callback: () => void;
+  remainingMs: number;
+  startedAtMs: number;
+  paused: boolean;
+  done: boolean;
+}
+let countdownTimers: CountdownTimer[] = [];
+let gamePaused = false;
+let pauseReconcileTimer: ReturnType<typeof setTimeout> | null = null;
+let workerRaceHold = false;
+let workerPauseApplied = false;
+let workerPauseChain: Promise<void> = Promise.resolve();
 let resultsShown = false;
 let resultsSignature = "";
 let preraceShown = false;
@@ -1342,7 +1401,8 @@ async function prepareMultiplayerRaceCountdown(generation: number): Promise<void
   }
   try {
     if (physics) {
-      await physics.pause();
+      workerRaceHold = true;
+      await reconcileWorkerPause();
       if (generation !== raceGeneration) {
         return;
       }
@@ -1361,6 +1421,10 @@ async function prepareMultiplayerRaceCountdown(generation: number): Promise<void
     }
   } catch (error) {
     console.warn("multiplayer race grid placement failed", error);
+    if (generation === raceGeneration) {
+      workerRaceHold = false;
+      void reconcileWorkerPause();
+    }
     return;
   }
   if (generation !== raceGeneration) {
@@ -2226,9 +2290,215 @@ function showResultRows(rows: RaceResultRow[]): void {
 
 function clearCountdownTimers(): void {
   for (const timer of countdownTimers) {
-    clearTimeout(timer);
+    timer.done = true;
+    if (timer.id !== null) {
+      clearTimeout(timer.id);
+      timer.id = null;
+    }
   }
   countdownTimers = [];
+}
+
+function startCountdownTimer(timer: CountdownTimer): void {
+  timer.startedAtMs = performance.now();
+  timer.id = setTimeout(() => {
+    timer.id = null;
+    if (timer.done) {
+      return;
+    }
+    timer.done = true;
+    timer.remainingMs = 0;
+    timer.callback();
+  }, timer.remainingMs);
+}
+
+function scheduleCountdownTimer(delay: number, callback: () => void): void {
+  const timer: CountdownTimer = {
+    id: null,
+    callback,
+    remainingMs: Math.max(0, delay),
+    startedAtMs: performance.now(),
+    paused: false,
+    done: false,
+  };
+  countdownTimers.push(timer);
+  if (gamePaused) {
+    timer.paused = true;
+  } else {
+    startCountdownTimer(timer);
+  }
+}
+
+function pauseCountdownTimers(nowMs: number = performance.now()): void {
+  for (const timer of countdownTimers) {
+    if (timer.done || timer.paused) {
+      continue;
+    }
+    if (timer.id !== null) {
+      clearTimeout(timer.id);
+      timer.id = null;
+      timer.remainingMs = Math.max(
+        0,
+        timer.remainingMs - (nowMs - timer.startedAtMs),
+      );
+    }
+    timer.paused = true;
+  }
+}
+
+function resumeCountdownTimers(): void {
+  for (const timer of countdownTimers) {
+    if (timer.done || !timer.paused) {
+      continue;
+    }
+    timer.paused = false;
+    startCountdownTimer(timer);
+  }
+}
+
+function isOtherModalDialogOpen(): boolean {
+  return document.querySelector("dialog[open]:not(#app-menu)") !== null;
+}
+
+function isDevMenuOpen(): boolean {
+  return document.body.classList.contains("dev-menu-open");
+}
+
+function suspendPausedMedia(): void {
+  audio?.suspend();
+  remoteAudio?.suspend();
+  const ctx = startBeepAudioContext;
+  if (ctx && ctx.state === "running") {
+    void ctx.suspend().catch(() => {
+      // The beep context is optional; ignore suspend failures.
+    });
+  }
+}
+
+function resumePausedMedia(): void {
+  if (document.hidden) {
+    return;
+  }
+  if (audio) {
+    void audio
+      .resume()
+      .then(() => updateAudioButton())
+      .catch((error) => console.warn("audio resume unavailable", error));
+  }
+  if (remoteAudio) {
+    void remoteAudio.resume();
+  }
+  if (audioEnabled) {
+    armAudioGesture();
+  }
+}
+
+function writeNeutralWorkerInput(): void {
+  if (!physicsWorker || !physics) {
+    return;
+  }
+  try {
+    physics.writeInput({
+      steering: 0,
+      throttle: 0,
+      brake: 0,
+      clutch: 1,
+      gear,
+      handbrake: 0,
+      buttons: 0,
+    });
+  } catch {
+    // The worker may be disposing during pagehide.
+  }
+}
+
+function syncPausedWheelButtons(): void {
+  for (const name of GAMEPAD_MENU_BUTTONS) {
+    wheelButtons.set(name, wheelChannel(name) > 0.5);
+  }
+}
+
+function reconcileWorkerPause(): Promise<void> {
+  workerPauseChain = workerPauseChain
+    .then(async () => {
+      while (physics && physicsWorker) {
+        const desired = workerRaceHold || gamePaused;
+        if (workerPauseApplied === desired) {
+          break;
+        }
+        try {
+          if (desired) {
+            await physics.pause();
+          } else {
+            await physics.resume();
+          }
+          workerPauseApplied = desired;
+        } catch (error) {
+          console.warn("physics pause state failed", error);
+          break;
+        }
+      }
+    })
+    .catch((error) => {
+      console.warn("physics pause chain failed", error);
+    });
+  return workerPauseChain;
+}
+
+function syncWheelFfbGate(): void {
+  wheel?.setFfbActive(
+    activeDrivingSource === "wheel" && !gamePaused && !document.hidden,
+  );
+}
+
+function reconcileGamePause(): void {
+  const next =
+    !mpMode &&
+    (document.hidden ||
+      Boolean(appMenuController?.isOpen()) ||
+      isOtherModalDialogOpen());
+  if (next === gamePaused) {
+    return;
+  }
+  gamePaused = next;
+  appMenuController?.setPaused(next);
+  syncWheelFfbGate();
+  const nowMs = performance.now();
+  if (next) {
+    raceDirector?.pause(nowMs);
+    pauseCountdownTimers(nowMs);
+    suspendPausedMedia();
+    keys.clear();
+    queuedShift = 0;
+    queuedNeutral = false;
+    queuedReverse = false;
+    shiftTimer = 0;
+    steer = 0;
+    previousForward = false;
+    previousReverse = false;
+    previousPadThrottle = 0;
+    previousPadBrake = 0;
+    previousWheelThrottle = 0;
+    wheelButtons.clear();
+    writeNeutralWorkerInput();
+  } else {
+    raceDirector?.resume(nowMs);
+    resumeCountdownTimers();
+    resumePausedMedia();
+  }
+  void reconcileWorkerPause();
+}
+
+function togglePauseMenu(): void {
+  if (!appMenuController) {
+    return;
+  }
+  if (appMenuController.isOpen()) {
+    appMenuController.close();
+  } else {
+    appMenuController.open();
+  }
+  reconcileGamePause();
 }
 
 function ensureStartBeepAudioContext(): AudioContext | null {
@@ -2297,40 +2567,34 @@ function runRaceCountdown(generation: number): void {
   };
   setStep("1");
   const step = (delay: number, text: RaceOverlayCountdownStep) => {
-    countdownTimers.push(
-      setTimeout(() => {
-        if (generation !== raceGeneration) {
-          return;
-        }
-        setStep(text);
-      }, delay),
-    );
+    scheduleCountdownTimer(delay, () => {
+      if (generation !== raceGeneration) {
+        return;
+      }
+      setStep(text);
+    });
   };
   step(1_000, "2");
   step(2_000, "3");
   step(3_000, "4");
   step(4_000, "5");
-  countdownTimers.push(
-    setTimeout(() => {
-      if (generation !== raceGeneration) {
-        return;
-      }
-      setStep("GO");
-      void startRace(generation);
-    }, 5_000),
-  );
-  countdownTimers.push(
-    setTimeout(() => {
-      if (generation !== raceGeneration) {
-        return;
-      }
-      raceCountdown.hidden = true;
-      raceCountdown.textContent = "";
-      if (raceOverlayContent.kind === "countdown") {
-        applyRaceOverlay({ kind: "none" });
-      }
-    }, 5_800),
-  );
+  scheduleCountdownTimer(5_000, () => {
+    if (generation !== raceGeneration) {
+      return;
+    }
+    setStep("GO");
+    void startRace(generation);
+  });
+  scheduleCountdownTimer(5_800, () => {
+    if (generation !== raceGeneration) {
+      return;
+    }
+    raceCountdown.hidden = true;
+    raceCountdown.textContent = "";
+    if (raceOverlayContent.kind === "countdown") {
+      applyRaceOverlay({ kind: "none" });
+    }
+  });
 }
 
 async function startRace(generation: number): Promise<void> {
@@ -2343,8 +2607,12 @@ async function startRace(generation: number): Promise<void> {
     return;
   }
   if (!physics) {
+    workerRaceHold = false;
     if (generation === raceGeneration) {
       raceDirector?.start();
+      if (gamePaused) {
+        raceDirector?.pause(performance.now());
+      }
       if (mpMode) {
         mpPhase = "running";
         mpLocalStartMs = performance.now();
@@ -2358,11 +2626,15 @@ async function startRace(generation: number): Promise<void> {
     if (generation !== raceGeneration) {
       return;
     }
-    await physics.resume();
+    workerRaceHold = false;
+    await reconcileWorkerPause();
     if (generation !== raceGeneration) {
       return;
     }
     raceDirector?.start();
+    if (gamePaused) {
+      raceDirector?.pause(performance.now());
+    }
     if (mpMode) {
       mpPhase = "running";
       mpLocalStartMs = performance.now();
@@ -2388,15 +2660,20 @@ async function prepareLocalRace(): Promise<void> {
     return;
   }
   if (physics) {
+    workerRaceHold = true;
     try {
       // Pause before re-gridding so the placement frames are the only fresh AI
       // frames published before the ready gate.
-      await physics.pause();
+      await reconcileWorkerPause();
       if (generation !== raceGeneration) {
         return;
       }
     } catch (error) {
       console.warn("race grid placement failed", error);
+      if (generation === raceGeneration) {
+        workerRaceHold = false;
+        void reconcileWorkerPause();
+      }
       inputLocked = false;
       return;
     }
@@ -2419,6 +2696,10 @@ async function prepareLocalRace(): Promise<void> {
       playerState?.clear();
     } catch (error) {
       console.warn("race grid placement failed", error);
+      if (generation === raceGeneration) {
+        workerRaceHold = false;
+        void reconcileWorkerPause();
+      }
       aiIgnoreFrames = false;
       inputLocked = false;
       return;
@@ -2444,6 +2725,9 @@ function reset() {
   previousAutoThrottle = 0;
   previousForward = false;
   previousReverse = false;
+  previousPadThrottle = 0;
+  previousPadBrake = 0;
+  previousWheelThrottle = 0;
   wheelGearUntil = 0;
   shiftTimer = 0;
   queuedShift = 0;
@@ -2971,7 +3255,11 @@ function toggleAudio(): void {
     return;
   }
   if (audio.status === "running") {
-    if (audio.contextState !== "running") {
+    if (
+      audio.contextState !== "running" &&
+      !gamePaused &&
+      !document.hidden
+    ) {
       clearAudioGesture();
       void audio.resume().then(updateAudioButton);
       return;
@@ -3225,17 +3513,17 @@ async function boot() {
   updateAudioButton();
   armAudioGesture();
   document.addEventListener("visibilitychange", () => {
-    if (!audio) {
-      return;
-    }
+    reconcileGamePause();
+    syncWheelFfbGate();
     if (document.hidden) {
-      audio.suspend();
-      remoteAudio?.suspend();
-    } else {
-      void audio.resume().catch((error) => {
-        console.warn("audio resume unavailable", error);
-      });
-      void remoteAudio?.resume();
+      // Background suspension applies in every mode, including multiplayer
+      // where the simulation and race clock keep running.
+      suspendPausedMedia();
+    } else if (mpMode) {
+      // Multiplayer never sets gamePaused; resume the contexts suspended on
+      // hide without pausing simulation.
+      resumePausedMedia();
+    } else if (!gamePaused) {
       // If the browser still holds the context suspended, the next gesture
       // must resume it.
       armAudioGesture();
@@ -3312,6 +3600,9 @@ async function boot() {
       client.onContact = (contact) => handleContact(contact, viewer);
       playerState = new PlayerStateBuffer();
       physicsWorker = true;
+      // The worker may have been created while already paused (for example
+      // hidden or menu before PhysicsClient.create resolved).
+      void reconcileWorkerPause();
       workerAssists = {
         tc: initial.tractionControl,
         tcStrength: initial.tractionStrength,
@@ -3328,16 +3619,6 @@ async function boot() {
       client.onFatalError = (message) => {
         console.warn("physics worker failed", message);
       };
-      document.addEventListener("visibilitychange", () => {
-        if (!physics || mpMode) {
-          return;
-        }
-        if (document.hidden) {
-          physics.pause();
-        } else {
-          physics.resume();
-        }
-      });
       window.addEventListener("pagehide", () => {
         stopRelayUpload();
         relay?.close();
@@ -3868,12 +4149,25 @@ async function boot() {
   }
 
   window.addEventListener("keydown", (event) => {
-    if (isEditableTarget(event.target)) {
+    if (isEditableTarget(event.target) || event.defaultPrevented) {
       return;
     }
     const key = event.key.toLowerCase();
+    if (key === "escape") {
+      if (event.repeat) {
+        return;
+      }
+      // Let Settings, Tuning, and the dev drawer close themselves first.
+      if (isDevMenuOpen() || isOtherModalDialogOpen()) {
+        return;
+      }
+      event.preventDefault();
+      togglePauseMenu();
+      return;
+    }
+    reconcileGamePause();
     if (key === "enter") {
-      if (preraceShown) {
+      if (preraceShown && !gamePaused) {
         event.preventDefault();
         if (!event.repeat) {
           requestRaceReady();
@@ -3898,6 +4192,9 @@ async function boot() {
       "arrowdown",
     ].includes(key)) {
       event.preventDefault();
+    }
+    if (gamePaused) {
+      return;
     }
     keys.add(key);
     if (!event.repeat) {
@@ -3945,16 +4242,25 @@ async function boot() {
     window.__wheelFfb = wheel;
     void wheel.reconnect();
   }
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      wheel?.stop();
-    }
-  });
   window.addEventListener("pagehide", () => wheel?.stop());
+  gamepadManager = new GamepadManager({
+    storageKey: gamepadStorageKey(BUILD_CHANNEL === "dev"),
+  });
+  window.addEventListener("pagehide", () => gamepadManager?.destroy());
   let directWheelSteering = true;
   let appliedDirectSteering = false;
+  function resolveActiveDrivingSource(): DrivingInputSource {
+    return resolveDrivingInput(drivingInputPreference, {
+      wheelHasSteering: wheel?.hasSteering === true,
+      gamepadConnected: gamepadManager?.getState().connected === true,
+    });
+  }
   function syncDirectSteering(): void {
-    const enabled = directWheelSteering && wheel?.hasSteering === true;
+    activeDrivingSource = resolveActiveDrivingSource();
+    const enabled =
+      directWheelSteering &&
+      wheel?.hasSteering === true &&
+      activeDrivingSource === "wheel";
     if (enabled === appliedDirectSteering) {
       return;
     }
@@ -3962,9 +4268,20 @@ async function boot() {
     (driver as unknown as { set_direct_steering?: (enabled: boolean) => void })
       .set_direct_steering?.(enabled);
   }
+  const applyDrivingInputPreference = (
+    preference: DrivingInputPreference,
+  ): void => {
+    drivingInputPreference = sanitizeDrivingInputPreference(preference);
+    activeDrivingSource = resolveActiveDrivingSource();
+    syncDirectSteering();
+    syncWheelFfbGate();
+  };
   const settings = setupAssistsDialog(driver, {
     category: selectedCategory,
     wheel: wheel ?? undefined,
+    gamepad: gamepadManager ?? undefined,
+    drivingInput: true,
+    onDrivingInputChange: applyDrivingInputPreference,
     onChange: (next) => {
       autoGears = next.autoGears;
       autoClutch = next.autoClutch;
@@ -4062,14 +4379,110 @@ async function boot() {
   window.__driveViewerReady = true;
 
   const stepDrive = (nowMs: number): boolean => {
+    const gamepadPoll = gamepadManager?.poll() ?? null;
+    const padSample = gamepadPoll?.sample ?? null;
     syncDirectSteering();
+    syncWheelFfbGate();
     const now = nowMs / 1000;
     const delta = Math.min(Math.max(now - lastFrame, 0), 0.05);
     lastFrame = now;
+
+    reconcileGamePause();
+    const otherDialogOpen = isOtherModalDialogOpen();
+    const captureActive = gamepadManager?.isCaptureActive() ?? false;
+    let menuOpen = appMenuController?.isOpen() === true;
+    if (padSample?.pause && !otherDialogOpen && !captureActive) {
+      togglePauseMenu();
+      reconcileGamePause();
+      menuOpen = appMenuController?.isOpen() === true;
+    }
+    if (gamePaused) {
+      suspendPausedMedia();
+      shiftTimer = Math.max(0, shiftTimer - delta);
+      steer = 0;
+      previousForward = false;
+      previousReverse = false;
+      previousPadThrottle = 0;
+      previousPadBrake = 0;
+      previousWheelThrottle = 0;
+      syncPausedWheelButtons();
+      writeNeutralWorkerInput();
+      raceDirector?.pause(performance.now());
+      if (
+        physics &&
+        physicsWorker &&
+        workerPauseApplied !== (workerRaceHold || gamePaused)
+      ) {
+        void reconcileWorkerPause();
+      }
+      frames += 1;
+      accumulated += delta;
+      recordFrame(delta * 1000);
+      if (accumulated >= 0.5) {
+        fpsLabel.textContent = (frames / accumulated).toFixed(1);
+        frames = 0;
+        accumulated = 0;
+      }
+      return true;
+    }
+    raceDirector?.resume(performance.now());
     shiftTimer = Math.max(0, shiftTimer - delta);
 
-    if (wheel?.hasSteering) {
-      steer = wheel.steering;
+    const useGamepad =
+      Boolean(padSample?.connected) &&
+      !otherDialogOpen &&
+      !captureActive &&
+      !menuOpen;
+    const pad: GamepadSample | null =
+      useGamepad && padSample ? padSample : null;
+
+    // Non-driving gamepad actions stay available regardless of which device
+    // owns the driving controls.
+    if (pad?.reset) {
+      reset();
+      return true;
+    }
+    if (pad?.camera) {
+      toggleCameraMode();
+    }
+
+    // Advance every wheel button edge each frame so a button pressed while the
+    // wheel is inactive cannot fire later when the wheel becomes active.
+    const wheelShiftUp = wheelButtonPressed("shiftUp");
+    const wheelGearUp = wheelButtonPressed("gearUp");
+    const wheelShiftDown = wheelButtonPressed("shiftDown");
+    const wheelGearDown = wheelButtonPressed("gearDown");
+    const wheelNeutral = wheelButtonPressed("neutral");
+    const wheelReverse = wheelButtonPressed("reverse");
+    const wheelReady = wheelButtonPressed("ready");
+    if (wheelReady || pad?.ready) {
+      requestRaceReady();
+    }
+
+    const source = activeDrivingSource;
+    const rawPadThrottle = pad ? pad.throttle : 0;
+    const rawPadBrake = pad ? pad.brake : 0;
+    const rawWheelThrottle = wheelChannel("throttle");
+    const rawWheelBrake = wheelChannel("brake");
+    const padThrottleActive = rawPadThrottle > 0.05;
+    const padThrottlePressed =
+      padThrottleActive && previousPadThrottle <= 0.05;
+    const padBrakeActive = rawPadBrake > 0.05;
+    const padBrakePressed = padBrakeActive && previousPadBrake <= 0.05;
+    const wheelThrottlePressed =
+      rawWheelThrottle > 0.05 && previousWheelThrottle <= 0.05;
+    const keyboard = source === "keyboard";
+    const forwardKey =
+      keyboard && (keys.has("w") || keys.has("arrowup"));
+    const reverseKey =
+      keyboard && (keys.has("s") || keys.has("arrowdown"));
+    const forwardPressed = forwardKey && !previousForward;
+    const reversePressed = reverseKey && !previousReverse;
+
+    if (source === "wheel") {
+      steer = wheel?.hasSteering === true ? wheel.steering : 0;
+    } else if (source === "gamepad") {
+      steer = pad ? pad.steer : 0;
     } else {
       const steerLeft = keys.has("a") || keys.has("arrowleft");
       const steerRight = keys.has("d") || keys.has("arrowright");
@@ -4077,70 +4490,120 @@ async function boot() {
       steer = rateLimitSteering(steer, targetSteer, playerSteeringRate, delta);
     }
 
-    const forwardKey = keys.has("w") || keys.has("arrowup");
-    const reverseKey = keys.has("s") || keys.has("arrowdown");
-    const forwardPressed = forwardKey && !previousForward;
-    const reversePressed = reverseKey && !previousReverse;
     const stopped = Math.abs(lastSpeedMps) < STOP_SPEED_MPS;
     const gearBefore = gear;
     if (autoGears && stopped && gear === 0) {
-      if (forwardPressed && !reverseKey) {
-        gear = 1;
-      } else if (reversePressed && !forwardKey) {
-        gear = -1;
+      if (source === "keyboard") {
+        if (forwardPressed && !reverseKey) {
+          gear = 1;
+        } else if (reversePressed && !forwardKey) {
+          gear = -1;
+        }
+      } else if (source === "gamepad") {
+        if (padThrottlePressed && !padBrakeActive) {
+          gear = 1;
+        } else if (padBrakePressed && !padThrottleActive) {
+          gear = -1;
+        }
+      } else if (source === "wheel") {
+        if (wheelThrottlePressed && rawWheelBrake < 0.05) {
+          gear = 1;
+        }
       }
     }
     previousForward = forwardKey;
     previousReverse = reverseKey;
+    previousPadThrottle = rawPadThrottle;
+    previousPadBrake = rawPadBrake;
+    previousWheelThrottle = rawWheelThrottle;
+
     let throttle = 0;
     let brake = 0;
-
-    if (forwardKey && reverseKey) {
-      brake = 1;
-    } else if (forwardKey) {
-      if (gear < 0) {
+    if (source === "keyboard") {
+      if (forwardKey && reverseKey) {
         brake = 1;
-        if (autoGears && stopped && forwardPressed) {
-          gear = 1;
+      } else if (forwardKey) {
+        if (gear < 0) {
+          brake = 1;
+          if (autoGears && stopped && forwardPressed) {
+            gear = 1;
+          }
+        } else {
+          throttle = 1;
         }
-      } else {
-        throttle = 1;
+      } else if (reverseKey) {
+        if (gear > 0) {
+          brake = 1;
+          if (autoGears && stopped && reversePressed) {
+            gear = -1;
+          }
+        } else if (gear < 0) {
+          throttle = 1;
+        }
       }
-    } else if (reverseKey) {
-      if (gear > 0) {
+    } else if (source === "wheel") {
+      throttle = rawWheelThrottle;
+      brake = rawWheelBrake;
+    } else if (source === "gamepad") {
+      if (!autoGears) {
+        // Manual gears keep fixed pedal identities: RT is always throttle (so
+        // R + RT drives backward) and LT is always brake.
+        throttle = rawPadThrottle;
+        brake = rawPadBrake;
+      } else if (padThrottleActive && padBrakeActive) {
         brake = 1;
-        if (autoGears && stopped && reversePressed) {
-          gear = -1;
+      } else if (padThrottleActive) {
+        if (gear < 0) {
+          brake = rawPadThrottle;
+          if (stopped && padThrottlePressed) {
+            gear = 1;
+          }
+        } else {
+          throttle = rawPadThrottle;
         }
-      } else if (gear < 0) {
-        throttle = 1;
+      } else if (padBrakeActive) {
+        if (gear > 0) {
+          brake = rawPadBrake;
+          if (stopped && padBrakePressed) {
+            gear = -1;
+          }
+        } else if (gear < 0) {
+          throttle = rawPadBrake;
+        }
       }
     }
 
-    throttle = Math.max(throttle, wheelChannel("throttle"));
-    brake = Math.max(brake, wheelChannel("brake"));
-    let handbrake = Math.max(
-      keys.has(" ") ? 1 : 0,
-      wheelChannel("handbrake"),
-    );
+    let handbrake = 0;
+    if (source === "keyboard") {
+      handbrake = keys.has(" ") ? 1 : 0;
+    } else if (source === "wheel") {
+      handbrake = wheelChannel("handbrake");
+    } else if (source === "gamepad") {
+      handbrake = pad ? pad.handbrake : 0;
+    }
 
-    const keyShiftUp = queuedShift > 0;
-    const keyShiftDown = queuedShift < 0;
-    const keyNeutral = queuedNeutral;
-    const keyReverse = queuedReverse;
+    const keyShiftUp = keyboard && queuedShift > 0;
+    const keyShiftDown = keyboard && queuedShift < 0;
+    const keyNeutral = keyboard && queuedNeutral;
+    const keyReverse = keyboard && queuedReverse;
     queuedShift = 0;
     queuedNeutral = false;
     queuedReverse = false;
 
-    const shiftUp = wheelButtonPressed("shiftUp");
-    const gearUp = wheelButtonPressed("gearUp");
-    const shiftDown = wheelButtonPressed("shiftDown");
-    const gearDown = wheelButtonPressed("gearDown");
-    const neutral = wheelButtonPressed("neutral");
-    const reverse = wheelButtonPressed("reverse");
-    if (wheelButtonPressed("ready")) {
-      requestRaceReady();
-    }
+    const shiftUp =
+      (source === "wheel" && wheelShiftUp) ||
+      (source === "gamepad" && Boolean(pad?.shiftUp));
+    const gearUp = source === "wheel" && wheelGearUp;
+    const shiftDown =
+      (source === "wheel" && wheelShiftDown) ||
+      (source === "gamepad" && Boolean(pad?.shiftDown));
+    const gearDown = source === "wheel" && wheelGearDown;
+    const neutral =
+      (source === "wheel" && wheelNeutral) ||
+      (source === "gamepad" && Boolean(pad?.neutral));
+    const reverse =
+      (source === "wheel" && wheelReverse) ||
+      (source === "gamepad" && Boolean(pad?.reverse));
     let manualGear = false;
 
     if (neutral || keyNeutral) {
@@ -4151,26 +4614,39 @@ async function boot() {
       gear = -1;
       manualGear = true;
     }
-    let numberedGear = 0;
-    for (let index = 1; index <= 8; index += 1) {
-      if (index <= maxGear && wheelChannel(`gear${index}`) > 0.5) {
-        numberedGear = index;
-        break;
+    if (source === "wheel") {
+      let numberedGear = 0;
+      for (let index = 1; index <= 8; index += 1) {
+        if (index <= maxGear && wheelChannel(`gear${index}`) > 0.5) {
+          numberedGear = index;
+          break;
+        }
       }
-    }
-    if (numberedGear > 0) {
-      if (gear !== numberedGear) {
-        gear = numberedGear;
+      if (numberedGear > 0) {
+        if (gear !== numberedGear) {
+          gear = numberedGear;
+        }
+        heldNumberedGear = numberedGear;
+        manualGear = true;
+      } else if (heldNumberedGear > 0) {
+        heldNumberedGear = 0;
+        gear = 0;
+        manualGear = true;
       }
-      heldNumberedGear = numberedGear;
-      manualGear = true;
-    } else if (heldNumberedGear > 0) {
+    } else {
       heldNumberedGear = 0;
-      gear = 0;
-      manualGear = true;
     }
     if (shiftUp || gearUp || keyShiftUp) {
-      if (gear > 0 && gear < maxGear) {
+      if (!autoGears) {
+        // Manual sequential pattern: R -> N -> 1 -> ... -> maxGear.
+        if (gear < 0) {
+          gear = 0;
+        } else if (gear === 0) {
+          gear = 1;
+        } else if (gear < maxGear) {
+          gear += 1;
+        }
+      } else if (gear > 0 && gear < maxGear) {
         gear += 1;
       } else if (gear <= 0) {
         gear = 1;
@@ -4178,7 +4654,17 @@ async function boot() {
       manualGear = true;
     }
     if (shiftDown || gearDown || keyShiftDown) {
-      if (gear > 1) {
+      if (!autoGears) {
+        // Manual sequential pattern: maxGear -> ... -> 1 -> N -> R, with N -> R
+        // only from rest on a fresh shift-down edge.
+        if (gear > 1) {
+          gear -= 1;
+        } else if (gear === 1) {
+          gear = 0;
+        } else if (gear === 0 && stopped) {
+          gear = -1;
+        }
+      } else if (gear > 1) {
         gear -= 1;
       } else if (gear > -1) {
         gear = 0;
@@ -4202,7 +4688,16 @@ async function boot() {
       autoShiftCooldown = Math.max(autoShiftCooldown, 0.35);
     }
 
-    const manualClutch = keys.has("shift") || wheelChannel("clutch");
+    const manualClutch =
+      source === "keyboard"
+        ? keys.has("shift")
+          ? 1
+          : 0
+        : source === "wheel"
+          ? wheelChannel("clutch")
+          : pad
+            ? pad.clutch
+            : 0;
     let clutch = manualClutch;
     if (autoClutch) {
       if (shiftTimer > 0) {
@@ -4261,7 +4756,9 @@ async function boot() {
             telemetry.wheels,
             limiterActive,
           );
-          wheel?.updateTelemetry(telemetry);
+          if (activeDrivingSource === "wheel") {
+            wheel?.updateTelemetry(telemetry);
+          }
           updateHud(telemetry);
         }
       } else {
@@ -4282,7 +4779,9 @@ async function boot() {
           telemetry.wheels,
           limiterActive,
         );
-        wheel?.updateTelemetry(telemetry);
+        if (activeDrivingSource === "wheel") {
+          wheel?.updateTelemetry(telemetry);
+        }
         updateHud(telemetry);
       }
 
@@ -4300,7 +4799,6 @@ async function boot() {
       return false;
     }
   };
-
   let flatLoopScheduled = false;
   const scheduleFlatFrame = () => {
     if (xrBuildInProgress || flatLoopScheduled) {

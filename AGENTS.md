@@ -53,8 +53,14 @@ Full detail: `agents/contracts.md`.
 | `render` | `crates/sim-render/**` | `cargo test -p sim-render`, clippy, wasm check |
 | `assets` | `crates/sim-asset/**`, `crates/asset-compiler/**`, `crates/track-pack/**`, `crates/track-pack-wasm/**`, `tools/speed-dreams/**`, `fixtures/**` | `cargo test -p sim-asset -p asset-compiler -p track-pack`, clippy |
 | `multiplayer` | `crates/relay-server/**` except `protocol.rs` | `cargo test -p relay-server`, clippy |
-| `web` | `web/**` except editor-owned paths, the three contract files and generated outputs | `npm --prefix web test`, `npm --prefix web run test:viewer` |
-| `editor` | `web/track-ed-src/**`, `web/track-import/**`, editor browser specs | `npm --prefix web/track-ed-src test`, `npm --prefix web/track-ed-src run build`, `npm --prefix web test` |
+| `web` | `web/**` except editor-owned paths, the three contract files and generated outputs | `npm --prefix web test`, focused `npm --prefix web run test:viewer -- <spec>` |
+| `editor` | `web/track-ed-src/**`, `web/track-import/**`, editor browser specs | focused `npm --prefix web/track-ed-src test -- <files>`, `npm --prefix web/track-ed-src run build`, `npm --prefix web test` |
+
+Workers run focused verification only: scoped unit tests plus the touched
+browser/editor spec(s) or a targeted `--grep`. Do not run the unfiltered full
+`test:viewer`, full editor suite, workspace-wide Rust gate, or full batch gate
+from a worker. The architect runs the full gate once per batch; PR CI mirrors
+full regression. There is no separate full-regression test agent.
 
 ## Review
 
