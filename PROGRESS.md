@@ -38,6 +38,12 @@ and this file before continuing. Detailed history is archived in
   stop, and requires release/re-press to reverse; RT brakes while reversing and
   requires release/re-press after a stop to go forward. The manual D-pad
   reverse action remains available.
+- Manual gears keep fixed gamepad pedal identities (RT throttle in every gear,
+  LT brake) and use the sequential shift pattern `… 1 → N → R` / `R → N → 1`
+  across gamepad, wheel, and keyboard shift actions; `N → R` requires the car
+  to be stopped and a fresh shift-down press, and the explicit Reverse action
+  remains. Drift manual reverse and sequential keyboard/gamepad shifts are
+  covered by Playwright tests.
 - Single-player pause: Esc and gamepad Start/Pause toggle the ☰ app menu and
   freeze physics (worker and main-thread), AI, race clock, countdown timers,
   audio/remote audio/start-beep contexts (no hanging tone), FFB, and wheel
@@ -50,7 +56,7 @@ and this file before continuing. Detailed history is archived in
   finish times. Audio toggle while paused toggles mute preference; FPS counter
   continues updating while paused.
 - Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 202; CI
-  viewer 153 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
+  viewer 156 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
   viewer has 2 known SwiftShader screenshot diffs (garage/track viewer).
 - Addresses TD-0042.
 

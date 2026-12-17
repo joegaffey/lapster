@@ -4545,12 +4545,17 @@ async function boot() {
       throttle = rawWheelThrottle;
       brake = rawWheelBrake;
     } else if (source === "gamepad") {
-      if (padThrottleActive && padBrakeActive) {
+      if (!autoGears) {
+        // Manual gears keep fixed pedal identities: RT is always throttle (so
+        // R + RT drives backward) and LT is always brake.
+        throttle = rawPadThrottle;
+        brake = rawPadBrake;
+      } else if (padThrottleActive && padBrakeActive) {
         brake = 1;
       } else if (padThrottleActive) {
         if (gear < 0) {
           brake = rawPadThrottle;
-          if (autoGears && stopped && padThrottlePressed) {
+          if (stopped && padThrottlePressed) {
             gear = 1;
           }
         } else {
@@ -4559,7 +4564,7 @@ async function boot() {
       } else if (padBrakeActive) {
         if (gear > 0) {
           brake = rawPadBrake;
-          if (autoGears && stopped && padBrakePressed) {
+          if (stopped && padBrakePressed) {
             gear = -1;
           }
         } else if (gear < 0) {
@@ -4632,7 +4637,16 @@ async function boot() {
       heldNumberedGear = 0;
     }
     if (shiftUp || gearUp || keyShiftUp) {
-      if (gear > 0 && gear < maxGear) {
+      if (!autoGears) {
+        // Manual sequential pattern: R -> N -> 1 -> ... -> maxGear.
+        if (gear < 0) {
+          gear = 0;
+        } else if (gear === 0) {
+          gear = 1;
+        } else if (gear < maxGear) {
+          gear += 1;
+        }
+      } else if (gear > 0 && gear < maxGear) {
         gear += 1;
       } else if (gear <= 0) {
         gear = 1;
@@ -4640,7 +4654,17 @@ async function boot() {
       manualGear = true;
     }
     if (shiftDown || gearDown || keyShiftDown) {
-      if (gear > 1) {
+      if (!autoGears) {
+        // Manual sequential pattern: maxGear -> ... -> 1 -> N -> R, with N -> R
+        // only from rest on a fresh shift-down edge.
+        if (gear > 1) {
+          gear -= 1;
+        } else if (gear === 1) {
+          gear = 0;
+        } else if (gear === 0 && stopped) {
+          gear = -1;
+        }
+      } else if (gear > 1) {
         gear -= 1;
       } else if (gear > -1) {
         gear = 0;

@@ -426,6 +426,173 @@ test("gamepad triggers select gears and reverse with auto gears", async ({
   expect(pageErrors).toEqual([]);
 });
 
+test("manual reverse drives with RT on the Drift car", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await installFakeGamepads(page);
+  await page.goto(
+    "/web/drive/?track=../../fixtures/tracks/skidpad05/pack.sima&car=../../fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima&category=drift&v=gamepad-manual-reverse",
+  );
+  await waitForDrive(page);
+  const padId = "Fake Manual Reverse Gamepad";
+  await connectPad(page, padId);
+
+  // Drift defaults turn auto gears off, so the engaged manual gear stays at rest.
+  await page.waitForFunction(
+    () => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return state.gear === 1 && state.speedKph < 0.05;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // D-pad Down selects reverse at rest.
+  await tapPadButton(page, padId, 13);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === -1,
+    undefined,
+    { timeout: 10_000 },
+  );
+  const reverseStart = await telemetry(page);
+
+  // RT is throttle in any gear, so R + RT drives backward.
+  await setPadButton(page, padId, 7, 1);
+  await page.waitForFunction(
+    (startPosition) => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return (
+        state.gear === -1 &&
+        state.speedKph > 2 &&
+        Math.hypot(
+          state.position[0] - startPosition[0],
+          state.position[2] - startPosition[2],
+        ) > 0.1
+      );
+    },
+    reverseStart.position,
+    { timeout: 10_000 },
+  );
+  await setPadButton(page, padId, 7, 0);
+  const reversing = await telemetry(page);
+  expect(reversing.gear).toBe(-1);
+
+  // LT remains brake in manual reverse and does not drive forward.
+  await setPadButton(page, padId, 6, 1);
+  await page.waitForFunction(
+    (before) =>
+      JSON.parse((window as any).__driveViewer.telemetry()).speedKph <
+      before - 0.2,
+    reversing.speedKph,
+    { timeout: 10_000 },
+  );
+  const braking = await telemetry(page);
+  expect(braking.gear).toBe(-1);
+  expect(braking.speedKph).toBeLessThan(reversing.speedKph);
+  await page.waitForFunction(
+    () => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return state.speedKph < 0.05;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const stopped = await telemetry(page);
+  await page.waitForFunction(
+    (tick) => JSON.parse((window as any).__driveViewer.telemetry()).tick > tick + 5,
+    stopped.tick,
+    { timeout: 10_000 },
+  );
+  const heldLt = await telemetry(page);
+  expect(heldLt.gear).toBe(-1);
+  expect(heldLt.speedKph).toBeLessThan(0.05);
+  await setPadButton(page, padId, 6, 0);
+  expect(pageErrors).toEqual([]);
+});
+
+test("manual sequential shifts cycle N and R on the Drift car", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await installFakeGamepads(page);
+  await page.goto(
+    "/web/drive/?track=../../fixtures/tracks/skidpad05/pack.sima&car=../../fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima&category=drift&v=gamepad-manual-sequential",
+  );
+  await waitForDrive(page);
+  const padId = "Fake Manual Sequential Gamepad";
+  await connectPad(page, padId);
+
+  // Drift defaults turn auto gears off and start in first at rest.
+  await page.waitForFunction(
+    () => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return state.gear === 1 && state.speedKph < 0.05;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // LB (button 4) shifts down: 1 -> N -> R at rest.
+  await tapPadButton(page, padId, 4);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === 0,
+    undefined,
+    { timeout: 10_000 },
+  );
+  await tapPadButton(page, padId, 4);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === -1,
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // RB (button 5) shifts up: R -> N -> 1.
+  await tapPadButton(page, padId, 5);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === 0,
+    undefined,
+    { timeout: 10_000 },
+  );
+  await tapPadButton(page, padId, 5);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === 1,
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // Roll forward, shift to neutral, then shift down again while moving:
+  // N -> R is refused until stopped.
+  await setPadButton(page, padId, 7, 1);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).speedKph > 12,
+    undefined,
+    { timeout: 10_000 },
+  );
+  await setPadButton(page, padId, 7, 0);
+  await tapPadButton(page, padId, 4);
+  await page.waitForFunction(
+    () => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return state.gear === 0 && state.speedKph > 2;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const rollingNeutral = await telemetry(page);
+  expect(rollingNeutral.gear).toBe(0);
+  expect(rollingNeutral.speedKph).toBeGreaterThan(1.08);
+
+  await tapPadButton(page, padId, 4);
+  await page.waitForFunction(
+    (tick) => JSON.parse((window as any).__driveViewer.telemetry()).tick > tick + 5,
+    rollingNeutral.tick,
+    { timeout: 10_000 },
+  );
+  const stillNeutral = await telemetry(page);
+  expect(stillNeutral.gear).toBe(0);
+  expect(stillNeutral.speedKph).toBeGreaterThan(1.08);
+  expect(pageErrors).toEqual([]);
+});
+
 test("Start, Esc, and Resume pause and resume single-player simulation and audio", async ({
   page,
 }) => {
