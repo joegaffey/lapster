@@ -466,6 +466,7 @@ let lastSpeedMps = 0;
 let previousForward = false;
 let previousReverse = false;
 let previousPadThrottle = 0;
+let previousPadBrake = 0;
 let previousWheelThrottle = 0;
 type CameraMode = "chase" | "bonnet" | "cockpit" | "isometric";
 let cameraMode: CameraMode = "chase";
@@ -2476,6 +2477,7 @@ function reconcileGamePause(): void {
     previousForward = false;
     previousReverse = false;
     previousPadThrottle = 0;
+    previousPadBrake = 0;
     previousWheelThrottle = 0;
     wheelButtons.clear();
     writeNeutralWorkerInput();
@@ -2724,6 +2726,7 @@ function reset() {
   previousForward = false;
   previousReverse = false;
   previousPadThrottle = 0;
+  previousPadBrake = 0;
   previousWheelThrottle = 0;
   wheelGearUntil = 0;
   shiftTimer = 0;
@@ -4400,6 +4403,7 @@ async function boot() {
       previousForward = false;
       previousReverse = false;
       previousPadThrottle = 0;
+      previousPadBrake = 0;
       previousWheelThrottle = 0;
       syncPausedWheelButtons();
       writeNeutralWorkerInput();
@@ -4460,8 +4464,11 @@ async function boot() {
     const rawPadBrake = pad ? pad.brake : 0;
     const rawWheelThrottle = wheelChannel("throttle");
     const rawWheelBrake = wheelChannel("brake");
+    const padThrottleActive = rawPadThrottle > 0.05;
     const padThrottlePressed =
-      rawPadThrottle > 0.05 && previousPadThrottle <= 0.05;
+      padThrottleActive && previousPadThrottle <= 0.05;
+    const padBrakeActive = rawPadBrake > 0.05;
+    const padBrakePressed = padBrakeActive && previousPadBrake <= 0.05;
     const wheelThrottlePressed =
       rawWheelThrottle > 0.05 && previousWheelThrottle <= 0.05;
     const keyboard = source === "keyboard";
@@ -4493,8 +4500,10 @@ async function boot() {
           gear = -1;
         }
       } else if (source === "gamepad") {
-        if (padThrottlePressed && rawPadBrake < 0.05) {
+        if (padThrottlePressed && !padBrakeActive) {
           gear = 1;
+        } else if (padBrakePressed && !padThrottleActive) {
+          gear = -1;
         }
       } else if (source === "wheel") {
         if (wheelThrottlePressed && rawWheelBrake < 0.05) {
@@ -4505,6 +4514,7 @@ async function boot() {
     previousForward = forwardKey;
     previousReverse = reverseKey;
     previousPadThrottle = rawPadThrottle;
+    previousPadBrake = rawPadBrake;
     previousWheelThrottle = rawWheelThrottle;
 
     let throttle = 0;
@@ -4535,8 +4545,27 @@ async function boot() {
       throttle = rawWheelThrottle;
       brake = rawWheelBrake;
     } else if (source === "gamepad") {
-      throttle = rawPadThrottle;
-      brake = rawPadBrake;
+      if (padThrottleActive && padBrakeActive) {
+        brake = 1;
+      } else if (padThrottleActive) {
+        if (gear < 0) {
+          brake = rawPadThrottle;
+          if (autoGears && stopped && padThrottlePressed) {
+            gear = 1;
+          }
+        } else {
+          throttle = rawPadThrottle;
+        }
+      } else if (padBrakeActive) {
+        if (gear > 0) {
+          brake = rawPadBrake;
+          if (autoGears && stopped && padBrakePressed) {
+            gear = -1;
+          }
+        } else if (gear < 0) {
+          throttle = rawPadBrake;
+        }
+      }
     }
 
     let handbrake = 0;

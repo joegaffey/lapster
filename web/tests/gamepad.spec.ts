@@ -257,6 +257,175 @@ test("default bindings drive, steer, shift, and change camera", async ({
   expect(pageErrors).toEqual([]);
 });
 
+test("gamepad triggers select gears and reverse with auto gears", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await installFakeGamepads(page);
+  await page.goto(
+    "/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=gamepad-auto-reverse",
+  );
+  await waitForDrive(page);
+  const padId = "Fake Auto Reverse Gamepad";
+  await connectPad(page, padId);
+
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === 0,
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // The manual reverse action still selects reverse at rest.
+  await tapPadButton(page, padId, 13);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === -1,
+    undefined,
+    { timeout: 10_000 },
+  );
+  await tapPadButton(page, padId, 2);
+  await page.waitForFunction(
+    () => JSON.parse((window as any).__driveViewer.telemetry()).gear === 0,
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  // RT from rest selects gear 1 and moves forward.
+  const start = await telemetry(page);
+  await setPadButton(page, padId, 7, 1);
+  await page.waitForFunction(
+    (startPosition) => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return (
+        state.gear === 1 &&
+        state.speedKph > 5 &&
+        Math.hypot(
+          state.position[0] - startPosition[0],
+          state.position[2] - startPosition[2],
+        ) > 0.1
+      );
+    },
+    start.position,
+    { timeout: 10_000 },
+  );
+  await setPadButton(page, padId, 7, 0);
+  const forward = await telemetry(page);
+  expect(forward.gear).toBe(1);
+
+  // LT while moving forward brakes.
+  await setPadButton(page, padId, 6, 1);
+  await page.waitForFunction(
+    (before) =>
+      JSON.parse((window as any).__driveViewer.telemetry()).speedKph <
+      before - 0.25,
+    forward.speedKph,
+    { timeout: 10_000 },
+  );
+
+  // Holding LT through the stop gives neutral and stays stopped.
+  await page.waitForFunction(
+    () => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return state.gear === 0 && state.speedKph < 0.05;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const held = await telemetry(page);
+  expect(held.gear).toBe(0);
+  expect(held.speedKph).toBeLessThan(0.05);
+  await page.waitForFunction(
+    (tick) => JSON.parse((window as any).__driveViewer.telemetry()).tick > tick + 5,
+    held.tick,
+    { timeout: 10_000 },
+  );
+  const stillHeld = await telemetry(page);
+  expect(stillHeld.gear).toBe(0);
+  expect(stillHeld.speedKph).toBeLessThan(0.05);
+
+  // Release LT, wait a few frames, press LT again to select reverse and move.
+  await setPadButton(page, padId, 6, 0);
+  await nextFrames(page, 4);
+  await page.waitForFunction(
+    (tick) => JSON.parse((window as any).__driveViewer.telemetry()).tick > tick + 5,
+    held.tick,
+    { timeout: 10_000 },
+  );
+  const reverseStart = await telemetry(page);
+  await setPadButton(page, padId, 6, 1);
+  await page.waitForFunction(
+    (startPosition) => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return (
+        state.gear === -1 &&
+        state.speedKph > 2 &&
+        Math.hypot(
+          state.position[0] - startPosition[0],
+          state.position[2] - startPosition[2],
+        ) > 0.1
+      );
+    },
+    reverseStart.position,
+    { timeout: 10_000 },
+  );
+  await setPadButton(page, padId, 6, 0);
+  const reverse = await telemetry(page);
+  expect(reverse.gear).toBe(-1);
+
+  // RT while reversing brakes without selecting forward.
+  await setPadButton(page, padId, 7, 1);
+  await page.waitForFunction(
+    (before) =>
+      JSON.parse((window as any).__driveViewer.telemetry()).speedKph <
+      before - 0.2,
+    reverse.speedKph,
+    { timeout: 10_000 },
+  );
+  const brakingReverse = await telemetry(page);
+  expect(brakingReverse.gear).toBe(-1);
+  expect(brakingReverse.speedKph).toBeLessThan(reverse.speedKph);
+
+  // Holding RT through the stop returns to neutral; a second press goes forward.
+  await page.waitForFunction(
+    () => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return state.gear === 0 && state.speedKph < 0.05;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+  const stoppedFromReverse = await telemetry(page);
+  expect(stoppedFromReverse.gear).toBe(0);
+  await setPadButton(page, padId, 7, 0);
+  await nextFrames(page, 4);
+  await page.waitForFunction(
+    (tick) =>
+      JSON.parse((window as any).__driveViewer.telemetry()).tick > tick + 5,
+    stoppedFromReverse.tick,
+    { timeout: 10_000 },
+  );
+  await setPadButton(page, padId, 7, 1);
+  await page.waitForFunction(
+    (startPosition) => {
+      const state = JSON.parse((window as any).__driveViewer.telemetry());
+      return (
+        state.gear === 1 &&
+        state.speedKph > 5 &&
+        Math.hypot(
+          state.position[0] - startPosition[0],
+          state.position[2] - startPosition[2],
+        ) > 0.1
+      );
+    },
+    stoppedFromReverse.position,
+    { timeout: 10_000 },
+  );
+  await setPadButton(page, padId, 7, 0);
+  const forwardAgain = await telemetry(page);
+  expect(forwardAgain.gear).toBe(1);
+  expect(pageErrors).toEqual([]);
+});
+
 test("Start, Esc, and Resume pause and resume single-player simulation and audio", async ({
   page,
 }) => {

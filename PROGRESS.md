@@ -33,6 +33,11 @@ and this file before continuing. Detailed history is archived in
   skips wheel telemetry; an explicit `WheelFfb.setFfbActive` gate prevents both
   mailbox and telemetry from reapplying force while inactive, and FFB resumes
   when Wheel becomes active again.
+- Gamepad automatic-gearbox reverse now mirrors keyboard `S`: LT selects
+  reverse from rest, brakes while forward, holds neutral when held through a
+  stop, and requires release/re-press to reverse; RT brakes while reversing and
+  requires release/re-press after a stop to go forward. The manual D-pad
+  reverse action remains available.
 - Single-player pause: Esc and gamepad Start/Pause toggle the ☰ app menu and
   freeze physics (worker and main-thread), AI, race clock, countdown timers,
   audio/remote audio/start-beep contexts (no hanging tone), FFB, and wheel
@@ -45,7 +50,7 @@ and this file before continuing. Detailed history is archived in
   finish times. Audio toggle while paused toggles mute preference; FPS counter
   continues updating while paused.
 - Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 202; CI
-  viewer 152 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
+  viewer 153 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
   viewer has 2 known SwiftShader screenshot diffs (garage/track viewer).
 - Addresses TD-0042.
 
