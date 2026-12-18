@@ -14,8 +14,9 @@ safe to commit except where noted.
 - `cars/sc-deckard-conejo/`: textured Speed Dreams demo car. Free Art License 1.3; see
   `docs/speed-dreams-pipeline.md` and its README for attribution and rebuild steps.
 - `cars/skort/`: Mk 2 Escort-inspired road car from Car Model Workbench with a race-tuned
-  setup; see its README for source, sha256, scale rationale, and rebuild steps. Skort is a
-  fictional name and is not affiliated with Ford.
+  setup and a source-authored dashboard split into `body_dashboard`; see its README for
+  source, sha256, scale rationale, and rebuild steps. Skort is a fictional name and is not
+  affiliated with Ford.
 - `sources/cars/sc-deckard-conejo/`: tracked Speed Dreams source, donor wheel, license text,
   and original readme. Committed so the FAL source remains available with the baked pack.
 - `cars/67gp-guthrie-eagle/`: textured Speed Dreams 67GP car. Free Art License 1.3; see its
@@ -58,7 +59,7 @@ cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb \
   --setup fixtures/cars/mazda-rx7/drift-setup.json --livery drift --category drift
 cargo run -p asset-compiler -- bake-glb fixtures/cars/skort/skort.glb \
   fixtures/cars/skort/skort.sima --id skort --setup fixtures/cars/skort/setup.json \
-  --category road --scale 3.6
+  --category road --scale 3.6 --calibration fixtures/cars/skort/calibration.json
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/drift-sketchfab
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/race-loop
 tools/speed-dreams/build-car.sh fixtures/sources/cars/sc-deckard-conejo \

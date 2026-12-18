@@ -1,11 +1,38 @@
 # Project Progress
 
 Last updated: 2026-12-18
-Current phase: **Car calibration tool and per-car calibration metadata (feat/car-calibration); ready for dev**
+Current phase: **Skort source dashboard model refresh (feat/skort-dashboard); ready for dev**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Skort source dashboard model refresh (2026-12-18)
+
+- Replaced `fixtures/cars/skort/skort.glb` with the latest Car Model
+  Workbench export `v_1797554599709_0245b712` ("Dashboard wider + raised
+  beveled bottom"); geometry, scene, buffers, meshes, transforms, and extras
+  are preserved, with the existing Skort material color normalizations kept
+  (paint-red body, orange-red rear lights, dark wheels; dashboard material
+  colors unchanged). Workbench source sha256 `7cb258ce…`; new `skort.glb`
+  sha256 `b2b080dd…`.
+- `asset-compiler` now splits GLB nodes whose uppercase name contains
+  `DASHBOARD` into a generic `body_dashboard` mesh with its own
+  `imported_dashboard` material, preserving dark source vertex colors; models
+  without DASHBOARD nodes are unchanged.
+- Renderer suppresses the synthetic post-import cockpit cowl/dials when a car
+  provides `body_dashboard`, so Skort uses the workbench dashboard; cars without
+  a source dashboard (Mazda RX-7/drift) keep the synthetic fallback and 67GP
+  interiors keep existing behavior.
+- Rebaked `skort.sima` (39 source parts, 14,566 triangles, 25,750 vertices,
+  7 visual meshes, 4 materials; 900 kg mass and 1.9868419 m wheelbase
+  unchanged; calibration preserved).
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 203;
+  full viewer at 2 workers 149 passed / 1 skipped with 12 timing failures that
+  all passed on default 1-worker rerun plus 2 known local SwiftShader
+  screenshot diffs (`garage-viewer`, `track-viewer`); WebGL2 fallback 2 pass;
+  Drive XR 7 pass. Browser check confirmed the Skort cockpit renders the source
+  `bay_0_body_dashboard` and no synthetic dashboard/dials.
 
 ## Car calibration tool (2026-12-18)
 

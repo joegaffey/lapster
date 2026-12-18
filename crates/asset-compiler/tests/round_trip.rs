@@ -68,6 +68,20 @@ fn glb_car_bake_without_textures_merges_body_groups() {
             .any(|mesh| mesh.name == "body_interior"),
         "a no-texture bake must not emit a separate body_interior mesh"
     );
+    assert!(
+        !visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "body_dashboard"),
+        "a no-texture bake without DASHBOARD nodes must not emit body_dashboard"
+    );
+    assert!(
+        !visual
+            .materials
+            .iter()
+            .any(|material| material.name == "imported_dashboard"),
+        "a bake without DASHBOARD nodes must not emit imported_dashboard"
+    );
     assert_eq!(
         visual
             .meshes
@@ -204,6 +218,88 @@ fn glb_import_splits_glass_by_node_name() {
         !visual.mesh_buffers[glass_index].indices.is_empty(),
         "body_glass mesh should contain triangles"
     );
+}
+
+#[test]
+fn skort_body_dashboard_is_split_with_dark_vertex_colors() {
+    let input = fixture_dir("fixtures/cars/skort/skort.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("skort GLB bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("skort pack failed validation");
+    let visual = pack.car_visual_owned().expect("skort visual");
+
+    assert_eq!(
+        visual.meshes.first().map(|mesh| mesh.name.as_str()),
+        Some("body"),
+        "body must remain mesh index 0"
+    );
+    let dashboard_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_dashboard")
+        .expect("workbench DASHBOARD nodes should produce a body_dashboard mesh");
+    let dashboard = &visual.mesh_buffers[dashboard_index];
+    let dashboard_mesh = &visual.meshes[dashboard_index];
+    let triangle_count = dashboard.indices.len() / 3;
+    assert_eq!(
+        triangle_count, 3_762,
+        "body_dashboard should contain both source dashboard parts"
+    );
+    assert_eq!(
+        dashboard.positions.len(),
+        11_286,
+        "body_dashboard should preserve the source dashboard vertices"
+    );
+    assert_eq!(dashboard_mesh.index_count, dashboard.indices.len() as u32);
+    assert_eq!(
+        dashboard_mesh.vertex_count,
+        dashboard.positions.len() as u32
+    );
+
+    let material = &visual.materials[dashboard_mesh.material as usize];
+    assert_eq!(material.name, "imported_dashboard");
+    assert_eq!(material.base_color, [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(material.metallic, 0.0);
+    assert_eq!(material.roughness, 0.8);
+    assert!(material.base_color_texture.is_none());
+    assert!(!material.outline);
+
+    assert!(
+        !dashboard.colors.is_empty(),
+        "body_dashboard should be vertex-coloured"
+    );
+    assert!(
+        dashboard
+            .colors
+            .iter()
+            .all(|color| color.iter().all(|channel| *channel <= 0.05)),
+        "body_dashboard vertex colours should preserve the dark source dashboard material"
+    );
+
+    let fixture_bytes =
+        std::fs::read(fixture_dir("fixtures/cars/skort/skort.sima")).expect("skort fixture pack");
+    let fixture_pack =
+        Pack::from_bytes(&fixture_bytes).expect("skort fixture pack failed validation");
+    let fixture_visual = fixture_pack
+        .car_visual_owned()
+        .expect("skort fixture visual");
+    let fixture_dashboard_index = fixture_visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_dashboard")
+        .expect("checked-in skort pack should include body_dashboard");
+    let fixture_dashboard = &fixture_visual.mesh_buffers[fixture_dashboard_index];
+    assert_eq!(fixture_dashboard.indices.len() / 3, 3_762);
+    assert!(
+        fixture_dashboard
+            .colors
+            .iter()
+            .all(|color| color.iter().all(|channel| *channel <= 0.05)),
+        "checked-in skort body_dashboard vertex colours should be dark"
+    );
+    let fixture_material =
+        &fixture_visual.materials[fixture_visual.meshes[fixture_dashboard_index].material as usize];
+    assert_eq!(fixture_material.name, "imported_dashboard");
+    assert!(!fixture_material.outline);
 }
 
 #[test]

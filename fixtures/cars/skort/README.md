@@ -6,15 +6,19 @@ sponsored by Ford; any resemblance to a Ford Escort is nominal only.
 
 ## Source
 
-- **Source:** Car Model Workbench, latest exported version
-  `v_1797536939537_483ddc1f` (`/home/joe/code/car-model-workbench/.data/versions/v_1797536939537_483ddc1f.glb`).
-- **`skort.glb` sha256:** `05a371132b3420d30a7628ef57fef0324912323bb397f06bdd62951e5d89b3ba`
+- **Source:** Car Model Workbench, exported version
+  `v_1797554599709_0245b712` ("Dashboard wider + raised beveled bottom",
+  `/home/joe/code/car-model-workbench/.data/versions/v_1797554599709_0245b712.glb`,
+  source sha256 `7cb258ce7d419c86c9a0f49343d91516ba4bf08faf6a64e7528d629c5a437101`).
+- **`skort.glb` sha256:** `b2b080dda6ef7937d235cde907b4a711c23bbf3bda75edc95ff1889ba5285c28`
 
 ## Files
 
 - `skort.glb`: source model from Car Model Workbench; geometry, scene, buffers,
-  meshes, and transforms are preserved from the export, with material
-  `baseColorFactor` values normalized for vertex-paint classification.
+  meshes, transforms, node/part names, and extras are preserved from the
+  export, with material `baseColorFactor` values normalized for vertex-paint
+  classification. The source dashboard now comes from the workbench model
+  (`Dashboard_+X` / `Dashboard_-X`).
 - `setup.json`: race-tuned `lapster/setup@1` `CarTuning` override.
 - `calibration.json`: per-car `CarCalibration` visual overrides exported by the
   Car Calibration tool and baked into the pack manifest.
@@ -38,13 +42,21 @@ body is recolorable in the garage paint picker, `rear_light` /
 `rear_light_mirror` are orange-red `[0.84, 0.06, 0.03, 1]` so the renderer
 splits them out as rear/brake lights before recolouring, and the four wheel
 materials are dark `[0.012, 0.012, 0.014, 1]`. All other materials are
-unchanged.
+unchanged, including the workbench `Dashboard` / `Dashboard_mirror` colours
+`[0.035, 0.034, 0.037, 1]`. The importer splits nodes whose uppercase name
+contains `DASHBOARD` into a separate `body_dashboard` mesh with its own
+`imported_dashboard` material, preserving the dark source vertex colours.
+Because the source model provides `body_dashboard`, the renderer skips its
+synthetic post-import cockpit cowl/dials for Skort; cars without `body_dashboard`
+keep that fallback.
 
 ## Model stats
 
-Before bake: 37 parts, 4 wheels, 10,804 triangles, 14,464 vertices. The import
-splits the `glass` and `glass_mirror` nodes into a semi-transparent
-`body_glass` mesh and resolves wheel centres from the mesh-at-origin geometry.
+Before bake: 39 parts (including `Dashboard_+X` and `Dashboard_-X`), 4 wheels,
+14,566 triangles, 25,750 vertices. The import splits the `glass` and
+`glass_mirror` nodes into a semi-transparent `body_glass` mesh, splits the two
+dashboard nodes into a separate `body_dashboard` mesh (3,762 triangles, 11,286
+vertices), and resolves wheel centres from the mesh-at-origin geometry.
 
 ## Physics summary
 
