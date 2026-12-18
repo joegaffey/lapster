@@ -1,11 +1,35 @@
 # Project Progress
 
-Last updated: 2026-12-17
-Current phase: **Skort road car (feat/skort, PR #104 to dev); gamepad input and pause menu merged to dev**
+Last updated: 2026-12-18
+Current phase: **Car calibration tool and per-car calibration metadata (feat/car-calibration); ready for dev**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Car calibration tool (2026-12-18)
+
+- Accepted ADR-0033: additive optional `AssetManifest.calibration`
+  (`CarCalibration`: optional `cockpit_camera`, `bonnet_camera`, `dash`, and
+  `collision_box`). Explicit values override render/physics heuristics; old
+  packs and schema 4 remain valid.
+- Added `asset-compiler bake-glb --calibration <file>` with validation and
+  calibration folded into `source_hash`; renderer and physics worker apply
+  calibrated camera shots, dial offsets, and the effective collision box.
+- Added standalone `/web/car-calibration/` tool (launcher **Tools → Car
+  Calibration**, removed from Drive/dev menu): driveable open concrete
+  Calibration Bay pad, orbit/turntable drag/zoom/reset, bonnet/cockpit camera
+  controls, dash dial offsets, top-down collision pad, wireframe and optional
+  semi-transparent collision-box overlay toggles, and calibration JSON
+  copy/download.
+- Saved and baked Skort's `fixtures/cars/skort/calibration.json`; rebaked
+  `skort.sima`.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 203;
+  focused calibration/cockpit/camera/dev-menu/track-launcher/Skort specs pass;
+  WebGL2 fallback 2 pass; Drive XR 7 pass. Full viewer run at 2 workers had 155
+  pass / 1 skipped, with 2 known local SwiftShader screenshot diffs and 6
+  timing-sensitive failures that all passed on default 1-worker rerun (28
+  passed).
 
 ## Skort road car (2026-12-15)
 

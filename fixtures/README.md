@@ -24,6 +24,9 @@ safe to commit except where noted.
   original readme, and per-car `import.json`.
 - `tracks/minimal/track.json`: ground plane, two walls, start line, a generated gauge-texture
   sign, spawn point, cameras, surfaces, and labeled X/Y/Z axes.
+- `tracks/calibration-bay/`: open 40 m x 30 m concrete calibration pad (no enclosing walls)
+  with painted floor bay markings for the dev Car Calibration tool. See its README for
+  dimensions and rebuild steps.
 - `tracks/skidpad05/pack.sima`: temporary default demo track. The source archive had no
   license metadata; see its README before redistribution.
 - `tracks/drift-sketchfab/`: CC BY 4.0 drift course with GLB source, mesh selectors, collision,
@@ -47,6 +50,7 @@ demos. Re-bake them after changing a fixture:
 ```bash
 cargo run -p asset-compiler -- bake car fixtures/cars/minimal
 cargo run -p asset-compiler -- bake track fixtures/tracks/minimal
+cargo run -p asset-compiler -- bake track fixtures/tracks/calibration-bay
 cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb \
   --category road
 cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb \

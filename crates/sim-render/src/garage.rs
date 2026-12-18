@@ -3249,6 +3249,7 @@ mod tests {
             kind: sim_types::AssetKind::Car,
             category: None,
             differential: None,
+            calibration: None,
             id: id.to_string(),
             source_hash: [0; 32],
             units: sim_types::ENGINE_UNITS,

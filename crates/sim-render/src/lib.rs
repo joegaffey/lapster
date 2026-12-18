@@ -21,7 +21,9 @@ use crate::particles::{ParticleInstance, ParticleSystem};
 use crate::presentation::{MeshSink, PresentationTarget, RendererSet};
 use crate::renderer::{CarShadowMode, EnvironmentShadowMode};
 pub use crate::renderer::{ExternalView, PassStats};
-use crate::scene::{CarRig, CockpitNeedleSource, GarageBay, LineVertex, Scene, SceneTexture};
+use crate::scene::{
+    CarRig, CockpitNeedleSource, GarageBay, LineVertex, MeshData, MeshVertex, Scene, SceneTexture,
+};
 use crate::tuning::{
     CameraShot, GpuTuning, ParticleTuning, SkyTuning, TerrainTuning, TuningConfig,
 };
@@ -31,7 +33,7 @@ use sim_core::{
     WheelState, FIXED_DT,
 };
 use sim_types::snapshot_state as snapshot;
-use sim_types::{CarTuning, RaceData, SpawnPoint, SNAPSHOT_STATE_FLOATS};
+use sim_types::{CarCalibration, CarTuning, RaceData, SpawnPoint, SNAPSHOT_STATE_FLOATS};
 use std::collections::HashMap;
 
 #[wasm_bindgen(start)]
@@ -1669,6 +1671,155 @@ const COLLISION_DEBUG_TOP: f32 = 1.2;
 const COLLISION_DEBUG_COLOR: [f32; 3] = [0.15, 1.0, 0.35];
 const COLLISION_DEBUG_EDGES: usize = 12;
 
+/// Semi-transparent collision-box fill overlay colour and opacity.
+const COLLISION_FILL_MESH_NAME: &str = "collision_debug_fill";
+const COLLISION_FILL_ALPHA: f32 = 0.22;
+
+fn collision_fill_alpha() -> f32 {
+    COLLISION_FILL_ALPHA.clamp(0.0, 1.0)
+}
+
+/// Default collision overlay state: both the wireframe and fill are off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CollisionOverlayFlags {
+    wireframe: bool,
+    fill: bool,
+}
+
+/// Car-local transform that places the unit fill cube over the planar
+/// collision box. The unit cube spans [-0.5, 0.5] on each axis.
+fn collision_fill_model(state: &VehicleState, collision: CollisionBox) -> Mat4 {
+    let box_center = Vec3::new(
+        collision.center_x,
+        (COLLISION_DEBUG_BOTTOM + COLLISION_DEBUG_TOP) * 0.5,
+        collision.center_z,
+    );
+    let box_size = Vec3::new(
+        collision.half_width * 2.0,
+        COLLISION_DEBUG_TOP - COLLISION_DEBUG_BOTTOM,
+        collision.half_length * 2.0,
+    );
+    Mat4::from_rotation_translation(state.rotation, state.position)
+        * Mat4::from_translation(box_center)
+        * Mat4::from_scale(box_size)
+}
+
+fn update_collision_fill_overlay(
+    renderer: &mut impl MeshSink,
+    mesh_index: Option<usize>,
+    enabled: bool,
+    state: &VehicleState,
+    collision: CollisionBox,
+) {
+    let Some(index) = mesh_index else {
+        return;
+    };
+    renderer.set_mesh_visible(index, enabled);
+    if enabled {
+        renderer.set_mesh_model(index, collision_fill_model(state, collision));
+    }
+}
+
+fn append_collision_fill_mesh(scene: &mut Scene) -> usize {
+    let index = scene.meshes.len();
+    scene.meshes.push(collision_fill_mesh());
+    index
+}
+
+fn collision_fill_mesh() -> MeshData {
+    let color = COLLISION_DEBUG_COLOR;
+    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+        (
+            [1.0, 0.0, 0.0],
+            [
+                [0.5, -0.5, -0.5],
+                [0.5, -0.5, 0.5],
+                [0.5, 0.5, 0.5],
+                [0.5, 0.5, -0.5],
+            ],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [
+                [-0.5, -0.5, 0.5],
+                [-0.5, -0.5, -0.5],
+                [-0.5, 0.5, -0.5],
+                [-0.5, 0.5, 0.5],
+            ],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [
+                [-0.5, 0.5, -0.5],
+                [0.5, 0.5, -0.5],
+                [0.5, 0.5, 0.5],
+                [-0.5, 0.5, 0.5],
+            ],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [
+                [-0.5, -0.5, 0.5],
+                [0.5, -0.5, 0.5],
+                [0.5, -0.5, -0.5],
+                [-0.5, -0.5, -0.5],
+            ],
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            [
+                [0.5, -0.5, 0.5],
+                [-0.5, -0.5, 0.5],
+                [-0.5, 0.5, 0.5],
+                [0.5, 0.5, 0.5],
+            ],
+        ),
+        (
+            [0.0, 0.0, -1.0],
+            [
+                [-0.5, -0.5, -0.5],
+                [0.5, -0.5, -0.5],
+                [0.5, 0.5, -0.5],
+                [-0.5, 0.5, -0.5],
+            ],
+        ),
+    ];
+    let mut vertices = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    for (normal, corners) in faces {
+        let base = vertices.len() as u32;
+        for position in corners {
+            vertices.push(MeshVertex {
+                position,
+                normal,
+                color,
+                uv: [0.0, 0.0],
+                wind: [0.0, 0.0],
+            });
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    MeshData {
+        name: COLLISION_FILL_MESH_NAME.to_string(),
+        vertices,
+        indices,
+        model: Mat4::IDENTITY,
+        texture: None,
+        grass_texture: None,
+        outline: None,
+        alpha: collision_fill_alpha(),
+        emissive: [0.0; 3],
+        casts_static_shadow: false,
+        casts_dynamic_shadow: false,
+        is_decal: false,
+        foliage: false,
+        billboard: false,
+        racing_line: false,
+        track_blend: None,
+        terrain_blend: None,
+    }
+}
+
 /// Appends the 12 edges of one car's planar collision box as world-space lines.
 fn append_collision_debug_box(
     lines: &mut Vec<LineVertex>,
@@ -1835,16 +1986,103 @@ enum CameraMode {
     Bonnet,
     Cockpit,
     Isometric,
+    Orbit,
 }
 
 impl CameraMode {
+    fn parse(mode: &str) -> Self {
+        if mode.eq_ignore_ascii_case("bonnet") {
+            CameraMode::Bonnet
+        } else if mode.eq_ignore_ascii_case("cockpit") {
+            CameraMode::Cockpit
+        } else if mode.eq_ignore_ascii_case("isometric") || mode.eq_ignore_ascii_case("top") {
+            CameraMode::Isometric
+        } else if mode.eq_ignore_ascii_case("orbit") {
+            CameraMode::Orbit
+        } else {
+            CameraMode::Chase
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             CameraMode::Chase => "chase",
             CameraMode::Bonnet => "bonnet",
             CameraMode::Cockpit => "cockpit",
             CameraMode::Isometric => "isometric",
+            CameraMode::Orbit => "orbit",
         }
+    }
+}
+
+const ORBIT_PITCH_MIN: f32 = -0.35;
+const ORBIT_PITCH_MAX: f32 = 1.4;
+const ORBIT_DISTANCE_MIN: f32 = 1.0;
+const ORBIT_DISTANCE_MAX: f32 = 40.0;
+const ORBIT_TARGET_HEIGHT_MIN: f32 = -1.0;
+const ORBIT_TARGET_HEIGHT_MAX: f32 = 5.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OrbitCamera {
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    target_height: f32,
+}
+
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        Self {
+            yaw: 2.4,
+            pitch: 0.35,
+            distance: 6.5,
+            target_height: 0.7,
+        }
+    }
+}
+
+fn validate_orbit_camera(
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
+    target_height: f32,
+) -> Result<OrbitCamera, &'static str> {
+    if ![yaw, pitch, distance, target_height]
+        .iter()
+        .all(|value| value.is_finite())
+    {
+        return Err("orbit camera values must be finite");
+    }
+    Ok(OrbitCamera {
+        yaw,
+        pitch: pitch.clamp(ORBIT_PITCH_MIN, ORBIT_PITCH_MAX),
+        distance: distance.clamp(ORBIT_DISTANCE_MIN, ORBIT_DISTANCE_MAX),
+        target_height: target_height.clamp(ORBIT_TARGET_HEIGHT_MIN, ORBIT_TARGET_HEIGHT_MAX),
+    })
+}
+
+fn orbit_camera_json(orbit: &OrbitCamera) -> String {
+    serde_json::json!({
+        "yaw": orbit.yaw,
+        "pitch": orbit.pitch,
+        "distance": orbit.distance,
+        "targetHeight": orbit.target_height,
+    })
+    .to_string()
+}
+
+fn orbit_camera_pose(position: Vec3, orbit: &OrbitCamera) -> Camera {
+    let focus = position + Vec3::Y * orbit.target_height;
+    let offset = Vec3::new(
+        orbit.yaw.sin() * orbit.pitch.cos(),
+        orbit.pitch.sin(),
+        orbit.yaw.cos() * orbit.pitch.cos(),
+    ) * orbit.distance;
+    let eye = focus + offset;
+    Camera {
+        eye: eye.to_array(),
+        target: focus.to_array(),
+        fov_y: 1.0,
     }
 }
 
@@ -1893,6 +2131,65 @@ fn dedupe_slot_keys(keys: &[(String, [u8; 32])]) -> (Vec<usize>, Vec<usize>) {
     (slot_indices, unique_source_indices)
 }
 
+struct LocalCarCalibration {
+    collision_box: CollisionBox,
+    cockpit_dial_offsets: [[f32; 3]; 3],
+}
+
+/// Applies the existing cockpit heuristics, then any explicit per-car
+/// calibration from the manifest. Calibration wins over the heuristics.
+fn apply_local_car_calibration(
+    tuning: &mut TuningConfig,
+    bounds: &sim_types::Aabb,
+    has_body_interior: bool,
+    mass: f32,
+    calibration: Option<&CarCalibration>,
+) -> LocalCarCalibration {
+    let mut collision_box = CollisionBox::from_aabb(bounds);
+    if has_body_interior {
+        tuning.camera.cockpit.eye = [-0.4, 1.10, 0.1];
+        tuning.camera.cockpit.target = [-0.4, 1.00, -20.3];
+        tuning.camera.cockpit.fov_y = 1.0;
+    }
+    if mass < 900.0 {
+        tuning.camera.cockpit.eye = [0.0, 0.84, 0.16];
+        tuning.camera.cockpit.target = [0.0, 0.78, -20.0];
+        tuning.camera.cockpit.fov_y = 1.0;
+    }
+    let mut cockpit_dial_offsets = [[0.0; 3]; 3];
+    if let Some(calibration) = calibration {
+        if let Some(shot) = calibration.cockpit_camera.as_ref() {
+            tuning.camera.cockpit = CameraShot {
+                eye: shot.eye,
+                target: shot.target,
+                fov_y: shot.fov_y.clamp(0.1, 3.0),
+            };
+        }
+        if let Some(shot) = calibration.bonnet_camera.as_ref() {
+            tuning.camera.bonnet = CameraShot {
+                eye: shot.eye,
+                target: shot.target,
+                fov_y: shot.fov_y.clamp(0.1, 3.0),
+            };
+        }
+        if let Some(dash) = calibration.dash.as_ref() {
+            cockpit_dial_offsets = [dash.speed, dash.rpm, dash.gear];
+        }
+        if let Some(box_calibration) = calibration.collision_box.as_ref() {
+            collision_box = CollisionBox {
+                half_width: box_calibration.half_width,
+                half_length: box_calibration.half_length,
+                center_x: box_calibration.center_x,
+                center_z: box_calibration.center_z,
+            };
+        }
+    }
+    LocalCarCalibration {
+        collision_box,
+        cockpit_dial_offsets,
+    }
+}
+
 /// Parsed track/car packs plus the derived configuration shared by the eager
 /// flat/dual constructor and the lazy `prepare_xr` path.
 ///
@@ -1913,6 +2210,8 @@ struct DrivePackData {
     slot_car_ids: Vec<String>,
     slot_car_indices: Vec<usize>,
     unique_packs: Vec<GaragePack>,
+    car_calibration: Option<CarCalibration>,
+    cockpit_dial_offsets: [[f32; 3]; 3],
     collision_box: CollisionBox,
     car_bay: usize,
     color_offset: usize,
@@ -2006,23 +2305,21 @@ impl DrivePackData {
             })
             .collect::<Vec<_>>();
         let local_pack = &unique_packs[0];
-        let collision_box = CollisionBox::from_aabb(&local_pack.manifest.bounds);
-        if local_pack
-            .visual
-            .meshes
-            .iter()
-            .any(|mesh| mesh.name == "body_interior")
-        {
-            tuning.camera.cockpit.eye = [-0.4, 1.10, 0.1];
-            tuning.camera.cockpit.target = [-0.4, 1.00, -20.3];
-            tuning.camera.cockpit.fov_y = 1.0;
-        }
-
-        if local_pack.physics.mass < 900.0 {
-            tuning.camera.cockpit.eye = [0.0, 0.84, 0.16];
-            tuning.camera.cockpit.target = [0.0, 0.78, -20.0];
-            tuning.camera.cockpit.fov_y = 1.0;
-        }
+        let car_calibration = local_pack.manifest.calibration.clone();
+        let LocalCarCalibration {
+            collision_box,
+            cockpit_dial_offsets,
+        } = apply_local_car_calibration(
+            &mut tuning,
+            &local_pack.manifest.bounds,
+            local_pack
+                .visual
+                .meshes
+                .iter()
+                .any(|mesh| mesh.name == "body_interior"),
+            local_pack.physics.mass,
+            car_calibration.as_ref(),
+        );
 
         let car_bay = car_bay.unwrap_or(0) % garage::BAY_COLOR_NAMES.len();
         let color_offset = car_paint
@@ -2042,6 +2339,8 @@ impl DrivePackData {
             slot_car_ids,
             slot_car_indices,
             unique_packs,
+            car_calibration,
+            cockpit_dial_offsets,
             collision_box,
             car_bay,
             color_offset,
@@ -2059,7 +2358,7 @@ impl DrivePackData {
                 manifest: &pack.manifest,
             })
             .collect::<Vec<_>>();
-        Scene::build_garage(
+        let mut scene = Scene::build_garage(
             &self.track_visual,
             &self.track_metadata,
             &self.track_collision,
@@ -2072,7 +2371,9 @@ impl DrivePackData {
             &self.paint_hints,
             Some(&self.slot_car_indices),
         )
-        .map_err(|error| JsValue::from_str(&error))
+        .map_err(|error| JsValue::from_str(&error))?;
+        append_collision_fill_mesh(&mut scene);
+        Ok(scene)
     }
 }
 
@@ -2102,6 +2403,7 @@ pub struct DriveViewer {
     color_offset: usize,
     texture_paint: bool,
     camera_mode: CameraMode,
+    orbit_camera: OrbitCamera,
     chase: ChaseAnimation,
     brake_lights_on: bool,
     reverse_lights_on: bool,
@@ -2115,6 +2417,7 @@ pub struct DriveViewer {
     last_particle_time: Option<f64>,
     tuning: TuningConfig,
     cockpit_dial_offsets: [[f32; 3]; 3],
+    car_calibration: Option<CarCalibration>,
     track_shadow_center: Vec3,
     track_shadow_half: f32,
     tree_high_meshes: Vec<usize>,
@@ -2124,7 +2427,8 @@ pub struct DriveViewer {
     racing_line_mesh: Option<usize>,
     racing_line_visible: bool,
     collision_box: CollisionBox,
-    collision_debug: bool,
+    collision_fill_mesh: Option<usize>,
+    collision_overlay: CollisionOverlayFlags,
     body_visible: bool,
     #[cfg(feature = "xr-external")]
     xr_target: Option<crate::external::ExternalTarget>,
@@ -2248,6 +2552,8 @@ impl DriveViewer {
             slot_count,
             slot_car_ids,
             unique_packs,
+            car_calibration,
+            cockpit_dial_offsets,
             collision_box,
             car_bay,
             color_offset,
@@ -2334,6 +2640,7 @@ impl DriveViewer {
             .first()
             .is_some_and(|bay| bay.original_body_texture.is_some());
         let racing_line_mesh = mesh_index_by_name(&scene, "racing_line");
+        let collision_fill_mesh = mesh_index_by_name(&scene, COLLISION_FILL_MESH_NAME);
         let mut renderers = if dual {
             let xr_canvas =
                 xr_canvas.ok_or_else(|| JsValue::from_str("create_dual requires an XR canvas"))?;
@@ -2376,6 +2683,9 @@ impl DriveViewer {
             &tree_card_meshes,
             TreeDetail::High,
         );
+        if let Some(index) = collision_fill_mesh {
+            renderers.set_mesh_visible(index, false);
+        }
 
         let previous_state = vehicle.state;
         let race_tracker = race.as_ref().map(RaceTracker::new);
@@ -2404,6 +2714,7 @@ impl DriveViewer {
             color_offset,
             texture_paint,
             camera_mode: CameraMode::Chase,
+            orbit_camera: OrbitCamera::default(),
             chase: ChaseAnimation::default(),
             brake_lights_on: false,
             reverse_lights_on: false,
@@ -2416,7 +2727,8 @@ impl DriveViewer {
             remote_particle_tuning,
             last_particle_time: None,
             tuning,
-            cockpit_dial_offsets: [[0.0; 3]; 3],
+            cockpit_dial_offsets,
+            car_calibration,
             track_shadow_center: Vec3::from_array(track_shadow_center),
             track_shadow_half,
             tree_high_meshes,
@@ -2426,7 +2738,8 @@ impl DriveViewer {
             racing_line_mesh,
             racing_line_visible: true,
             collision_box,
-            collision_debug: false,
+            collision_fill_mesh,
+            collision_overlay: CollisionOverlayFlags::default(),
             body_visible: true,
             #[cfg(feature = "xr-external")]
             xr_target: None,
@@ -2490,11 +2803,40 @@ impl DriveViewer {
         }
     }
 
+    /// Overrides the local car's effective planar collision box. Values are
+    /// car-local metres with positive half extents; no skin is added.
+    pub fn set_collision_box(
+        &mut self,
+        half_width: f32,
+        half_length: f32,
+        center_x: f32,
+        center_z: f32,
+    ) -> Result<(), JsValue> {
+        let collision_box = validate_collision_box(half_width, half_length, center_x, center_z)
+            .map_err(JsValue::from_str)?;
+        self.collision_box = collision_box;
+        self.vehicle.set_collision_box(collision_box);
+        self.update_collision_debug();
+        self.update_collision_fill();
+        Ok(())
+    }
+
+    /// Current effective collision box as camelCase JSON.
+    pub fn collision_box(&self) -> String {
+        collision_box_json(&self.collision_box)
+    }
+
+    /// Calibration baked into the local car pack, serialized as snake_case
+    /// JSON (`"null"` when absent).
+    pub fn car_calibration(&self) -> String {
+        car_calibration_json(&self.car_calibration)
+    }
+
     /// Toggles the collision-box wireframe overlay. Inert when disabled; it
     /// only writes the dynamic debug-line buffer and never changes scene
     /// meshes or normal rendering.
     pub fn set_collision_debug(&mut self, enabled: bool) {
-        self.collision_debug = enabled;
+        self.collision_overlay.wireframe = enabled;
         self.renderers.set_debug_lines_visible(enabled);
         if enabled {
             self.update_collision_debug();
@@ -2503,8 +2845,24 @@ impl DriveViewer {
         }
     }
 
+    /// Toggles the semi-transparent collision-box fill overlay and refreshes
+    /// its mesh visibility and transform immediately.
+    pub fn set_collision_fill(&mut self, enabled: bool) {
+        self.collision_overlay.fill = enabled;
+        self.update_collision_fill();
+    }
+
+    /// Current collision overlay state as camelCase JSON.
+    pub fn collision_overlay(&self) -> String {
+        collision_overlay_json(
+            self.collision_overlay.wireframe,
+            self.collision_overlay.fill,
+            collision_fill_alpha(),
+        )
+    }
+
     fn update_collision_debug(&mut self) {
-        if !self.collision_debug {
+        if !self.collision_overlay.wireframe {
             return;
         }
         let mut lines =
@@ -2522,6 +2880,17 @@ impl DriveViewer {
             }
         }
         self.renderers.set_debug_lines(&lines);
+    }
+
+    fn update_collision_fill(&mut self) {
+        let state = self.vehicle.state;
+        update_collision_fill_overlay(
+            &mut self.renderers,
+            self.collision_fill_mesh,
+            self.collision_overlay.fill,
+            &state,
+            self.collision_box,
+        );
     }
 
     fn update_race_tracker(&mut self) {
@@ -3035,15 +3404,7 @@ impl DriveViewer {
     }
 
     pub fn set_camera_mode(&mut self, mode: &str) {
-        self.camera_mode = if mode.eq_ignore_ascii_case("bonnet") {
-            CameraMode::Bonnet
-        } else if mode.eq_ignore_ascii_case("cockpit") {
-            CameraMode::Cockpit
-        } else if mode.eq_ignore_ascii_case("isometric") || mode.eq_ignore_ascii_case("top") {
-            CameraMode::Isometric
-        } else {
-            CameraMode::Chase
-        };
+        self.camera_mode = CameraMode::parse(mode);
         self.chase.clear_shake();
         self.last_camera_time = None;
         // Drop any smoothed worker-path pose so the first frame in the new shot
@@ -3360,23 +3721,9 @@ impl DriveViewer {
         target: &[f32],
         fov_y: f32,
     ) -> Result<(), JsValue> {
-        if eye.len() < 3 || target.len() < 3 {
-            return Err(JsValue::from_str("cockpit eye/target need three values"));
-        }
-        let eye = [eye[0], eye[1], eye[2]];
-        let target = [target[0], target[1], target[2]];
-        if !eye
-            .iter()
-            .chain(target.iter())
-            .all(|value| value.is_finite())
-            || !fov_y.is_finite()
-        {
-            return Err(JsValue::from_str("cockpit camera values must be finite"));
-        }
-        let shot = &mut self.tuning.camera.cockpit;
-        shot.eye = eye;
-        shot.target = target;
-        shot.fov_y = fov_y.clamp(0.1, 3.0);
+        let shot = validate_camera_shot(eye, target, fov_y, "cockpit")
+            .map_err(|error| JsValue::from_str(&error))?;
+        self.tuning.camera.cockpit = shot;
         if self.camera_mode == CameraMode::Cockpit {
             self.update_camera(None);
         }
@@ -3386,6 +3733,52 @@ impl DriveViewer {
     /// Current cockpit shot as `{ "eye": [...], "target": [...], "fovY": n }`.
     pub fn cockpit_camera(&self) -> String {
         cockpit_camera_json(&self.tuning.camera.cockpit)
+    }
+
+    /// Apply a car-local bonnet eye/target (metres) and vertical FOV for the
+    /// active car.
+    pub fn set_bonnet_camera(
+        &mut self,
+        eye: &[f32],
+        target: &[f32],
+        fov_y: f32,
+    ) -> Result<(), JsValue> {
+        let shot = validate_camera_shot(eye, target, fov_y, "bonnet")
+            .map_err(|error| JsValue::from_str(&error))?;
+        self.tuning.camera.bonnet = shot;
+        if self.camera_mode == CameraMode::Bonnet {
+            self.update_camera(None);
+        }
+        Ok(())
+    }
+
+    /// Current bonnet shot as `{ "eye": [...], "target": [...], "fovY": n }`.
+    pub fn bonnet_camera(&self) -> String {
+        cockpit_camera_json(&self.tuning.camera.bonnet)
+    }
+
+    /// Set the orbit/turntable camera around the stationary car. Yaw is
+    /// unrestricted; pitch, distance and target height are clamped.
+    pub fn set_orbit_camera(
+        &mut self,
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+        target_height: f32,
+    ) -> Result<(), JsValue> {
+        let orbit = validate_orbit_camera(yaw, pitch, distance, target_height)
+            .map_err(JsValue::from_str)?;
+        self.orbit_camera = orbit;
+        if self.camera_mode == CameraMode::Orbit {
+            self.update_camera(None);
+        }
+        Ok(())
+    }
+
+    /// Current orbit camera as `{ "yaw": n, "pitch": n, "distance": n,
+    /// "targetHeight": n }`.
+    pub fn orbit_camera(&self) -> String {
+        orbit_camera_json(&self.orbit_camera)
     }
 
     /// Car asset id, so the page can key per-car cockpit overrides.
@@ -3735,6 +4128,7 @@ impl DriveViewer {
             self.renderers.set_particles(&self.particle_instances);
         }
         self.update_collision_debug();
+        self.update_collision_fill();
     }
 
     fn update_camera(&mut self, dt: Option<f32>) {
@@ -3761,6 +4155,13 @@ impl DriveViewer {
                 fov_y: shot.fov_y,
             });
             self.renderers.set_grass_center_xz(eye.x, eye.z);
+            return;
+        }
+        if self.camera_mode == CameraMode::Orbit {
+            let camera = orbit_camera_pose(position, &self.orbit_camera);
+            self.renderers.set_camera(camera);
+            self.renderers
+                .set_grass_center_xz(camera.eye[0], camera.eye[2]);
             return;
         }
         if self.camera_mode == CameraMode::Isometric {
@@ -3918,11 +4319,15 @@ impl DriveViewer {
         // Same parsed inputs and order as the flat scene, so mesh indices are
         // identical and the shared `CarRig`s drive both backends.
         let scene = data.build_scene()?;
+        let collision_fill_mesh = mesh_index_by_name(&scene, COLLISION_FILL_MESH_NAME);
         let gpu = data.tuning.gpu.clone();
         let xr_width = xr_canvas.width().max(1);
         let xr_height = xr_canvas.height().max(1);
-        let renderer =
+        let mut renderer =
             renderer::Renderer::new_external(xr_canvas, xr_width, xr_height, scene, &gpu).await?;
+        if let Some(index) = collision_fill_mesh {
+            renderer.set_mesh_visible(index, false);
+        }
         Ok(XrRenderer { renderer })
     }
 
@@ -4024,7 +4429,8 @@ impl DriveViewer {
         // Models, dial offsets, decals, particles and collision-debug line
         // geometry all flow through the existing update path.
         self.update_visuals();
-        self.renderers.set_debug_lines_visible(self.collision_debug);
+        self.renderers
+            .set_debug_lines_visible(self.collision_overlay.wireframe);
 
         // Local car body/cockpit visibility and light state.
         let body_visible = self.body_visible;
@@ -4229,6 +4635,78 @@ impl DriveViewer {
     pub fn xr_state(&self) -> String {
         self.renderers.external_state()
     }
+}
+
+fn validate_camera_shot(
+    eye: &[f32],
+    target: &[f32],
+    fov_y: f32,
+    label: &str,
+) -> Result<CameraShot, String> {
+    if eye.len() < 3 || target.len() < 3 {
+        return Err(format!("{label} eye/target need three values"));
+    }
+    let eye = [eye[0], eye[1], eye[2]];
+    let target = [target[0], target[1], target[2]];
+    if !eye
+        .iter()
+        .chain(target.iter())
+        .all(|value| value.is_finite())
+        || !fov_y.is_finite()
+    {
+        return Err(format!("{label} camera values must be finite"));
+    }
+    Ok(CameraShot {
+        eye,
+        target,
+        fov_y: fov_y.clamp(0.1, 3.0),
+    })
+}
+
+fn validate_collision_box(
+    half_width: f32,
+    half_length: f32,
+    center_x: f32,
+    center_z: f32,
+) -> Result<CollisionBox, &'static str> {
+    if ![half_width, half_length, center_x, center_z]
+        .iter()
+        .all(|value| value.is_finite())
+    {
+        return Err("collision box values must be finite");
+    }
+    if half_width <= 0.0 || half_length <= 0.0 {
+        return Err("collision box half extents must be positive");
+    }
+    Ok(CollisionBox {
+        half_width,
+        half_length,
+        center_x,
+        center_z,
+    })
+}
+
+fn collision_box_json(collision_box: &CollisionBox) -> String {
+    serde_json::json!({
+        "halfWidth": collision_box.half_width,
+        "halfLength": collision_box.half_length,
+        "centerX": collision_box.center_x,
+        "centerZ": collision_box.center_z,
+    })
+    .to_string()
+}
+
+fn collision_overlay_json(wireframe: bool, fill: bool, fill_alpha: f32) -> String {
+    serde_json::json!({
+        "wireframe": wireframe,
+        "fill": fill,
+        "fillAlpha": fill_alpha,
+    })
+    .to_string()
+}
+
+fn car_calibration_json(calibration: &Option<CarCalibration>) -> String {
+    serde_json::to_string(calibration).unwrap_or_else(|_| String::from("null"))
 }
 
 /// JSON for the current cockpit shot (car-local eye/target and vertical FOV).
@@ -4936,12 +5414,18 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingSink {
+        visible: std::collections::HashMap<usize, bool>,
+        model: std::collections::HashMap<usize, Mat4>,
         alpha: std::collections::HashMap<usize, f32>,
     }
 
     impl MeshSink for RecordingSink {
-        fn set_mesh_visible(&mut self, _index: usize, _visible: bool) {}
-        fn set_mesh_model(&mut self, _index: usize, _model: Mat4) {}
+        fn set_mesh_visible(&mut self, index: usize, visible: bool) {
+            self.visible.insert(index, visible);
+        }
+        fn set_mesh_model(&mut self, index: usize, model: Mat4) {
+            self.model.insert(index, model);
+        }
         fn set_mesh_emissive(&mut self, _index: usize, _emissive: [f32; 3]) {}
         fn set_mesh_alpha(&mut self, index: usize, alpha: f32) {
             self.alpha.insert(index, alpha);
@@ -5035,6 +5519,330 @@ mod tests {
         assert_vec3_close(&value["eye"], [0.1, 1.2, 0.3]);
         assert_vec3_close(&value["target"], [0.1, 1.1, -20.0]);
         assert!((value["fovY"].as_f64().expect("fov") - 1.0).abs() < 1e-6);
+    }
+
+    fn test_bounds() -> sim_types::Aabb {
+        sim_types::Aabb {
+            min: [-1.0, 0.0, -2.0],
+            max: [1.0, 1.0, 2.0],
+        }
+    }
+
+    fn test_calibration() -> CarCalibration {
+        CarCalibration {
+            cockpit_camera: Some(sim_types::CameraShotCalibration {
+                eye: [0.12, 1.13, 0.07],
+                target: [0.12, 1.03, -18.0],
+                fov_y: 1.1,
+            }),
+            bonnet_camera: Some(sim_types::CameraShotCalibration {
+                eye: [0.0, 1.31, 0.05],
+                target: [0.0, 1.11, -19.0],
+                fov_y: 0.95,
+            }),
+            dash: Some(sim_types::DashCalibration {
+                speed: [0.1, -0.02, 0.03],
+                rpm: [-0.04, 0.05, 0.0],
+                gear: [0.0, 0.01, -0.02],
+            }),
+            collision_box: Some(sim_types::CollisionBoxCalibration {
+                half_width: 0.86,
+                half_length: 2.12,
+                center_x: -0.04,
+                center_z: 0.07,
+            }),
+        }
+    }
+
+    #[test]
+    fn calibration_overrides_heuristics_dials_and_collision_box() {
+        let bounds = test_bounds();
+        let calibration = test_calibration();
+        let mut tuning = TuningConfig::default();
+        let applied =
+            apply_local_car_calibration(&mut tuning, &bounds, true, 700.0, Some(&calibration));
+
+        assert_eq!(tuning.camera.cockpit.eye, [0.12, 1.13, 0.07]);
+        assert_eq!(tuning.camera.cockpit.target, [0.12, 1.03, -18.0]);
+        assert_eq!(tuning.camera.cockpit.fov_y, 1.1);
+        assert_eq!(tuning.camera.bonnet.eye, [0.0, 1.31, 0.05]);
+        assert_eq!(tuning.camera.bonnet.target, [0.0, 1.11, -19.0]);
+        assert_eq!(tuning.camera.bonnet.fov_y, 0.95);
+        assert_eq!(
+            applied.cockpit_dial_offsets,
+            [[0.1, -0.02, 0.03], [-0.04, 0.05, 0.0], [0.0, 0.01, -0.02],]
+        );
+        assert_eq!(
+            applied.collision_box,
+            CollisionBox {
+                half_width: 0.86,
+                half_length: 2.12,
+                center_x: -0.04,
+                center_z: 0.07,
+            }
+        );
+        assert_ne!(applied.collision_box, CollisionBox::from_aabb(&bounds));
+    }
+
+    #[test]
+    fn absent_calibration_preserves_heuristics_dials_and_box_fallback() {
+        let bounds = test_bounds();
+        let mut tuning = TuningConfig::default();
+        let defaults = TuningConfig::default().camera;
+        let applied = apply_local_car_calibration(&mut tuning, &bounds, false, 1_270.0, None);
+        assert_eq!(tuning.camera.cockpit.eye, defaults.cockpit.eye);
+        assert_eq!(tuning.camera.cockpit.target, defaults.cockpit.target);
+        assert_eq!(tuning.camera.cockpit.fov_y, defaults.cockpit.fov_y);
+        assert_eq!(tuning.camera.bonnet.eye, defaults.bonnet.eye);
+        assert_eq!(tuning.camera.bonnet.target, defaults.bonnet.target);
+        assert_eq!(tuning.camera.bonnet.fov_y, defaults.bonnet.fov_y);
+        assert_eq!(applied.cockpit_dial_offsets, [[0.0; 3]; 3]);
+        assert_eq!(applied.collision_box, CollisionBox::from_aabb(&bounds));
+
+        let mut interior = TuningConfig::default();
+        let applied = apply_local_car_calibration(&mut interior, &bounds, true, 1_270.0, None);
+        assert_eq!(interior.camera.cockpit.eye, [-0.4, 1.10, 0.1]);
+        assert_eq!(interior.camera.cockpit.target, [-0.4, 1.00, -20.3]);
+        assert_eq!(interior.camera.cockpit.fov_y, 1.0);
+        assert_eq!(applied.collision_box, CollisionBox::from_aabb(&bounds));
+
+        let mut light = TuningConfig::default();
+        apply_local_car_calibration(&mut light, &bounds, false, 700.0, None);
+        assert_eq!(light.camera.cockpit.eye, [0.0, 0.84, 0.16]);
+        assert_eq!(light.camera.cockpit.target, [0.0, 0.78, -20.0]);
+        assert_eq!(light.camera.cockpit.fov_y, 1.0);
+    }
+
+    #[test]
+    fn partial_calibration_leaves_absent_fields_on_fallbacks() {
+        let bounds = test_bounds();
+        let calibration = CarCalibration {
+            cockpit_camera: None,
+            bonnet_camera: None,
+            dash: None,
+            collision_box: Some(sim_types::CollisionBoxCalibration {
+                half_width: 0.91,
+                half_length: 2.05,
+                center_x: 0.0,
+                center_z: 0.02,
+            }),
+        };
+        let mut tuning = TuningConfig::default();
+        let applied =
+            apply_local_car_calibration(&mut tuning, &bounds, true, 1_270.0, Some(&calibration));
+        let default_bonnet = TuningConfig::default().camera.bonnet;
+        assert_eq!(tuning.camera.cockpit.eye, [-0.4, 1.10, 0.1]);
+        assert_eq!(tuning.camera.bonnet.eye, default_bonnet.eye);
+        assert_eq!(tuning.camera.bonnet.target, default_bonnet.target);
+        assert_eq!(tuning.camera.bonnet.fov_y, default_bonnet.fov_y);
+        assert_eq!(applied.cockpit_dial_offsets, [[0.0; 3]; 3]);
+        assert_eq!(
+            applied.collision_box,
+            CollisionBox {
+                half_width: 0.91,
+                half_length: 2.05,
+                center_x: 0.0,
+                center_z: 0.02,
+            }
+        );
+    }
+
+    #[test]
+    fn camera_shot_validation_updates_and_clamps_values() {
+        let shot = validate_camera_shot(&[0.1, 1.2, 0.3], &[0.1, 1.1, -20.0], 5.0, "cockpit")
+            .expect("valid cockpit shot");
+        assert_eq!(shot.eye, [0.1, 1.2, 0.3]);
+        assert_eq!(shot.target, [0.1, 1.1, -20.0]);
+        assert_eq!(shot.fov_y, 3.0);
+
+        let clamped_low = validate_camera_shot(&[0.0; 3], &[0.0, 0.0, -1.0], 0.01, "bonnet")
+            .expect("valid bonnet shot");
+        assert_eq!(clamped_low.fov_y, 0.1);
+
+        assert_eq!(
+            validate_camera_shot(&[0.0; 2], &[0.0; 3], 1.0, "bonnet")
+                .expect_err("short eye must fail"),
+            "bonnet eye/target need three values"
+        );
+        assert_eq!(
+            validate_camera_shot(&[f32::NAN, 0.0, 0.0], &[0.0; 3], 1.0, "cockpit")
+                .expect_err("non-finite eye must fail"),
+            "cockpit camera values must be finite"
+        );
+        assert_eq!(
+            validate_camera_shot(&[0.0; 3], &[0.0; 3], f32::INFINITY, "cockpit")
+                .expect_err("non-finite fov must fail"),
+            "cockpit camera values must be finite"
+        );
+    }
+
+    #[test]
+    fn collision_box_validation_and_json_shape() {
+        let box_ = validate_collision_box(0.86, 2.12, -0.04, 0.07).expect("valid box");
+        assert_eq!(
+            box_,
+            CollisionBox {
+                half_width: 0.86,
+                half_length: 2.12,
+                center_x: -0.04,
+                center_z: 0.07,
+            }
+        );
+        assert_eq!(
+            validate_collision_box(f32::NAN, 2.0, 0.0, 0.0),
+            Err("collision box values must be finite")
+        );
+        assert_eq!(
+            validate_collision_box(0.0, 2.0, 0.0, 0.0),
+            Err("collision box half extents must be positive")
+        );
+        assert_eq!(
+            validate_collision_box(1.0, -2.0, 0.0, 0.0),
+            Err("collision box half extents must be positive")
+        );
+
+        let value: serde_json::Value =
+            serde_json::from_str(&collision_box_json(&box_)).expect("parse collision box");
+        let number = |key: &str| value[key].as_f64().expect("numeric field");
+        assert!((number("halfWidth") - 0.86).abs() < 1e-5);
+        assert!((number("halfLength") - 2.12).abs() < 1e-5);
+        assert!((number("centerX") + 0.04).abs() < 1e-5);
+        assert!((number("centerZ") - 0.07).abs() < 1e-5);
+        assert!(value.get("half_width").is_none());
+    }
+
+    #[test]
+    fn set_camera_mode_accepts_orbit_and_reports_it() {
+        let orbit = CameraMode::parse("orbit");
+        assert_eq!(orbit, CameraMode::Orbit);
+        assert_eq!(orbit.as_str(), "orbit");
+        assert_eq!(CameraMode::parse("ORBIT"), CameraMode::Orbit);
+        assert_eq!(CameraMode::parse("Orbit"), CameraMode::Orbit);
+
+        assert_eq!(CameraMode::parse("chase"), CameraMode::Chase);
+        assert_eq!(CameraMode::parse("bonnet"), CameraMode::Bonnet);
+        assert_eq!(CameraMode::parse("cockpit"), CameraMode::Cockpit);
+        assert_eq!(CameraMode::parse("isometric"), CameraMode::Isometric);
+        assert_eq!(CameraMode::parse("top"), CameraMode::Isometric);
+        assert_eq!(CameraMode::parse("unknown"), CameraMode::Chase);
+        assert_eq!(CameraMode::Chase.as_str(), "chase");
+        assert_eq!(CameraMode::Bonnet.as_str(), "bonnet");
+        assert_eq!(CameraMode::Cockpit.as_str(), "cockpit");
+        assert_eq!(CameraMode::Isometric.as_str(), "isometric");
+    }
+
+    #[test]
+    fn orbit_camera_validation_updates_and_clamps_values() {
+        let orbit = validate_orbit_camera(0.5, 0.2, 4.0, 1.0).expect("valid orbit camera");
+        assert_eq!(
+            orbit,
+            OrbitCamera {
+                yaw: 0.5,
+                pitch: 0.2,
+                distance: 4.0,
+                target_height: 1.0,
+            }
+        );
+
+        let low = validate_orbit_camera(-7.0, -2.0, 0.1, -3.0).expect("clamped low orbit");
+        assert_eq!(low.yaw, -7.0);
+        assert_eq!(low.pitch, ORBIT_PITCH_MIN);
+        assert_eq!(low.distance, ORBIT_DISTANCE_MIN);
+        assert_eq!(low.target_height, ORBIT_TARGET_HEIGHT_MIN);
+
+        let high = validate_orbit_camera(2.4, 9.0, 100.0, 10.0).expect("clamped high orbit");
+        assert_eq!(high.yaw, 2.4);
+        assert_eq!(high.pitch, ORBIT_PITCH_MAX);
+        assert_eq!(high.distance, ORBIT_DISTANCE_MAX);
+        assert_eq!(high.target_height, ORBIT_TARGET_HEIGHT_MAX);
+
+        for (yaw, pitch, distance, target_height) in [
+            (f32::NAN, 0.0, 1.0, 0.0),
+            (0.0, f32::INFINITY, 1.0, 0.0),
+            (0.0, 0.0, f32::NAN, 0.0),
+            (0.0, 0.0, 1.0, f32::NEG_INFINITY),
+        ] {
+            assert_eq!(
+                validate_orbit_camera(yaw, pitch, distance, target_height),
+                Err("orbit camera values must be finite")
+            );
+        }
+    }
+
+    #[test]
+    fn orbit_camera_json_shape() {
+        let orbit = OrbitCamera::default();
+        let value: serde_json::Value =
+            serde_json::from_str(&orbit_camera_json(&orbit)).expect("parse orbit camera");
+        assert_eq!(value.as_object().map(|object| object.len()), Some(4));
+        let number = |key: &str| value[key].as_f64().expect("numeric field");
+        assert!((number("yaw") - 2.4).abs() < 1e-6);
+        assert!((number("pitch") - 0.35).abs() < 1e-6);
+        assert!((number("distance") - 6.5).abs() < 1e-6);
+        assert!((number("targetHeight") - 0.7).abs() < 1e-6);
+        assert!(value.get("target_height").is_none());
+    }
+
+    #[test]
+    fn orbit_camera_pose_matches_expected_eye_and_target() {
+        let position = Vec3::new(3.0, 1.5, -4.0);
+        let level = OrbitCamera {
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 6.5,
+            target_height: 0.7,
+        };
+        let camera = orbit_camera_pose(position, &level);
+        let eye = Vec3::from_array(camera.eye);
+        let target = Vec3::from_array(camera.target);
+        assert!(
+            (eye - Vec3::new(3.0, 2.2, 2.5)).length() < 1e-5,
+            "eye {eye:?}"
+        );
+        assert!(
+            (target - Vec3::new(3.0, 2.2, -4.0)).length() < 1e-5,
+            "target {target:?}"
+        );
+        assert_eq!(camera.fov_y, 1.0);
+
+        let orbit = OrbitCamera {
+            yaw: FRAC_PI_2,
+            pitch: 0.5,
+            distance: 8.0,
+            target_height: 0.7,
+        };
+        let position = Vec3::new(2.0, 0.5, -3.0);
+        let camera = orbit_camera_pose(position, &orbit);
+        let focus = position + Vec3::Y * 0.7;
+        let expected_eye = focus + Vec3::new(0.5f32.cos() * 8.0, 0.5f32.sin() * 8.0, 0.0);
+        assert!((Vec3::from_array(camera.eye) - expected_eye).length() < 1e-5);
+        assert!((Vec3::from_array(camera.target) - focus).length() < 1e-5);
+        assert_eq!(camera.fov_y, 1.0);
+
+        // Published camera JSON stays valid for the orbit pose.
+        let value: serde_json::Value =
+            serde_json::from_str(&camera_json(&camera)).expect("parse camera json");
+        assert_vec3_close(&value["eye"], camera.eye);
+        assert_vec3_close(&value["target"], camera.target);
+        assert!((value["fovY"].as_f64().expect("fov") - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn car_calibration_json_is_snake_case_or_null() {
+        assert_eq!(car_calibration_json(&None), "null");
+
+        let calibration = test_calibration();
+        let json = car_calibration_json(&Some(calibration.clone()));
+        let value: serde_json::Value = serde_json::from_str(&json).expect("parse calibration");
+        let object = value.as_object().expect("calibration object");
+        for key in ["cockpit_camera", "bonnet_camera", "dash", "collision_box"] {
+            assert!(object.contains_key(key), "missing {key}");
+        }
+        assert!(value["cockpit_camera"].get("fov_y").is_some());
+        assert!(value["collision_box"].get("half_width").is_some());
+        assert!(value.get("cockpitCamera").is_none());
+        let decoded: CarCalibration = serde_json::from_str(&json).expect("decode calibration json");
+        assert_eq!(decoded, calibration);
     }
 
     #[test]
@@ -5679,5 +6487,136 @@ mod tests {
         assert!((z_max - z_min - collision.half_length * 2.0).abs() < 1e-5);
         assert!((y_min - COLLISION_DEBUG_BOTTOM).abs() < 1e-5);
         assert!((y_max - COLLISION_DEBUG_TOP).abs() < 1e-5);
+    }
+
+    #[test]
+    fn collision_fill_mesh_is_a_hidden_transparent_overlay() {
+        assert_eq!(COLLISION_FILL_ALPHA, 0.22);
+        let alpha = collision_fill_alpha();
+        assert!((0.0..=1.0).contains(&alpha));
+        assert!((alpha - 0.22).abs() < 1e-6);
+
+        let mesh = collision_fill_mesh();
+        assert_eq!(mesh.name, COLLISION_FILL_MESH_NAME);
+        assert_eq!(mesh.alpha, alpha);
+        assert!(mesh.alpha < 0.999, "must draw through transparent pipeline");
+        assert!(mesh.outline.is_none());
+        assert!(mesh.texture.is_none());
+        assert!(!mesh.casts_static_shadow);
+        assert!(!mesh.casts_dynamic_shadow);
+        assert!(!mesh.is_decal);
+        assert!(!mesh.racing_line);
+        assert!(!mesh.foliage);
+        assert!(!mesh.billboard);
+        assert_eq!(mesh.vertices.len(), 24);
+        assert_eq!(mesh.indices.len(), 36);
+        for vertex in &mesh.vertices {
+            assert!(vertex.color[1] > vertex.color[0]);
+            assert!(vertex.color[1] > vertex.color[2]);
+        }
+
+        let flags = CollisionOverlayFlags::default();
+        assert!(!flags.wireframe);
+        assert!(!flags.fill);
+        let state = test_vehicle_state(Vec3::ZERO, Quat::IDENTITY);
+        let collision = CollisionBox {
+            half_width: 0.5,
+            half_length: 2.0,
+            center_x: 0.0,
+            center_z: 0.0,
+        };
+        let mut sink = RecordingSink::default();
+        update_collision_fill_overlay(&mut sink, Some(9), flags.fill, &state, collision);
+        assert_eq!(sink.visible.get(&9), Some(&false));
+        assert!(!sink.model.contains_key(&9));
+    }
+
+    #[test]
+    fn collision_fill_toggle_shows_and_hides_mesh() {
+        let state = test_vehicle_state(Vec3::new(1.0, 0.0, 2.0), Quat::IDENTITY);
+        let collision = CollisionBox {
+            half_width: 0.6,
+            half_length: 2.1,
+            center_x: 0.1,
+            center_z: -0.2,
+        };
+        let mut sink = RecordingSink::default();
+        update_collision_fill_overlay(&mut sink, Some(4), true, &state, collision);
+        assert_eq!(sink.visible.get(&4), Some(&true));
+        assert!(sink.model.contains_key(&4));
+
+        update_collision_fill_overlay(&mut sink, Some(4), false, &state, collision);
+        assert_eq!(sink.visible.get(&4), Some(&false));
+    }
+
+    #[test]
+    fn collision_overlay_json_shape_and_values() {
+        let value: serde_json::Value =
+            serde_json::from_str(&collision_overlay_json(true, false, collision_fill_alpha()))
+                .expect("parse collision overlay");
+        assert_eq!(value["wireframe"], serde_json::json!(true));
+        assert_eq!(value["fill"], serde_json::json!(false));
+        assert!((value["fillAlpha"].as_f64().expect("fillAlpha") - 0.22).abs() < 1e-6);
+        assert!(value.get("fill_alpha").is_none());
+        assert_eq!(value.as_object().expect("overlay object").len(), 3);
+
+        let defaults: serde_json::Value =
+            serde_json::from_str(&collision_overlay_json(false, true, collision_fill_alpha()))
+                .expect("parse default collision overlay");
+        assert_eq!(defaults["wireframe"], serde_json::json!(false));
+        assert_eq!(defaults["fill"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn collision_fill_model_follows_pose_and_box_updates() {
+        let collision = CollisionBox {
+            half_width: 0.5,
+            half_length: 3.0,
+            center_x: 1.0,
+            center_z: 2.0,
+        };
+        let unit_corners: Vec<Vec3> = (-1..=1)
+            .step_by(2)
+            .flat_map(|x| {
+                (-1..=1).step_by(2).flat_map(move |y| {
+                    (-1..=1)
+                        .step_by(2)
+                        .map(move |z| Vec3::new(x as f32 * 0.5, y as f32 * 0.5, z as f32 * 0.5))
+                })
+            })
+            .collect();
+        let assert_matches_wireframe = |state: &VehicleState, collision: CollisionBox| {
+            let mut lines = Vec::new();
+            append_collision_debug_box(&mut lines, state, collision);
+            let wire_points: Vec<Vec3> = lines
+                .iter()
+                .map(|vertex| Vec3::from_array(vertex.position))
+                .collect();
+            let model = collision_fill_model(state, collision);
+            for corner in &unit_corners {
+                let world = model.transform_point3(*corner);
+                assert!(
+                    wire_points
+                        .iter()
+                        .any(|point| (*point - world).length() < 1e-4),
+                    "fill corner {world:?} must match a wireframe corner"
+                );
+            }
+        };
+
+        let state = test_vehicle_state(Vec3::new(4.0, 0.5, -3.0), Quat::from_rotation_y(0.7));
+        assert_matches_wireframe(&state, collision);
+        let first_model = collision_fill_model(&state, collision);
+
+        let moved = test_vehicle_state(Vec3::new(-6.0, 1.0, 5.0), Quat::from_rotation_y(-1.1));
+        let resized = CollisionBox {
+            half_width: 0.9,
+            half_length: 2.2,
+            center_x: -0.3,
+            center_z: 0.4,
+        };
+        assert_matches_wireframe(&moved, resized);
+        let second_model = collision_fill_model(&moved, resized);
+        assert_ne!(first_model, second_model);
     }
 }

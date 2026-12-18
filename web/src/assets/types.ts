@@ -59,6 +59,33 @@ export interface AssetStats {
   draw_calls: number;
 }
 
+export interface CameraShotCalibration {
+  eye: [number, number, number];
+  target: [number, number, number];
+  fov_y: number;
+}
+
+export interface DashCalibration {
+  speed: [number, number, number];
+  rpm: [number, number, number];
+  gear: [number, number, number];
+}
+
+export interface CollisionBoxCalibration {
+  half_width: number;
+  half_length: number;
+  center_x: number;
+  center_z: number;
+}
+
+/** Optional per-car visual calibration overrides baked into the manifest. */
+export interface CarCalibration {
+  cockpit_camera?: CameraShotCalibration;
+  bonnet_camera?: CameraShotCalibration;
+  dash?: DashCalibration;
+  collision_box?: CollisionBoxCalibration;
+}
+
 export interface AssetManifest {
   magic: number[];
   schema_version: number;
@@ -66,6 +93,8 @@ export interface AssetManifest {
   category?: CarCategory;
   /** Differential lock: 0 open, 1 fully locked. */
   differential?: number;
+  /** Optional per-car visual calibration overrides. */
+  calibration?: CarCalibration;
   id: string;
   source_hash: number[];
   units: UnitSystem;

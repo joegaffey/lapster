@@ -16,6 +16,8 @@ sponsored by Ford; any resemblance to a Ford Escort is nominal only.
   meshes, and transforms are preserved from the export, with material
   `baseColorFactor` values normalized for vertex-paint classification.
 - `setup.json`: race-tuned `lapster/setup@1` `CarTuning` override.
+- `calibration.json`: per-car `CarCalibration` visual overrides exported by the
+  Car Calibration tool and baked into the pack manifest.
 - `skort.sima`: baked pack used by the garage and drive fixtures.
 
 ## Scale
@@ -61,10 +63,25 @@ splits the `glass` and `glass_mirror` nodes into a semi-transparent
 - Brakes 3,000 front / 1,800 rear, 0.62 rad max steering angle, Cd 0.42,
   1.85 m² frontal area.
 
+## Calibration
+
+`calibration.json` is baked into `AssetManifest.calibration` and folded into
+the pack's `source_hash`. Explicit values replace the renderer/physics
+heuristics:
+
+- `cockpit_camera` / `bonnet_camera`: car-local `eye`, `target`, and `fov_y`
+  shots for the cockpit and bonnet cameras, replacing the derived camera shots.
+- `dash`: per-dial `speed`, `rpm`, and `gear` translation offsets, all zero
+  for Skort, replacing the hardcoded dial fallback.
+- `collision_box`: planar XZ `half_width`, `half_length`, `center_x`, and
+  `center_z`; this is the effective box directly and replaces the visual
+  AABB + skin fallback.
+
 ## Rebuild
 
 ```bash
 cargo run -p asset-compiler -- bake-glb fixtures/cars/skort/skort.glb \
   fixtures/cars/skort/skort.sima --id skort \
-  --setup fixtures/cars/skort/setup.json --category road --scale 3.6
+  --setup fixtures/cars/skort/setup.json --category road --scale 3.6 \
+  --calibration fixtures/cars/skort/calibration.json
 ```
