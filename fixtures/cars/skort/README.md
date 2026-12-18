@@ -46,9 +46,9 @@ unchanged, including the workbench `Dashboard` / `Dashboard_mirror` colours
 `[0.035, 0.034, 0.037, 1]`. The importer splits nodes whose uppercase name
 contains `DASHBOARD` into a separate `body_dashboard` mesh with its own
 `imported_dashboard` material, preserving the dark source vertex colours.
-Because the source model provides `body_dashboard`, the renderer skips its
-synthetic post-import dashboard cowl for Skort while keeping the generated
-cockpit dials; cars without `body_dashboard` keep the full synthetic fallback.
+For Skort, the renderer keeps its synthetic cockpit cowl and generated cockpit
+dials alongside the source `body_dashboard`; cars without `body_dashboard`
+keep the full synthetic fallback.
 
 ## Model stats
 

@@ -1543,9 +1543,8 @@ pub(crate) fn build_car(
         .meshes
         .iter()
         .any(|mesh| mesh.name == "body_interior");
-    // A source dashboard mesh replaces only the generated dashboard cowl; keep
-    // the synthetic dials, covers, faces, needles and gear.
-    let has_source_dashboard = mesh_index_by_name(car_visual, "body_dashboard").is_some();
+    // Source `body_dashboard` and the synthetic cockpit cowl/dials both render;
+    // cars without a source dashboard keep the existing generated cockpit.
     let synthetic_cockpit = cockpit_gauges && brake_lights && !has_interior;
     let cockpit_dials = select_cockpit_dials(open_wheel, has_interior);
     let has_cockpit_gauges = synthetic_cockpit || has_interior;
@@ -1673,7 +1672,7 @@ pub(crate) fn build_car(
         None
     };
 
-    let dashboard_mesh_index = if synthetic_cockpit && !open_wheel && !has_source_dashboard {
+    let dashboard_mesh_index = if synthetic_cockpit && !open_wheel {
         let dashboard = mesh_index_by_name(car_visual, "body_glass")
             .and_then(|index| car_visual.mesh_buffers.get(index))
             .and_then(cockpit_cowl_buffers);
@@ -2951,13 +2950,13 @@ mod tests {
     }
 
     #[test]
-    fn source_dashboard_suppresses_cowl_but_keeps_synthetic_dials() {
+    fn source_dashboard_keeps_synthetic_cowl_and_dials() {
         let mut visual = test_car_visual();
         add_visual_mesh(&mut visual, "body_glass", glass_buffers());
         add_visual_mesh(&mut visual, "body_dashboard", dashboard_buffers());
         let (scene, built) = build_test_car_scene(&visual);
 
-        assert!(built.rig.dashboard_mesh_index.is_none());
+        assert!(built.rig.dashboard_mesh_index.is_some());
         assert!(built.rig.speedometer_face_mesh_index.is_some());
         assert!(built.rig.rpm_face_mesh_index.is_some());
         assert!(!built.rig.cockpit_covers.is_empty());
@@ -2966,7 +2965,7 @@ mod tests {
         assert!(scene
             .meshes
             .iter()
-            .all(|mesh| mesh.name != "test_dashboard"));
+            .any(|mesh| mesh.name == "test_dashboard"));
         assert!(scene.meshes.iter().any(|mesh| mesh.name == "test_face_0"));
         assert!(scene.meshes.iter().any(|mesh| mesh.name == "test_face_1"));
         assert!(scene
