@@ -10,7 +10,7 @@ sponsored by Ford; any resemblance to a Ford Escort is nominal only.
   `v_1797554599709_0245b712` ("Dashboard wider + raised beveled bottom",
   `/home/joe/code/car-model-workbench/.data/versions/v_1797554599709_0245b712.glb`,
   source sha256 `7cb258ce7d419c86c9a0f49343d91516ba4bf08faf6a64e7528d629c5a437101`).
-- **`skort.glb` sha256:** `b2b080dda6ef7937d235cde907b4a711c23bbf3bda75edc95ff1889ba5285c28`
+- **`skort.glb` sha256:** `5cf4ea85869f92d1f2660092b66e67a351b2b4a360214c964d89d8649652dee8`
 
 ## Files
 
@@ -41,14 +41,15 @@ colours: `Body_+X` / `Body_-X` are paint red `[0.42, 0.015, 0.015, 1]` so the
 body is recolorable in the garage paint picker, `rear_light` /
 `rear_light_mirror` are orange-red `[0.84, 0.06, 0.03, 1]` so the renderer
 splits them out as rear/brake lights before recolouring, and the four wheel
-materials are dark `[0.012, 0.012, 0.014, 1]`. All other materials are
-unchanged, including the workbench `Dashboard` / `Dashboard_mirror` colours
-`[0.035, 0.034, 0.037, 1]`. The importer splits nodes whose uppercase name
+materials are dark `[0.012, 0.012, 0.014, 1]`. The workbench `Dashboard` /
+`Dashboard_mirror` materials are normalized to pure black
+`[0.0, 0.0, 0.0, 1.0]` to match the removed synthetic cockpit cowl. All other
+materials are unchanged. The importer splits nodes whose uppercase name
 contains `DASHBOARD` into a separate `body_dashboard` mesh with its own
-`imported_dashboard` material, preserving the dark source vertex colours.
-For Skort, the renderer keeps its synthetic cockpit cowl and generated cockpit
-dials alongside the source `body_dashboard`; cars without `body_dashboard`
-keep the full synthetic fallback.
+`imported_dashboard` material, preserving the black source vertex colours.
+For Skort, the renderer skips its synthetic post-import dashboard cowl while
+keeping the generated cockpit dials (the source `body_dashboard` remains
+rendered); cars without `body_dashboard` keep the full synthetic fallback.
 
 ## Model stats
 

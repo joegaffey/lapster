@@ -271,8 +271,8 @@ fn skort_body_dashboard_is_split_with_dark_vertex_colors() {
         dashboard
             .colors
             .iter()
-            .all(|color| color.iter().all(|channel| *channel <= 0.05)),
-        "body_dashboard vertex colours should preserve the dark source dashboard material"
+            .all(|color| color.iter().all(|channel| *channel == 0.0)),
+        "body_dashboard vertex colours should be black to match the source dashboard material"
     );
 
     let fixture_bytes =
@@ -293,8 +293,8 @@ fn skort_body_dashboard_is_split_with_dark_vertex_colors() {
         fixture_dashboard
             .colors
             .iter()
-            .all(|color| color.iter().all(|channel| *channel <= 0.05)),
-        "checked-in skort body_dashboard vertex colours should be dark"
+            .all(|color| color.iter().all(|channel| *channel == 0.0)),
+        "checked-in skort body_dashboard vertex colours should be black"
     );
     let fixture_material =
         &fixture_visual.materials[fixture_visual.meshes[fixture_dashboard_index].material as usize];
