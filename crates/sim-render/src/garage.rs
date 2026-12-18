@@ -1543,6 +1543,10 @@ pub(crate) fn build_car(
         .meshes
         .iter()
         .any(|mesh| mesh.name == "body_interior");
+    // A source `body_dashboard` suppresses only the generated cowl; the
+    // synthetic dials/covers/needles/gear remain so gauges still work. Cars
+    // without a source dashboard keep the full synthetic cockpit fallback.
+    let has_source_dashboard = mesh_index_by_name(car_visual, "body_dashboard").is_some();
     let synthetic_cockpit = cockpit_gauges && brake_lights && !has_interior;
     let cockpit_dials = select_cockpit_dials(open_wheel, has_interior);
     let has_cockpit_gauges = synthetic_cockpit || has_interior;
@@ -1670,7 +1674,7 @@ pub(crate) fn build_car(
         None
     };
 
-    let dashboard_mesh_index = if synthetic_cockpit && !open_wheel {
+    let dashboard_mesh_index = if synthetic_cockpit && !open_wheel && !has_source_dashboard {
         let dashboard = mesh_index_by_name(car_visual, "body_glass")
             .and_then(|index| car_visual.mesh_buffers.get(index))
             .and_then(cockpit_cowl_buffers);
@@ -2948,6 +2952,90 @@ mod tests {
     }
 
     #[test]
+    fn source_dashboard_suppresses_cowl_but_keeps_synthetic_dials() {
+        let mut visual = test_car_visual();
+        add_visual_mesh(&mut visual, "body_glass", glass_buffers());
+        add_visual_mesh(&mut visual, "body_dashboard", dashboard_buffers());
+        let (scene, built) = build_test_car_scene(&visual);
+
+        assert!(built.rig.dashboard_mesh_index.is_none());
+        assert!(built.rig.speedometer_face_mesh_index.is_some());
+        assert!(built.rig.rpm_face_mesh_index.is_some());
+        assert!(!built.rig.cockpit_covers.is_empty());
+        assert!(!built.rig.cockpit_needles.is_empty());
+        assert!(!built.rig.gear_segments.is_empty());
+        assert!(scene
+            .meshes
+            .iter()
+            .all(|mesh| mesh.name != "test_dashboard"));
+        assert!(scene.meshes.iter().any(|mesh| mesh.name == "test_face_0"));
+        assert!(scene.meshes.iter().any(|mesh| mesh.name == "test_face_1"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_dial_cover_")));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_needle_")));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_gear_")));
+
+        let extra_index = built
+            .rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "test_body_dashboard")
+            .expect("source dashboard is rendered as an extra body mesh");
+        let body = &scene.meshes[built.rig.body_mesh_index];
+        let dashboard = &scene.meshes[extra_index];
+        assert_eq!(dashboard.model, body.model);
+        assert!(!dashboard.vertices.is_empty());
+        assert!(dashboard
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == [0.08, 0.09, 0.1]));
+    }
+
+    #[test]
+    fn car_without_source_dashboard_keeps_synthetic_cockpit() {
+        let mut visual = test_car_visual();
+        add_visual_mesh(&mut visual, "body_glass", glass_buffers());
+        let (scene, built) = build_test_car_scene(&visual);
+
+        assert!(built.rig.dashboard_mesh_index.is_some());
+        assert!(built.rig.speedometer_face_mesh_index.is_some());
+        assert!(built.rig.rpm_face_mesh_index.is_some());
+        assert!(!built.rig.cockpit_covers.is_empty());
+        assert!(!built.rig.cockpit_needles.is_empty());
+        assert!(!built.rig.gear_segments.is_empty());
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "test_dashboard"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_dial_cover_")));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_needle_")));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_gear_")));
+        assert!(built
+            .rig
+            .extra_body_meshes
+            .iter()
+            .all(|index| scene.meshes[*index].name != "test_body_dashboard"));
+    }
+
+    #[test]
     fn concrete_line_layout_is_centered_and_constant_spacing() {
         let bay_count = 10;
         let xs = (0..bay_count)
@@ -3122,6 +3210,77 @@ mod tests {
             body: test_node([0.0, 0.0, 0.0]),
             steering_wheel: None,
         }
+    }
+
+    fn add_visual_mesh(visual: &mut CarVisual, name: &str, buffers: MeshBuffers) {
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for position in &buffers.positions {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(position[axis]);
+                max[axis] = max[axis].max(position[axis]);
+            }
+        }
+        visual.meshes.push(MeshRef {
+            name: name.to_string(),
+            vertex_offset: 0,
+            vertex_count: buffers.positions.len() as u32,
+            index_offset: 0,
+            index_count: buffers.indices.len() as u32,
+            material: 0,
+            bounds: Aabb { min, max },
+            lod: 0,
+        });
+        visual.mesh_buffers.push(buffers);
+    }
+
+    fn glass_buffers() -> MeshBuffers {
+        MeshBuffers {
+            positions: vec![
+                [-0.8, 0.2, -0.5],
+                [0.0, 0.2, -0.5],
+                [0.8, 0.2, -0.5],
+                [0.8, 1.0, -0.5],
+                [-0.8, 1.0, -0.5],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 5],
+            uvs: vec![[0.0, 0.0]; 5],
+            colors: vec![[0.4, 0.5, 0.6]; 5],
+            indices: vec![0, 1, 4, 1, 3, 4, 1, 2, 3],
+        }
+    }
+
+    fn dashboard_buffers() -> MeshBuffers {
+        MeshBuffers {
+            positions: vec![
+                [-0.7, 0.25, -0.4],
+                [0.7, 0.25, -0.4],
+                [0.7, 0.75, -0.4],
+                [-0.7, 0.75, -0.4],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            uvs: vec![[0.0, 0.0]; 4],
+            colors: vec![[0.08, 0.09, 0.1]; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        }
+    }
+
+    fn build_test_car_scene(visual: &CarVisual) -> (Scene, CarBuild) {
+        let mut scene = empty_concrete_scene(Vec::new());
+        let built = build_car(
+            &mut scene,
+            visual,
+            0,
+            Mat4::IDENTITY,
+            [0.5, 0.2, 0.1],
+            "test",
+            false,
+            true,
+            true,
+            false,
+        )
+        .expect("test car builds");
+        (scene, built)
     }
 
     fn paint_texture(paint_texels: usize, total: usize) -> SceneTexture {

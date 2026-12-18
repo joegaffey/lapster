@@ -69,6 +69,7 @@ pub fn import_car_with_textures_scaled(
     };
     let mut body_groups: Vec<BodyGroup> = Vec::new();
     let mut glass = empty_mesh();
+    let mut dashboard = empty_mesh();
     let mut wheels = Vec::new();
     let mut warnings = Vec::new();
     let mut removed_logos = 0;
@@ -119,6 +120,18 @@ pub fn import_car_with_textures_scaled(
                 });
             } else if upper.contains("LOGO") {
                 removed_logos += 1;
+            } else if upper.contains("DASHBOARD") {
+                for primitive in mesh.primitives() {
+                    append_primitive(
+                        &mut dashboard,
+                        &primitive,
+                        &buffers,
+                        &images,
+                        car,
+                        None,
+                        None,
+                    )?;
+                }
             } else {
                 let glass_node = upper.contains("GLASS");
                 for primitive in mesh.primitives() {
@@ -232,6 +245,11 @@ pub fn import_car_with_textures_scaled(
             min: [0.0; 3],
             max: [0.0; 3],
         });
+    let body_bounds = if dashboard.positions.is_empty() {
+        body_bounds
+    } else {
+        merge_bounds(Some(body_bounds), &bounds(&dashboard))
+    };
     let mut textures = Vec::new();
     let mut materials = Vec::new();
     let mut meshes = Vec::new();
@@ -278,6 +296,7 @@ pub fn import_car_with_textures_scaled(
     }
     let wheel_material = materials.len() as u16;
     let glass_material = wheel_material + 1;
+    let dashboard_material = glass_material + 1;
     let mut wheel_visuals = Vec::with_capacity(4);
     let mut world_bounds = Some(body_bounds);
 
@@ -339,6 +358,12 @@ pub fn import_car_with_textures_scaled(
         mesh_buffers.push(glass);
     }
 
+    let has_dashboard = !dashboard.positions.is_empty() && !dashboard.indices.is_empty();
+    if has_dashboard {
+        meshes.push(mesh_ref("body_dashboard", &dashboard, dashboard_material));
+        mesh_buffers.push(dashboard);
+    }
+
     let wheels: [WheelVisual; 4] = wheel_visuals
         .try_into()
         .map_err(|_| anyhow::anyhow!("GLB did not produce four wheel visuals"))?;
@@ -365,6 +390,16 @@ pub fn import_car_with_textures_scaled(
         base_color_texture: None,
         outline: false,
     });
+    if has_dashboard {
+        materials.push(MaterialRef {
+            name: String::from("imported_dashboard"),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.8,
+            base_color_texture: None,
+            outline: false,
+        });
+    }
 
     let visual = CarVisual {
         meshes,
