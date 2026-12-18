@@ -47,8 +47,8 @@ unchanged, including the workbench `Dashboard` / `Dashboard_mirror` colours
 contains `DASHBOARD` into a separate `body_dashboard` mesh with its own
 `imported_dashboard` material, preserving the dark source vertex colours.
 Because the source model provides `body_dashboard`, the renderer skips its
-synthetic post-import cockpit cowl/dials for Skort; cars without `body_dashboard`
-keep that fallback.
+synthetic post-import dashboard cowl for Skort while keeping the generated
+cockpit dials; cars without `body_dashboard` keep the full synthetic fallback.
 
 ## Model stats
 

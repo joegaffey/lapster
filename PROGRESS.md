@@ -20,10 +20,11 @@ and this file before continuing. Detailed history is archived in
   `DASHBOARD` into a generic `body_dashboard` mesh with its own
   `imported_dashboard` material, preserving dark source vertex colors; models
   without DASHBOARD nodes are unchanged.
-- Renderer suppresses the synthetic post-import cockpit cowl/dials when a car
-  provides `body_dashboard`, so Skort uses the workbench dashboard; cars without
-  a source dashboard (Mazda RX-7/drift) keep the synthetic fallback and 67GP
-  interiors keep existing behavior.
+- Renderer suppresses only the synthetic post-import dashboard cowl when a car
+  provides `body_dashboard`, while keeping the generated cockpit dials/covers/
+  needles/gear; Skort uses the workbench dashboard with working dials. Cars
+  without a source dashboard (Mazda RX-7/drift) keep the full synthetic
+  fallback and 67GP interiors keep existing behavior.
 - Rebaked `skort.sima` (39 source parts, 14,566 triangles, 25,750 vertices,
   7 visual meshes, 4 materials; 900 kg mass and 1.9868419 m wheelbase
   unchanged; calibration preserved).
@@ -32,7 +33,8 @@ and this file before continuing. Detailed history is archived in
   all passed on default 1-worker rerun plus 2 known local SwiftShader
   screenshot diffs (`garage-viewer`, `track-viewer`); WebGL2 fallback 2 pass;
   Drive XR 7 pass. Browser check confirmed the Skort cockpit renders the source
-  `bay_0_body_dashboard` and no synthetic dashboard/dials.
+  `bay_0_body_dashboard`, no synthetic dashboard cowl, and the generated dial
+  meshes.
 
 ## Car calibration tool (2026-12-18)
 

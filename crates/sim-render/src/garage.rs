@@ -1543,11 +1543,10 @@ pub(crate) fn build_car(
         .meshes
         .iter()
         .any(|mesh| mesh.name == "body_interior");
-    // A source dashboard mesh already fills the cockpit, so skip the synthetic
-    // cowl and dials; cars without one keep the post-import fallback.
+    // A source dashboard mesh replaces only the generated dashboard cowl; keep
+    // the synthetic dials, covers, faces, needles and gear.
     let has_source_dashboard = mesh_index_by_name(car_visual, "body_dashboard").is_some();
-    let synthetic_cockpit =
-        cockpit_gauges && brake_lights && !has_interior && !has_source_dashboard;
+    let synthetic_cockpit = cockpit_gauges && brake_lights && !has_interior;
     let cockpit_dials = select_cockpit_dials(open_wheel, has_interior);
     let has_cockpit_gauges = synthetic_cockpit || has_interior;
     let vertex_recolorable = is_recolorable(&body_buffers, textured_body);
@@ -1674,7 +1673,7 @@ pub(crate) fn build_car(
         None
     };
 
-    let dashboard_mesh_index = if synthetic_cockpit && !open_wheel {
+    let dashboard_mesh_index = if synthetic_cockpit && !open_wheel && !has_source_dashboard {
         let dashboard = mesh_index_by_name(car_visual, "body_glass")
             .and_then(|index| car_visual.mesh_buffers.get(index))
             .and_then(cockpit_cowl_buffers);
@@ -2952,30 +2951,36 @@ mod tests {
     }
 
     #[test]
-    fn source_dashboard_suppresses_synthetic_cockpit() {
+    fn source_dashboard_suppresses_cowl_but_keeps_synthetic_dials() {
         let mut visual = test_car_visual();
         add_visual_mesh(&mut visual, "body_glass", glass_buffers());
         add_visual_mesh(&mut visual, "body_dashboard", dashboard_buffers());
         let (scene, built) = build_test_car_scene(&visual);
 
         assert!(built.rig.dashboard_mesh_index.is_none());
-        assert!(built.rig.speedometer_face_mesh_index.is_none());
-        assert!(built.rig.rpm_face_mesh_index.is_none());
-        assert!(built.rig.cockpit_covers.is_empty());
-        assert!(built.rig.cockpit_needles.is_empty());
-        assert!(built.rig.gear_segments.is_empty());
-        for mesh in &scene.meshes {
-            assert!(
-                !matches!(
-                    mesh.name.as_str(),
-                    "test_dashboard" | "test_face_1" | "test_face_2"
-                ) && !mesh.name.starts_with("test_dial_cover_")
-                    && !mesh.name.starts_with("test_needle_")
-                    && !mesh.name.starts_with("test_gear_"),
-                "unexpected synthetic cockpit mesh {}",
-                mesh.name
-            );
-        }
+        assert!(built.rig.speedometer_face_mesh_index.is_some());
+        assert!(built.rig.rpm_face_mesh_index.is_some());
+        assert!(!built.rig.cockpit_covers.is_empty());
+        assert!(!built.rig.cockpit_needles.is_empty());
+        assert!(!built.rig.gear_segments.is_empty());
+        assert!(scene
+            .meshes
+            .iter()
+            .all(|mesh| mesh.name != "test_dashboard"));
+        assert!(scene.meshes.iter().any(|mesh| mesh.name == "test_face_0"));
+        assert!(scene.meshes.iter().any(|mesh| mesh.name == "test_face_1"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_dial_cover_")));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_needle_")));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name.starts_with("test_gear_")));
 
         let extra_index = built
             .rig
