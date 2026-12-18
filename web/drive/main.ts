@@ -4132,9 +4132,13 @@ async function boot() {
     setBodyVisible(false);
   }
 
-  const rpmOffset = cockpitRpmOffset(info.car.id);
-  if (rpmOffset) {
-    driver.set_cockpit_dial_offset("rpm", ...rpmOffset);
+  const packCalibration = JSON.parse(viewer.car_calibration());
+  const hasCalibratedDash = Boolean(packCalibration && packCalibration.dash);
+  if (!hasCalibratedDash) {
+    const rpmOffset = cockpitRpmOffset(info.car.id);
+    if (rpmOffset) {
+      driver.set_cockpit_dial_offset("rpm", ...rpmOffset);
+    }
   }
 
   if (mpMode) {

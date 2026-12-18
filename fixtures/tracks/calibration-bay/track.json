@@ -1,0 +1,194 @@
+{
+  "schema": "sim-source-v1",
+  "kind": "track",
+  "id": "fixtures/track/calibration-bay",
+  "units": {
+    "length": "m",
+    "mass": "kg",
+    "time": "s",
+    "angle": "rad"
+  },
+  "frame": {
+    "handedness": "right",
+    "up": "+Y",
+    "forward": "-Z"
+  },
+  "metadata": {
+    "name": "Calibration Bay",
+    "length": 20.0,
+    "spawns": [
+      {
+        "name": "start",
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_xyzw": [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      }
+    ],
+    "start_grid": [],
+    "pit_boxes": [],
+    "cameras": [
+      {
+        "name": "start",
+        "position": [
+          0.0,
+          2.0,
+          6.0
+        ],
+        "target": [
+          0.0,
+          0.6,
+          0.0
+        ],
+        "fov_y": 0.9
+      }
+    ],
+    "sectors": [
+      {
+        "name": "sector_1",
+        "start_fraction": 0.0,
+        "end_fraction": 1.0
+      }
+    ],
+    "surfaces": [
+      {
+        "id": 0,
+        "name": "concrete",
+        "friction": 0.95,
+        "roughness": 0.02
+      }
+    ]
+  },
+  "visual": {
+    "materials": [
+      {
+        "name": "concrete",
+        "base_color": [
+          0.34,
+          0.34,
+          0.35,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.95,
+        "base_color_texture": null,
+        "outline": false
+      },
+      {
+        "name": "bay_marking",
+        "base_color": [
+          0.86,
+          0.78,
+          0.32,
+          1.0
+        ],
+        "metallic": 0.0,
+        "roughness": 0.8,
+        "base_color_texture": null,
+        "outline": false
+      }
+    ],
+    "textures": [],
+    "primitives": [
+      {
+        "id": "floor",
+        "shape": "plane",
+        "size": [
+          40.0,
+          30.0
+        ],
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "material": "concrete"
+      },
+      {
+        "id": "bay_line_left",
+        "shape": "box",
+        "size": [
+          0.12,
+          0.02,
+          9.0
+        ],
+        "position": [
+          -3.0,
+          0.01,
+          0.0
+        ],
+        "material": "bay_marking"
+      },
+      {
+        "id": "bay_line_right",
+        "shape": "box",
+        "size": [
+          0.12,
+          0.02,
+          9.0
+        ],
+        "position": [
+          3.0,
+          0.01,
+          0.0
+        ],
+        "material": "bay_marking"
+      },
+      {
+        "id": "bay_line_front",
+        "shape": "box",
+        "size": [
+          6.0,
+          0.02,
+          0.12
+        ],
+        "position": [
+          0.0,
+          0.01,
+          -4.5
+        ],
+        "material": "bay_marking"
+      },
+      {
+        "id": "bay_line_back",
+        "shape": "box",
+        "size": [
+          6.0,
+          0.02,
+          0.12
+        ],
+        "position": [
+          0.0,
+          0.01,
+          4.5
+        ],
+        "material": "bay_marking"
+      }
+    ]
+  },
+  "collision": {
+    "primitives": [
+      {
+        "id": "floor",
+        "shape": "plane",
+        "size": [
+          40.0,
+          30.0
+        ],
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "surface": 0
+      }
+    ]
+  }
+}

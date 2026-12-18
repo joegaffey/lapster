@@ -5,8 +5,8 @@ use asset_compiler::bake::{
 use glam::Vec3;
 use sim_asset::{sha256, Pack, PackError};
 use sim_types::{
-    AssetKind, CarCategory, CarTuning, ChunkKind, PACK_FORMAT_VERSION, PACK_HEADER_SIZE,
-    RACE_DATA_VERSION,
+    AssetKind, CarCalibration, CarCategory, CarTuning, ChunkKind, PACK_FORMAT_VERSION,
+    PACK_HEADER_SIZE, RACE_DATA_VERSION,
 };
 use std::path::PathBuf;
 
@@ -581,6 +581,154 @@ fn baked_drift_fixture_contains_livery() {
             "checked-in drift pack should keep the {label} wheel mesh"
         );
     }
+}
+
+fn run_asset_compiler(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_asset-compiler"))
+        .args(args)
+        .output()
+        .expect("run asset-compiler")
+}
+
+fn temp_test_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lapster-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+#[test]
+fn bake_glb_calibration_cli_round_trips_and_changes_hash() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let dir = temp_test_dir("glb-calibration");
+    let calibration_json = serde_json::json!({
+        "cockpit_camera": {
+            "eye": [0.1, 1.2, 0.3],
+            "target": [0.1, 1.1, -20.0],
+            "fov_y": 1.0
+        },
+        "bonnet_camera": {
+            "eye": [0.0, 1.0, -0.5],
+            "target": [0.0, 0.9, -20.0],
+            "fov_y": 1.0
+        },
+        "dash": {
+            "speed": [0.1, 0.2, 0.3],
+            "rpm": [0.0, -0.05, -0.01],
+            "gear": [0.0, 0.0, 0.0]
+        },
+        "collision_box": {
+            "half_width": 0.9,
+            "half_length": 2.1,
+            "center_x": 0.0,
+            "center_z": 0.1
+        }
+    });
+    let calibration_bytes = serde_json::to_vec(&calibration_json).expect("calibration JSON");
+    let calibration_path = dir.join("calibration.json");
+    std::fs::write(&calibration_path, &calibration_bytes).expect("write calibration");
+
+    let calibrated_path = dir.join("calibrated.sima");
+    let output = run_asset_compiler(&[
+        "bake-glb".as_ref(),
+        input.as_os_str(),
+        calibrated_path.as_os_str(),
+        "--category".as_ref(),
+        "road".as_ref(),
+        "--calibration".as_ref(),
+        calibration_path.as_os_str(),
+    ]);
+    assert!(
+        output.status.success(),
+        "calibrated bake failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let calibrated_bytes = std::fs::read(&calibrated_path).expect("calibrated pack");
+    let calibrated_pack =
+        Pack::from_bytes(&calibrated_bytes).expect("calibrated pack failed validation");
+    let expected: CarCalibration =
+        serde_json::from_slice(&calibration_bytes).expect("expected calibration");
+    assert_eq!(calibrated_pack.manifest().calibration, Some(expected));
+
+    let plain_bytes = bake_car_glb(&input, CarCategory::Road).expect("plain GLB bake failed");
+    let plain_pack = Pack::from_bytes(&plain_bytes).expect("plain pack failed validation");
+    assert_eq!(plain_pack.manifest().calibration, None);
+    let source_bytes = std::fs::read(&input).expect("GLB source bytes");
+    assert_eq!(
+        plain_pack.manifest().source_hash,
+        sha256(&source_bytes),
+        "a bake without calibration must keep the existing source hash"
+    );
+    assert_ne!(
+        calibrated_pack.manifest().source_hash,
+        plain_pack.manifest().source_hash,
+        "calibration bytes must change source_hash"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bake_glb_calibration_cli_rejects_invalid_values() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let dir = temp_test_dir("glb-calibration-invalid");
+    let cases = [
+        serde_json::json!({
+            "collision_box": {
+                "half_width": 0.0,
+                "half_length": 2.0,
+                "center_x": 0.0,
+                "center_z": 0.0
+            }
+        }),
+        serde_json::json!({
+            "collision_box": {
+                "half_width": 1.0,
+                "half_length": -2.0,
+                "center_x": 0.0,
+                "center_z": 0.0
+            }
+        }),
+        serde_json::json!({
+            "cockpit_camera": {
+                "eye": [0.0, 1.0, 0.0],
+                "target": [0.0, 1.0, -5.0],
+                "fov_y": 0.0
+            }
+        }),
+    ];
+    for (index, calibration) in cases.iter().enumerate() {
+        let calibration_path = dir.join(format!("invalid-{index}.json"));
+        std::fs::write(
+            &calibration_path,
+            serde_json::to_vec(calibration).expect("invalid calibration JSON"),
+        )
+        .expect("write invalid calibration");
+        let out_path = dir.join(format!("invalid-{index}.sima"));
+        let output = run_asset_compiler(&[
+            "bake-glb".as_ref(),
+            input.as_os_str(),
+            out_path.as_os_str(),
+            "--category".as_ref(),
+            "road".as_ref(),
+            "--calibration".as_ref(),
+            calibration_path.as_os_str(),
+        ]);
+        assert!(
+            !output.status.success(),
+            "invalid calibration case {index} should be rejected"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("calibration"),
+            "unexpected error for invalid calibration case {index}: {stderr}"
+        );
+        assert!(
+            !out_path.exists(),
+            "invalid calibration case {index} must not write a pack"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -493,6 +493,10 @@
             <strong>Wheel Lab</strong>
             <span>Isolate GP67 wheels, orbit, and inspect wireframe geometry.</span>
           </a>
+          <a class="tool-card" href="./web/car-calibration/" data-calibration-link>
+            <strong>Car Calibration</strong>
+            <span>Rotate the car in a calibration bay and position its cameras, dash, and collision box.</span>
+          </a>
           <a class="tool-card" href="./web/audio-tune/">
             <strong>Engine Audio Tuner</strong>
             <span>Audition sample engine mappings and copy per-car JSON.</span>
@@ -657,6 +661,22 @@
               "aria-label",
               `Change ${CATEGORY_NAMES[selectedCategory]} car (currently ${selectedCarName})`,
             );
+          }
+          for (const link of document.querySelectorAll("[data-calibration-link]")) {
+            try {
+              const url = new URL(
+                link.getAttribute("href") ?? "./web/car-calibration/",
+                window.location.href,
+              );
+              url.searchParams.set("category", selectedCategory);
+              url.searchParams.set("car", selectedCar);
+              link.setAttribute("href", `${url.pathname}${url.search}${url.hash}`);
+            } catch {
+              link.setAttribute(
+                "href",
+                `./web/car-calibration/?category=${encodeURIComponent(selectedCategory)}&car=${encodeURIComponent(selectedCar)}`,
+              );
+            }
           }
         };
         const setCategory = (category, persist) => {
