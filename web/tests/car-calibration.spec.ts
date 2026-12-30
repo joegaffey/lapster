@@ -79,6 +79,12 @@ async function getCollisionOverlay(page: Page) {
   );
 }
 
+async function getSteeringWheel(page: Page) {
+  return page.evaluate(() =>
+    JSON.parse((window as any).__carCalibrationViewer.steering_wheel()),
+  );
+}
+
 test("drive no longer hosts the car calibration mode", async ({ page }) => {
   await page.goto(`/web/drive/?calibration=1&track=${TRACK}&car=${CAR}&v=cal-off`);
   await waitForDriveReady(page);
@@ -529,6 +535,50 @@ test("car calibration tool edits cameras, dials, collision box, and exports JSON
     await page.evaluate(() => (window as any).__carCalibration.collisionDebugEnabled()),
   ).toBe(true);
 
+  // Steering wheel section: seeded from the viewer, live edits, validation.
+  await expect(
+    page.locator("#car-calibration h3").filter({ hasText: "Steering wheel" }),
+  ).toHaveCount(1);
+  const initialSteering = await getSteeringWheel(page);
+  expect(initialSteering.position).toHaveLength(3);
+  expect(initialSteering.rotationDeg).toHaveLength(3);
+  expect(initialSteering.scale).toBeGreaterThan(0);
+  await expect
+    .poll(async () => Number(await page.locator("#cal-steering-position-x").inputValue()))
+    .toBeCloseTo(initialSteering.position[0], 3);
+  await expect
+    .poll(async () => Number(await page.locator("#cal-steering-scale").inputValue()))
+    .toBeCloseTo(initialSteering.scale, 3);
+
+  // Non-positive scale is rejected with the inline error and no viewer change.
+  await setInput(page, "#cal-steering-scale", 0);
+  await expect(page.locator("#cal-steering-error")).toContainText("positive");
+  const rejected = await getSteeringWheel(page);
+  expect(rejected.scale).toBeCloseTo(initialSteering.scale, 4);
+
+  // Edit position, rotation, and uniform scale live.
+  const steeringInputs: Array<[string, number]> = [
+    ["#cal-steering-position-x", -0.35],
+    ["#cal-steering-position-y", 0.82],
+    ["#cal-steering-position-z", -0.18],
+    ["#cal-steering-rotation-x", 10],
+    ["#cal-steering-rotation-y", 90],
+    ["#cal-steering-rotation-z", 20],
+    ["#cal-steering-scale", 0.8],
+  ];
+  for (const [selector, value] of steeringInputs) {
+    await setInput(page, selector, value);
+  }
+  await expect(page.locator("#cal-steering-error")).toHaveText("");
+  const steering = await getSteeringWheel(page);
+  expect(steering.position[0]).toBeCloseTo(-0.35, 4);
+  expect(steering.position[1]).toBeCloseTo(0.82, 4);
+  expect(steering.position[2]).toBeCloseTo(-0.18, 4);
+  expect(steering.rotationDeg[0]).toBeCloseTo(10, 4);
+  expect(steering.rotationDeg[1]).toBeCloseTo(90, 4);
+  expect(steering.rotationDeg[2]).toBeCloseTo(20, 4);
+  expect(steering.scale).toBeCloseTo(0.8, 4);
+
   // Export JSON uses the contract snake_case shape and matches live viewer values.
   const exported = await page.evaluate(() =>
     (window as any).__carCalibration.exportCalibration(),
@@ -539,6 +589,7 @@ test("car calibration tool edits cameras, dials, collision box, and exports JSON
     "cockpit_camera",
     "collision_box",
     "dash",
+    "steering_wheel",
   ]);
   expect(parsed.cockpit_camera.eye[0]).toBeCloseTo(0.11, 4);
   expect(parsed.cockpit_camera.fov_y).toBeCloseTo(0.94, 4);
@@ -552,6 +603,14 @@ test("car calibration tool edits cameras, dials, collision box, and exports JSON
   expect(parsed.collision_box.center_x).toBeCloseTo(resizedBox.centerX, 3);
   expect(parsed.collision_box.center_z).toBeCloseTo(resizedBox.centerZ, 3);
   expect(parsed.collision_box).not.toHaveProperty("halfWidth");
+  expect(parsed.steering_wheel.position[0]).toBeCloseTo(-0.35, 4);
+  expect(parsed.steering_wheel.position[1]).toBeCloseTo(0.82, 4);
+  expect(parsed.steering_wheel.position[2]).toBeCloseTo(-0.18, 4);
+  expect(parsed.steering_wheel.rotation_deg[0]).toBeCloseTo(10, 4);
+  expect(parsed.steering_wheel.rotation_deg[1]).toBeCloseTo(90, 4);
+  expect(parsed.steering_wheel.rotation_deg[2]).toBeCloseTo(20, 4);
+  expect(parsed.steering_wheel.scale).toBeCloseTo(0.8, 4);
+  expect(parsed.steering_wheel).not.toHaveProperty("rotationDeg");
   expect(await page.locator("#car-calibration-export").inputValue()).toBe(exported);
 
   // Exposed API surface.
@@ -563,6 +622,26 @@ test("car calibration tool edits cameras, dials, collision box, and exports JSON
     await page.evaluate(() => typeof (window as any).__carCalibration.collisionFillEnabled),
   ).toBe("function");
 
+  // Reopening the panel reads the current steering wheel values from the viewer.
+  await page.locator("#car-calibration-close").click();
+  await page.evaluate(() =>
+    (window as any).__carCalibrationViewer.set_steering_wheel(
+      [0.12, 0.55, -0.25],
+      [5, 15, 25],
+      1.2,
+    ),
+  );
+  await page.evaluate(() => (window as any).__carCalibration.open());
+  await waitForPanelOpen(page);
+  await expect
+    .poll(async () => Number(await page.locator("#cal-steering-position-x").inputValue()))
+    .toBeCloseTo(0.12, 4);
+  await expect
+    .poll(async () => Number(await page.locator("#cal-steering-rotation-y").inputValue()))
+    .toBeCloseTo(15, 4);
+  await expect
+    .poll(async () => Number(await page.locator("#cal-steering-scale").inputValue()))
+    .toBeCloseTo(1.2, 4);
   await page.locator("#car-calibration-close").click();
   expect(
     await page.evaluate(() => (window as any).__carCalibration.collisionDebugEnabled()),

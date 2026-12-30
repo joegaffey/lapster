@@ -2,7 +2,7 @@ use asset_compiler::bake::{
     bake_car, bake_car_glb, bake_car_glb_with_livery, bake_car_glb_with_livery_and_scale,
     bake_car_glb_with_options, bake_glb_track, bake_track, set_category,
 };
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use sim_asset::{sha256, Pack, PackError};
 use sim_types::{
     AssetKind, CarCalibration, CarCategory, CarTuning, ChunkKind, PACK_FORMAT_VERSION,
@@ -184,15 +184,41 @@ fn glb_car_bake_with_scale_scales_geometry_and_physics() {
         close(scaled_wheel.radius, stock_wheel.radius * scale);
         close(scaled_wheel.width, stock_wheel.width * scale);
     }
-    for (stock_mesh, scaled_mesh) in stock_visual
-        .mesh_buffers
+    for ((stock_mesh, stock_buffers), (scaled_mesh, scaled_buffers)) in stock_visual
+        .meshes
         .iter()
-        .zip(&scaled_visual.mesh_buffers)
+        .zip(&stock_visual.mesh_buffers)
+        .zip(scaled_visual.meshes.iter().zip(&scaled_visual.mesh_buffers))
     {
-        assert_eq!(stock_mesh.positions.len(), scaled_mesh.positions.len());
-        for (stock_pos, scaled_pos) in stock_mesh.positions.iter().zip(&scaled_mesh.positions) {
-            for axis in 0..3 {
-                close(scaled_pos[axis], stock_pos[axis] * scale);
+        assert_eq!(stock_mesh.name, scaled_mesh.name);
+        assert_eq!(
+            stock_buffers.positions.len(),
+            scaled_buffers.positions.len()
+        );
+        if stock_mesh.name == "steering_wheel" {
+            // The shared wheel GLB is already real scale and must not inherit
+            // the car model's import scale.
+            for (stock_pos, scaled_pos) in stock_buffers
+                .positions
+                .iter()
+                .zip(&scaled_buffers.positions)
+            {
+                for axis in 0..3 {
+                    assert!(
+                        (scaled_pos[axis] - stock_pos[axis]).abs() < 1e-6,
+                        "shared steering wheel geometry should stay real scale"
+                    );
+                }
+            }
+        } else {
+            for (stock_pos, scaled_pos) in stock_buffers
+                .positions
+                .iter()
+                .zip(&scaled_buffers.positions)
+            {
+                for axis in 0..3 {
+                    close(scaled_pos[axis], stock_pos[axis] * scale);
+                }
             }
         }
     }
@@ -679,6 +705,127 @@ fn baked_drift_fixture_contains_livery() {
     }
 }
 
+#[test]
+fn glb_car_bake_embeds_shared_steering_wheel() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("GLB car bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("GLB car pack failed validation");
+    let visual = pack.car_visual_owned().expect("GLB car visual");
+    assert_eq!(visual.meshes.len(), visual.mesh_buffers.len());
+
+    let wheel_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "steering_wheel")
+        .expect("every GLB car pack should embed the steering_wheel mesh");
+    let wheel = &visual.mesh_buffers[wheel_index];
+    assert!(!wheel.positions.is_empty());
+    assert!(!wheel.indices.is_empty());
+    assert_eq!(wheel.normals.len(), wheel.positions.len());
+    assert_eq!(wheel.colors.len(), wheel.positions.len());
+    assert!(wheel.colors.iter().any(|color| *color != wheel.colors[0]));
+
+    let material = &visual.materials[visual.meshes[wheel_index].material as usize];
+    assert_eq!(material.name, "imported_steering_wheel");
+    assert!(material.base_color_texture.is_none());
+    assert!(
+        visual
+            .materials
+            .iter()
+            .all(|material| material.name != "GripLeather"
+                && material.name != "TopCenterYellowBand"
+                && material.name != "BrushedAluminum"
+                && material.name != "DarkAnodizedHub"),
+        "source wheel materials must not be added as unused pack materials"
+    );
+    assert!(
+        visual.textures.is_empty(),
+        "the bump-only leather image must not be imported as an unused texture"
+    );
+
+    let placement = visual
+        .steering_wheel
+        .expect("GLB car should carry a fallback steering wheel placement");
+    assert!(placement.translation.iter().all(|value| value.is_finite()));
+    assert!(placement
+        .rotation_xyzw
+        .iter()
+        .all(|value| value.is_finite()));
+    assert_eq!(placement.scale, [1.0, 1.0, 1.0]);
+    let bounds = pack.manifest().bounds;
+    for axis in 0..3 {
+        assert!(
+            placement.translation[axis] >= bounds.min[axis] - 1e-3
+                && placement.translation[axis] <= bounds.max[axis] + 1e-3,
+            "fallback placement should sit inside the car bounds"
+        );
+    }
+}
+
+#[test]
+fn checked_in_car_fixtures_include_steering_wheels() {
+    let fixtures = [
+        "fixtures/cars/minimal/pack.sima",
+        "fixtures/cars/mazda-rx7/mazda-rx7.sima",
+        "fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima",
+        "fixtures/cars/skort/skort.sima",
+        "fixtures/cars/sc-deckard-conejo/sc-deckard-conejo.sima",
+        "fixtures/cars/67gp-cavallo-123/67gp-cavallo-123.sima",
+        "fixtures/cars/67gp-guthrie-eagle/67gp-guthrie-eagle.sima",
+        "fixtures/cars/67gp-kuiper-t81/67gp-kuiper-t81.sima",
+        "fixtures/cars/67gp-mango-ms7/67gp-mango-ms7.sima",
+        "fixtures/cars/67gp-murasama-37a/67gp-murasama-37a.sima",
+        "fixtures/cars/67gp-upping-ut19/67gp-upping-ut19.sima",
+    ];
+    for relative in fixtures {
+        let bytes = std::fs::read(fixture_dir(relative))
+            .unwrap_or_else(|error| panic!("failed to read {relative}: {error}"));
+        let pack = Pack::from_bytes(&bytes)
+            .unwrap_or_else(|error| panic!("{relative} failed validation: {error}"));
+        let visual = pack
+            .car_visual_owned()
+            .unwrap_or_else(|error| panic!("{relative} visual: {error}"));
+        let wheel_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "steering_wheel")
+            .unwrap_or_else(|| panic!("{relative} should include a steering_wheel mesh"));
+        assert!(
+            !visual.mesh_buffers[wheel_index].positions.is_empty(),
+            "{relative} steering_wheel mesh is empty"
+        );
+        let placement = visual
+            .steering_wheel
+            .unwrap_or_else(|| panic!("{relative} should include steering wheel placement"));
+        assert!(
+            placement.translation.iter().all(|value| value.is_finite()),
+            "{relative} steering wheel placement must be finite"
+        );
+        assert!(
+            placement
+                .scale
+                .iter()
+                .all(|value| value.is_finite() && *value > 0.0),
+            "{relative} steering wheel scale must be positive"
+        );
+        if !relative.contains("/minimal/") {
+            let wheel_material = &visual.materials[visual.meshes[wheel_index].material as usize];
+            assert_eq!(
+                wheel_material.name, "imported_steering_wheel",
+                "{relative} steering_wheel mesh should use the single imported wheel material"
+            );
+            assert!(wheel_material.base_color_texture.is_none());
+            assert!(
+                visual
+                    .materials
+                    .iter()
+                    .all(|material| material.name != "GripLeather"),
+                "{relative} must not include unused source wheel materials"
+            );
+        }
+    }
+}
+
 fn run_asset_compiler(args: &[&std::ffi::OsStr]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_asset-compiler"))
         .args(args)
@@ -824,6 +971,80 @@ fn bake_glb_calibration_cli_rejects_invalid_values() {
             "invalid calibration case {index} must not write a pack"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn glb_car_bake_calibration_places_steering_wheel() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let dir = temp_test_dir("glb-steering-calibration");
+    let calibration_json = serde_json::json!({
+        "steering_wheel": {
+            "position": [0.12, 0.94, -0.48],
+            "rotation_deg": [10.0, -20.0, 30.0],
+            "scale": 1.1
+        }
+    });
+    let calibration_bytes = serde_json::to_vec(&calibration_json).expect("calibration JSON");
+    let calibration_path = dir.join("calibration.json");
+    std::fs::write(&calibration_path, &calibration_bytes).expect("write calibration");
+    let out_path = dir.join("calibrated.sima");
+    let output = run_asset_compiler(&[
+        "bake-glb".as_ref(),
+        input.as_os_str(),
+        out_path.as_os_str(),
+        "--category".as_ref(),
+        "road".as_ref(),
+        "--calibration".as_ref(),
+        calibration_path.as_os_str(),
+    ]);
+    assert!(
+        output.status.success(),
+        "calibrated bake failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = std::fs::read(&out_path).expect("calibrated pack");
+    let pack = Pack::from_bytes(&bytes).expect("calibrated pack failed validation");
+    let manifest = pack.manifest();
+    let expected: CarCalibration =
+        serde_json::from_slice(&calibration_bytes).expect("expected calibration");
+    assert_eq!(manifest.calibration, Some(expected));
+    let calibration = manifest
+        .calibration
+        .as_ref()
+        .and_then(|calibration| calibration.steering_wheel)
+        .expect("manifest keeps steering_wheel calibration");
+    assert_eq!(calibration.position, [0.12, 0.94, -0.48]);
+    assert_eq!(calibration.rotation_deg, [10.0, -20.0, 30.0]);
+    assert_eq!(calibration.scale, 1.1);
+
+    let visual = pack.car_visual_owned().expect("calibrated visual");
+    let placement = visual
+        .steering_wheel
+        .expect("visual placement should be baked");
+    assert_eq!(placement.translation, calibration.position);
+    assert_eq!(placement.scale, [1.1, 1.1, 1.1]);
+    let expected_rotation = Quat::from_rotation_z(30.0f32.to_radians())
+        * Quat::from_rotation_y((-20.0f32).to_radians())
+        * Quat::from_rotation_x(10.0f32.to_radians());
+    let actual = Quat::from_xyzw(
+        placement.rotation_xyzw[0],
+        placement.rotation_xyzw[1],
+        placement.rotation_xyzw[2],
+        placement.rotation_xyzw[3],
+    );
+    assert!(
+        actual.dot(expected_rotation).abs() > 0.9999,
+        "rotation should apply Rz * Ry * Rx: actual={actual:?} expected={expected_rotation:?}"
+    );
+
+    let plain = bake_car_glb(&input, CarCategory::Road).expect("plain GLB bake failed");
+    let plain_pack = Pack::from_bytes(&plain).expect("plain pack failed validation");
+    assert_ne!(
+        pack.manifest().source_hash,
+        plain_pack.manifest().source_hash,
+        "steering wheel calibration bytes must change source_hash"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

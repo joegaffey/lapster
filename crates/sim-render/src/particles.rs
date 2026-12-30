@@ -485,6 +485,7 @@ mod tests {
                 .collect(),
             steering_mesh_index: None,
             steering_local: Mat4::IDENTITY,
+            steering_placement: crate::scene::SteeringWheelPlacement::IDENTITY,
             decal_mesh_index: None,
             decal_width: 0.0,
             decal_length: 0.0,

@@ -23,6 +23,7 @@ use crate::renderer::{CarShadowMode, EnvironmentShadowMode};
 pub use crate::renderer::{ExternalView, PassStats};
 use crate::scene::{
     CarRig, CockpitNeedleSource, GarageBay, LineVertex, MeshData, MeshVertex, Scene, SceneTexture,
+    SteeringWheelPlacement,
 };
 use crate::tuning::{
     CameraShot, GpuTuning, ParticleTuning, SkyTuning, TerrainTuning, TuningConfig,
@@ -1350,6 +1351,20 @@ fn contact_effect_sample(
     Some((point, budget))
 }
 
+/// Interior meshes (dashboard, gauges, steering wheel) are only shown in the
+/// cockpit/interior camera; exterior shots hide them.
+fn cockpit_interior_visible(mode: CameraMode) -> bool {
+    mode == CameraMode::Cockpit
+}
+
+/// Local-Z steering spin before the car-local placement transform.
+fn steering_wheel_model(car_world: Mat4, rig: &CarRig, steer_angle: f32) -> Option<(usize, Mat4)> {
+    rig.steering_mesh_index.map(|index| {
+        let model = car_world * rig.steering_local * Mat4::from_rotation_z(-steer_angle * 3.0);
+        (index, model)
+    })
+}
+
 fn set_rig_cockpit_visible(renderer: &mut impl MeshSink, rig: &CarRig, visible: bool) {
     if let Some(index) = rig.dashboard_mesh_index {
         renderer.set_mesh_visible(index, visible);
@@ -1615,16 +1630,13 @@ fn update_style_car_rig(
             car_world * wheel.local_model * wheel_rotation,
         );
     }
-    if let Some(index) = rig.steering_mesh_index {
-        let steer = state
-            .wheels
-            .first()
-            .map(|wheel| wheel.steer_angle)
-            .unwrap_or(0.0);
-        renderer.set_mesh_model(
-            index,
-            car_world * rig.steering_local * Mat4::from_rotation_x(-steer * 3.0),
-        );
+    let steer = state
+        .wheels
+        .first()
+        .map(|wheel| wheel.steer_angle)
+        .unwrap_or(0.0);
+    if let Some((index, model)) = steering_wheel_model(car_world, rig, steer) {
+        renderer.set_mesh_model(index, model);
     }
 }
 
@@ -2757,6 +2769,7 @@ impl DriveViewer {
         for slot in 1..=remote_slots {
             let _ = drive.set_remote_visible(slot, false);
         }
+        drive.update_dashboard_visibility();
         drive.write_initial_pose()?;
         Ok(drive)
     }
@@ -3416,7 +3429,7 @@ impl DriveViewer {
     }
 
     fn update_dashboard_visibility(&mut self) {
-        let visible = self.camera_mode == CameraMode::Cockpit;
+        let visible = cockpit_interior_visible(self.camera_mode);
         if let Some(index) = self.rigs[self.local_slot].dashboard_mesh_index {
             self.renderers.set_mesh_visible(index, visible);
         }
@@ -3437,6 +3450,9 @@ impl DriveViewer {
                 segment.mesh_index,
                 visible && self.vehicle.state.gear == segment.gear,
             );
+        }
+        if let Some(index) = self.rigs[self.local_slot].steering_mesh_index {
+            self.renderers.set_mesh_visible(index, visible);
         }
     }
 
@@ -3469,6 +3485,35 @@ impl DriveViewer {
             "gear": self.cockpit_dial_offsets[2],
         })
         .to_string()
+    }
+
+    /// Local car steering wheel placement as
+    /// `{"position":[x,y,z],"rotationDeg":[rx,ry,rz],"scale":s}`.
+    pub fn steering_wheel(&self) -> String {
+        let placement = self
+            .rigs
+            .get(self.local_slot)
+            .map(|rig| rig.steering_placement)
+            .unwrap_or(SteeringWheelPlacement::IDENTITY);
+        steering_wheel_json(placement)
+    }
+
+    /// Live-update the local car steering wheel placement in both flat and XR
+    /// renderers. Position/rotation are car-local (rotation in XYZ euler degrees
+    /// applied Rz*Ry*Rx) and scale is uniform.
+    pub fn set_steering_wheel(
+        &mut self,
+        position: &[f32],
+        rotation_deg: &[f32],
+        scale: f32,
+    ) -> Result<(), JsValue> {
+        let placement =
+            validate_steering_wheel(position, rotation_deg, scale).map_err(JsValue::from_str)?;
+        if let Some(rig) = self.rigs.get_mut(self.local_slot) {
+            set_rig_steering_wheel(rig, placement);
+        }
+        self.update_visuals();
+        Ok(())
     }
 
     pub fn set_traction_control(&mut self, enabled: bool) {
@@ -4031,11 +4076,14 @@ impl DriveViewer {
             self.renderers
                 .set_mesh_model(wheel.mesh_index, car_world * wheel.local_model * rotation);
         }
-        if let Some(index) = self.rigs[self.local_slot].steering_mesh_index {
-            let steer = state.wheels[0].steer_angle;
-            let model = car_world
-                * self.rigs[self.local_slot].steering_local
-                * Mat4::from_rotation_x(-steer * 3.0);
+        let steer = state
+            .wheels
+            .first()
+            .map(|wheel| wheel.steer_angle)
+            .unwrap_or(0.0);
+        if let Some((index, model)) =
+            steering_wheel_model(car_world, &self.rigs[self.local_slot], steer)
+        {
             self.renderers.set_mesh_model(index, model);
         }
         if let Some(index) = self.rigs[self.local_slot].decal_mesh_index {
@@ -4703,6 +4751,49 @@ fn collision_overlay_json(wireframe: bool, fill: bool, fill_alpha: f32) -> Strin
         "fillAlpha": fill_alpha,
     })
     .to_string()
+}
+
+fn validate_steering_wheel(
+    position: &[f32],
+    rotation_deg: &[f32],
+    scale: f32,
+) -> Result<SteeringWheelPlacement, &'static str> {
+    if position.len() != 3 {
+        return Err("steering wheel position needs three values");
+    }
+    if rotation_deg.len() != 3 {
+        return Err("steering wheel rotation needs three values");
+    }
+    if !position
+        .iter()
+        .chain(rotation_deg.iter())
+        .all(|value| value.is_finite())
+        || !scale.is_finite()
+    {
+        return Err("steering wheel values must be finite");
+    }
+    if scale <= 0.0 {
+        return Err("steering wheel scale must be positive");
+    }
+    Ok(SteeringWheelPlacement {
+        position: [position[0], position[1], position[2]],
+        rotation_deg: [rotation_deg[0], rotation_deg[1], rotation_deg[2]],
+        scale,
+    })
+}
+
+fn steering_wheel_json(placement: SteeringWheelPlacement) -> String {
+    serde_json::json!({
+        "position": placement.position,
+        "rotationDeg": placement.rotation_deg,
+        "scale": placement.scale,
+    })
+    .to_string()
+}
+
+fn set_rig_steering_wheel(rig: &mut CarRig, placement: SteeringWheelPlacement) {
+    rig.steering_placement = placement;
+    rig.steering_local = placement.matrix();
 }
 
 fn car_calibration_json(calibration: &Option<CarCalibration>) -> String {
@@ -5471,6 +5562,7 @@ mod tests {
             }],
             steering_mesh_index: None,
             steering_local: Mat4::IDENTITY,
+            steering_placement: SteeringWheelPlacement::IDENTITY,
             decal_mesh_index: Some(6),
             decal_width: 0.5,
             decal_length: 1.0,
@@ -5504,6 +5596,134 @@ mod tests {
         for (index, expected) in expected.into_iter().enumerate() {
             let actual = actual[index].as_f64().expect("coordinate") as f32;
             assert!((actual - expected).abs() < 1e-5, "{actual} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn steering_wheel_spins_about_local_z_in_rig_updates() {
+        let mut rig = sample_ghost_rig();
+        rig.steering_mesh_index = Some(7);
+        rig.steering_placement = SteeringWheelPlacement {
+            position: [0.1, 0.2, 0.3],
+            rotation_deg: [10.0, 20.0, 30.0],
+            scale: 1.1,
+        };
+        rig.steering_local = rig.steering_placement.matrix();
+
+        let steer = 0.5_f32;
+        let (index, model) = steering_wheel_model(Mat4::IDENTITY, &rig, steer)
+            .expect("rig with steering wheel has a model");
+        assert_eq!(index, 7);
+        let expected = rig.steering_local * Mat4::from_rotation_z(-steer * 3.0);
+        assert_eq!(model, expected);
+
+        // A point on the wheel plane (local XY) rotates in-plane; the column
+        // axis (model local +Z) is unchanged by the steering spin.
+        let identity_rig = CarRig {
+            steering_local: Mat4::IDENTITY,
+            steering_mesh_index: Some(7),
+            ..rig.clone()
+        };
+        let (_, spin_only) =
+            steering_wheel_model(Mat4::IDENTITY, &identity_rig, steer).expect("spin model");
+        let angle = -steer * 3.0;
+        let rotated = spin_only.transform_point3(Vec3::new(1.0, 0.0, 0.0));
+        let expected_point = Vec3::new(angle.cos(), angle.sin(), 0.0);
+        assert!((rotated - expected_point).length() < 1e-5, "{rotated:?}");
+        assert!((spin_only.transform_vector3(Vec3::Z) - Vec3::Z).length() < 1e-5);
+
+        // The style/legacy update loop uses the same local-Z spin helper.
+        let mut sink = RecordingSink::default();
+        let mut state = VehicleState {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            wheels: [WheelState::default(); 4],
+            engine_rpm: 0.0,
+            gear: 1,
+            steering_rack_torque: 0.0,
+            tick: 0,
+        };
+        state.wheels[0].steer_angle = steer;
+        update_style_car_rig(
+            &mut sink,
+            &rig,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            &state,
+            0.0,
+            true,
+        );
+        let written = sink.model.get(&7).copied().expect("steering model written");
+        assert_eq!(written, expected);
+    }
+
+    #[test]
+    fn steering_wheel_visibility_matches_cockpit_interior_only() {
+        assert!(cockpit_interior_visible(CameraMode::Cockpit));
+        for mode in [
+            CameraMode::Chase,
+            CameraMode::Bonnet,
+            CameraMode::Isometric,
+            CameraMode::Orbit,
+        ] {
+            assert!(
+                !cockpit_interior_visible(mode),
+                "{mode:?} must hide interior"
+            );
+        }
+
+        let mut rig = sample_ghost_rig();
+        rig.steering_mesh_index = Some(9);
+        let mut sink = RecordingSink::default();
+        set_rig_cockpit_visible(&mut sink, &rig, true);
+        assert_eq!(sink.visible.get(&9), Some(&true));
+        set_rig_cockpit_visible(&mut sink, &rig, false);
+        assert_eq!(sink.visible.get(&9), Some(&false));
+        set_rig_exterior_visible(&mut sink, &rig, false);
+        assert_eq!(sink.visible.get(&9), Some(&false));
+
+        // Exterior visibility toggles must not force the interior wheel back on.
+        sink.visible.clear();
+        set_rig_exterior_visible(&mut sink, &rig, true);
+        assert!(!sink.visible.contains_key(&9));
+    }
+
+    #[test]
+    fn steering_wheel_live_setter_getter_shape_and_validation() {
+        let placement = validate_steering_wheel(&[-0.35, 0.82, -0.18], &[10.0, 90.0, 20.0], 0.8)
+            .expect("valid placement");
+        assert_eq!(placement.position, [-0.35, 0.82, -0.18]);
+        assert_eq!(placement.rotation_deg, [10.0, 90.0, 20.0]);
+        assert_eq!(placement.scale, 0.8);
+
+        let mut rig = sample_ghost_rig();
+        rig.steering_mesh_index = Some(7);
+        set_rig_steering_wheel(&mut rig, placement);
+        assert_eq!(rig.steering_placement, placement);
+        assert_eq!(rig.steering_local, placement.matrix());
+        let json = steering_wheel_json(rig.steering_placement);
+        let value: serde_json::Value = serde_json::from_str(&json).expect("parse getter json");
+        assert_vec3_close(&value["position"], [-0.35, 0.82, -0.18]);
+        assert_vec3_close(&value["rotationDeg"], [10.0, 90.0, 20.0]);
+        assert!((value["scale"].as_f64().expect("scale") - 0.8).abs() < 1e-6);
+        assert!(value.get("rotation_deg").is_none());
+
+        for (position, rotation, scale) in [
+            (&[0.0, 0.0][..], &[0.0, 0.0, 0.0][..], 1.0),
+            (&[0.0, 0.0, 0.0][..], &[0.0, 0.0][..], 1.0),
+            (&[0.0, 0.0, 0.0][..], &[0.0, 0.0, 0.0][..], 0.0),
+            (&[0.0, 0.0, 0.0][..], &[0.0, 0.0, 0.0][..], -1.0),
+            (&[f32::NAN, 0.0, 0.0][..], &[0.0, 0.0, 0.0][..], 1.0),
+            (&[0.0, 0.0, 0.0][..], &[0.0, f32::INFINITY, 0.0][..], 1.0),
+            (&[0.0, 0.0, 0.0][..], &[0.0, 0.0, 0.0][..], f32::NAN),
+            (&[0.0, 0.0, 0.0, 0.0][..], &[0.0, 0.0, 0.0][..], 1.0),
+        ] {
+            assert!(
+                validate_steering_wheel(position, rotation, scale).is_err(),
+                "invalid placement must be rejected: {position:?} {rotation:?} {scale}"
+            );
         }
     }
 
@@ -5550,6 +5770,11 @@ mod tests {
                 half_length: 2.12,
                 center_x: -0.04,
                 center_z: 0.07,
+            }),
+            steering_wheel: Some(sim_types::SteeringWheelCalibration {
+                position: [-0.35, 0.82, -0.18],
+                rotation_deg: [0.0, 90.0, 0.0],
+                scale: 1.0,
             }),
         }
     }
@@ -5626,6 +5851,7 @@ mod tests {
                 center_x: 0.0,
                 center_z: 0.02,
             }),
+            steering_wheel: None,
         };
         let mut tuning = TuningConfig::default();
         let applied =
@@ -5835,7 +6061,13 @@ mod tests {
         let json = car_calibration_json(&Some(calibration.clone()));
         let value: serde_json::Value = serde_json::from_str(&json).expect("parse calibration");
         let object = value.as_object().expect("calibration object");
-        for key in ["cockpit_camera", "bonnet_camera", "dash", "collision_box"] {
+        for key in [
+            "cockpit_camera",
+            "bonnet_camera",
+            "dash",
+            "collision_box",
+            "steering_wheel",
+        ] {
             assert!(object.contains_key(key), "missing {key}");
         }
         assert!(value["cockpit_camera"].get("fov_y").is_some());

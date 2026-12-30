@@ -1,7 +1,7 @@
 # Car calibration tool
 
-Dedicated in-browser tool for per-car camera, dash, and collision-box
-calibration. It mounts the selected car on the open concrete **Calibration
+Dedicated in-browser tool for per-car camera, dash, collision-box, and
+steering-wheel calibration. It mounts the selected car on the open concrete **Calibration
 Bay** pad (`fixtures/tracks/calibration-bay/`, with painted floor bay outlines
 and no enclosing walls), opens the calibration drawer automatically, and emits
 the JSON baked into the car pack manifest. It is not part of the Drive page or
@@ -43,6 +43,11 @@ calibration** reopens it after closing.
   line box; **Semi-transparent box** (off by default) adds a translucent green
   fill (alpha 0.22). Enable either or both, or turn both off to hide the
   physics box while calibrating.
+- **Steering wheel**: car-local placement of the shared steering wheel mesh:
+  position X/Y/Z in metres, rotation X/Y/Z in degrees (applied X then Y then Z)
+  and uniform scale. Edits apply live; invalid or non-positive scale is
+  rejected with an inline error. Use the cockpit preview to check the wheel in
+  front of the driver.
 - **Export**: copy or download `calibration.json` matching the
   `AssetManifest.calibration` contract. `window.__carCalibration` also exposes
   `open()`, `close()`, `isOpen()`, `exportCalibration()`, and
@@ -75,7 +80,8 @@ on close.
    ```
 
 The calibration JSON is validated before baking (finite values, positive
-`fov_y`, positive collision-box half extents), stored in
+`fov_y`, positive collision-box half extents, positive steering-wheel scale),
+stored in
 `AssetManifest.calibration`, and folded into `source_hash` so a calibrated pack
 has its own cache identity. Old packs without calibration keep the existing
 heuristics and hardcoded fallbacks.
@@ -104,6 +110,11 @@ heuristics and hardcoded fallbacks.
     "half_length": 2.12,
     "center_x": 0.0,
     "center_z": 0.0
+  },
+  "steering_wheel": {
+    "position": [-0.35, 0.88, -0.23],
+    "rotation_deg": [-18.0, 0.0, 0.0],
+    "scale": 1.0
   }
 }
 ```
@@ -112,5 +123,12 @@ Every top-level calibration field is optional. When a pack supplies `dash`,
 the legacy hardcoded 67GP RPM fallback is skipped for that car. An existing
 `localStorage["lapster.cockpit.v1.<carId>"]` override still takes precedence
 over the pack cockpit shot; clear that key to see calibrated pack values.
+
+`steering_wheel` positions the shared `steering_wheel` mesh embedded in every
+car pack. `rotation_deg` is XYZ euler degrees applied X then Y then Z
+(`Rz * Ry * Rx`); the wheel plane is model local XY, faces +Z, and steering
+spins about model-local Z before placement. `scale` defaults to `1.0`. Explicit
+calibration wins over the pack's baked fallback placement; the wheel is shown
+in cockpit and XR views and hidden in exterior views. See ADR-0034.
 
 See ADR-0033 for the contract decision and fallback rules.

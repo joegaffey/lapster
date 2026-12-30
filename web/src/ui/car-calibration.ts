@@ -27,6 +27,12 @@ interface CollisionBoxState {
   center_z: number;
 }
 
+interface SteeringWheelState {
+  position: [number, number, number];
+  rotationDeg: [number, number, number];
+  scale: number;
+}
+
 interface CarCalibrationViewer {
   set_camera_mode(mode: string): void;
   orbit_camera(): string;
@@ -47,6 +53,8 @@ interface CarCalibrationViewer {
   set_collision_debug(enabled: boolean): void;
   set_collision_fill(enabled: boolean): void;
   collision_overlay?(): string;
+  steering_wheel(): string;
+  set_steering_wheel(position: number[], rotationDeg: number[], scale: number): void;
 }
 
 interface CarCalibrationOptions {
@@ -363,6 +371,26 @@ function parseCollisionBox(text: string): CollisionBoxState {
     // Fall through to a safe default.
   }
   return { half_width: 0.9, half_length: 2.1, center_x: 0, center_z: 0 };
+}
+
+function parseSteeringWheel(text: string): SteeringWheelState {
+  try {
+    const parsed = JSON.parse(text);
+    const position = finiteTriple(parsed?.position);
+    const rotationDeg = finiteTriple(parsed?.rotationDeg);
+    const scale = parsed?.scale === undefined ? 1 : Number(parsed?.scale);
+    if (
+      position &&
+      rotationDeg &&
+      Number.isFinite(scale) &&
+      scale > 0
+    ) {
+      return { position, rotationDeg, scale };
+    }
+  } catch {
+    // Fall through to the identity placement.
+  }
+  return { position: [0, 0, 0], rotationDeg: [0, 0, 0], scale: 1 };
 }
 
 function createNumberField(
@@ -899,6 +927,83 @@ export function setupCarCalibration(
   );
   body.append(collisionSection);
 
+  // ---- Steering wheel ----------------------------------------------------
+  const steeringSection = document.createElement("section");
+  const steeringHeading = document.createElement("h3");
+  steeringHeading.textContent = "Steering wheel";
+  const steeringGrid = document.createElement("div");
+  steeringGrid.className = "cal-grid";
+  const steeringError = document.createElement("p");
+  steeringError.className = "cal-error";
+  steeringError.id = "cal-steering-error";
+  steeringError.dataset.calError = "steering";
+  steeringError.setAttribute("role", "alert");
+
+  let steeringState = parseSteeringWheel(viewer.steering_wheel());
+
+  const applySteering = (next: SteeringWheelState, syncInputs: boolean): boolean => {
+    const values = [
+      ...next.position,
+      ...next.rotationDeg,
+      next.scale,
+    ];
+    if (!values.every(Number.isFinite)) {
+      setError(steeringError, "steering wheel values must be finite");
+      return false;
+    }
+    if (next.scale <= 0) {
+      setError(steeringError, "steering wheel scale must be positive");
+      return false;
+    }
+    try {
+      viewer.set_steering_wheel(next.position, next.rotationDeg, next.scale);
+      steeringState = parseSteeringWheel(viewer.steering_wheel());
+      setError(steeringError, "");
+      if (syncInputs) syncSteeringInputs();
+      refreshExport();
+      return true;
+    } catch (err) {
+      setError(steeringError, errorMessage(err));
+      return false;
+    }
+  };
+
+  const applySteeringInputs = () => {
+    applySteering(
+      {
+        position: [
+          Number(inputs["cal-steering-position-x"].value),
+          Number(inputs["cal-steering-position-y"].value),
+          Number(inputs["cal-steering-position-z"].value),
+        ],
+        rotationDeg: [
+          Number(inputs["cal-steering-rotation-x"].value),
+          Number(inputs["cal-steering-rotation-y"].value),
+          Number(inputs["cal-steering-rotation-z"].value),
+        ],
+        scale: Number(inputs["cal-steering-scale"].value),
+      },
+      false,
+    );
+  };
+
+  const steeringFields: Array<[string, string, number, string]> = [
+    ["cal-steering-position-x", "Position X (m)", steeringState.position[0], "0.01"],
+    ["cal-steering-position-y", "Position Y (m)", steeringState.position[1], "0.01"],
+    ["cal-steering-position-z", "Position Z (m)", steeringState.position[2], "0.01"],
+    ["cal-steering-rotation-x", "Rotation X (deg)", steeringState.rotationDeg[0], "0.1"],
+    ["cal-steering-rotation-y", "Rotation Y (deg)", steeringState.rotationDeg[1], "0.1"],
+    ["cal-steering-rotation-z", "Rotation Z (deg)", steeringState.rotationDeg[2], "0.1"],
+    ["cal-steering-scale", "Scale", steeringState.scale, "0.01"],
+  ];
+  for (const [id, labelText, value, step] of steeringFields) {
+    steeringGrid.append(
+      register(createNumberField(id, labelText, value, step, applySteeringInputs)),
+    );
+  }
+  steeringSection.append(steeringHeading, steeringGrid, steeringError);
+  body.append(steeringSection);
+
   // ---- Export ------------------------------------------------------------
   const exportSection = document.createElement("section");
   const exportHeading = document.createElement("h3");
@@ -1174,11 +1279,28 @@ export function setupCarCalibration(
     setError(collisionError, "");
   }
 
+  function syncSteeringInputs(): void {
+    const position = steeringState.position;
+    const rotation = steeringState.rotationDeg;
+    for (const [index, axis] of (["x", "y", "z"] as const).entries()) {
+      inputs[`cal-steering-position-${axis}`].value = formatNumber(position[index], 0.01);
+      inputs[`cal-steering-rotation-${axis}`].value = formatNumber(rotation[index], 0.1);
+    }
+    inputs["cal-steering-scale"].value = formatNumber(steeringState.scale, 0.01);
+  }
+
+  function refreshSteering(): void {
+    steeringState = parseSteeringWheel(viewer.steering_wheel());
+    syncSteeringInputs();
+    setError(steeringError, "");
+  }
+
   function buildCalibration() {
     const cockpit = parseShot(viewer.cockpit_camera());
     const bonnet = parseShot(viewer.bonnet_camera());
     const dash = parseDialOffsets(viewer.cockpit_dial_offsets());
     const box = parseCollisionBox(viewer.collision_box());
+    const steering = parseSteeringWheel(viewer.steering_wheel());
     return {
       cockpit_camera: {
         eye: cockpit.eye,
@@ -1200,6 +1322,11 @@ export function setupCarCalibration(
         half_length: box.half_length,
         center_x: box.center_x,
         center_z: box.center_z,
+      },
+      steering_wheel: {
+        position: steering.position,
+        rotation_deg: steering.rotationDeg,
+        scale: steering.scale,
       },
     };
   }
@@ -1224,6 +1351,7 @@ export function setupCarCalibration(
     refreshShots();
     refreshDash();
     refreshCollision();
+    refreshSteering();
     refreshExport();
   }
 

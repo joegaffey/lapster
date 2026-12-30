@@ -27,13 +27,16 @@ imply manufacturer affiliation.
 
 ## Pack
 
-- SHA-256: `9bb0c85d17084e22bc7902a0c03c6410efa99d145b7f7ddf69ae4505b0b86921`
-- Byte size: 5,329,844 bytes.
+- SHA-256: `a54a65169d5560aff8d65ab60383a1b33e3a874e683ee5db4e5ab4fc3516ff93`
+- Byte size: 5,437,612 bytes.
 - ID: `67gp-guthrie-eagle`
 - Schema: 4
-- 9,105 vertices, 19,328 triangles, 3 materials, 2 textures, 6 draw calls.
+- 11,113 vertices, 18,876 triangles, 4 materials, 2 textures, 7 draw calls.
 - Textured body, glass, and a single wheel model reused at all four corners.
   Body glass nodes use the shared transparent `Glass` material.
+- Includes the shared sports steering wheel mesh (`steering_wheel`),
+  vertex-coloured from the source materials using the single
+  `imported_steering_wheel` material at the default car-local placement.
 - Source XML mapped into runtime physics: 620 kg, 0.19 m CG height, 45/55
   weight distribution, 3.0 L V12 with a 14-point torque curve (1,000 rpm idle,
   9,500 rpm redline), five-speed RWD gearbox with a 3.73 final drive, 30°

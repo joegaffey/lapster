@@ -25,14 +25,17 @@ Mango and related marks belong to their respective owners. Lapster does not impl
 
 ## Pack
 
-- SHA-256: `07435078735f756ac4778535d12bdc119852b81e644cbaea04f60cfb5943eb7d`
-- Byte size: 5,092,956 bytes.
+- SHA-256: `0b0236cdff007ff17b76dc8fe1e2e156611e488c87f0acdc08edebf64ce93dcd`
+- Byte size: 5,200,724 bytes.
 - ID: `67gp-mango-ms7`
 - Schema: 4
-- 5,571 vertices, 12,540 triangles, 3 materials,
-  2 textures, 6 draw calls, 6 meshes.
+- 7,579 vertices, 12,088 triangles, 4 materials,
+  2 textures, 7 draw calls, 7 meshes.
 - Textured body, glass, and a single wheel model reused at all four corners.
   Body glass nodes use the shared transparent `Glass` material.
+- Includes the shared sports steering wheel mesh (`steering_wheel`),
+  vertex-coloured from the source materials using the single
+  `imported_steering_wheel` material at the default car-local placement.
 - Source XML mapped into runtime physics: 590 kg, 0.23 m CG height, 42/58 weight distribution, 21-point torque curve (1,000 rpm idle, 10,000 rpm redline), five-speed RWD gearbox (2.66 / 1.78 / 1.35 / 1.01 / 0.86) with a 3.73 final drive, 23° steering lock, 35/19 kN/m spring rates, 30/5 kN/m anti-roll bars, 0.53 brake bias, tire mu 1.2, and aerodynamic coefficients.
 - 2.30 m wheelbase, 1.50 m front track, and
   1.52 m rear track. Front/rear wheel radii are

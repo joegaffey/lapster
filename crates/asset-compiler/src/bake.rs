@@ -260,6 +260,11 @@ pub fn bake_car_glb_with_livery_scale_and_calibration(
     if let Some(livery) = livery {
         crate::livery::apply_livery(&mut imported.visual, livery)?;
     }
+    crate::glb::attach_shared_steering_wheel(
+        &mut imported.visual,
+        imported.bounds,
+        calibration.map(|(calibration, _)| calibration),
+    )?;
     let statistics = stats(
         &imported.visual.meshes,
         &imported.visual.materials,
