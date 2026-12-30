@@ -752,6 +752,15 @@ fn glb_car_bake_embeds_shared_steering_wheel() {
         .iter()
         .all(|value| value.is_finite()));
     assert_eq!(placement.scale, [1.0, 1.0, 1.0]);
+    assert!(
+        (placement.translation[2] - (-0.17)).abs() < 1e-4,
+        "RX7 fallback wheel z should be -0.17, got {}",
+        placement.translation[2]
+    );
+    assert!(
+        placement.translation[2] > -0.22,
+        "RX7 fallback wheel should sit closer to the driver than the dial plane"
+    );
     let bounds = pack.manifest().bounds;
     for axis in 0..3 {
         assert!(

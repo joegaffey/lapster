@@ -25,7 +25,7 @@ Mango and related marks belong to their respective owners. Lapster does not impl
 
 ## Pack
 
-- SHA-256: `0b0236cdff007ff17b76dc8fe1e2e156611e488c87f0acdc08edebf64ce93dcd`
+- SHA-256: `2a152e9739bfb0e43a57447b56f1783ff9cd3cbfadfc508cc4599d91e481744d`
 - Byte size: 5,200,724 bytes.
 - ID: `67gp-mango-ms7`
 - Schema: 4

@@ -263,6 +263,7 @@ pub fn bake_car_glb_with_livery_scale_and_calibration(
     crate::glb::attach_shared_steering_wheel(
         &mut imported.visual,
         imported.bounds,
+        imported.physics.mass,
         calibration.map(|(calibration, _)| calibration),
     )?;
     let statistics = stats(

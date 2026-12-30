@@ -25,7 +25,7 @@ Cavallo and related marks belong to their respective owners. Lapster does not im
 
 ## Pack
 
-- SHA-256: `066a9097583c2d013a25de08ef16655fac9f8930cb90d19620bc50a6971c2a47`
+- SHA-256: `aea1354f3d3b1892404b4bd2d46ad5ebd983b2eb098b4591c306efee965b7415`
 - Byte size: 3,273,776 bytes.
 - ID: `67gp-cavallo-123`
 - Schema: 4

@@ -25,7 +25,7 @@ Murasama and related marks belong to their respective owners. Lapster does not i
 
 ## Pack
 
-- SHA-256: `08ef2bcd7bda0902580513600994ca98376f3404db3a244048cbc9cc8aeb0ff7`
+- SHA-256: `0ed1acf0f59c23018ae2e1a95e2d624e162a90450d6ef3473fe947ac430bde61`
 - Byte size: 3,468,992 bytes.
 - ID: `67gp-murasama-37a`
 - Schema: 4

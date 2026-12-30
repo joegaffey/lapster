@@ -27,7 +27,7 @@ imply manufacturer affiliation.
 
 ## Pack
 
-- SHA-256: `a54a65169d5560aff8d65ab60383a1b33e3a874e683ee5db4e5ab4fc3516ff93`
+- SHA-256: `a7eebe3ddfa5c0f60abe965501c689a4afcd75a2dffdba32c37cebb7c10d2732`
 - Byte size: 5,437,612 bytes.
 - ID: `67gp-guthrie-eagle`
 - Schema: 4
