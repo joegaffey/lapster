@@ -2,7 +2,7 @@ use glam::{Mat4, Quat, Vec3};
 use serde_json::json;
 use sim_types::{
     Aabb, AssetManifest, CarPhysics, CarVisual, MeshBuffers, MeshRef, NodeTransform,
-    TrackCollision, TrackMetadata, TrackVisual,
+    SteeringWheelCalibration, TrackCollision, TrackMetadata, TrackVisual,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -11,7 +11,7 @@ use crate::renderer::{GarageLight, MAX_GARAGE_LIGHTS};
 use crate::scene::{
     build_outline, build_vertices, push_line, scene_texture, CarRig, CockpitCover,
     CockpitGearSegment, CockpitNeedle, CockpitNeedleSource, GarageBay, LineVertex, MeshData,
-    MeshVertex, RigWheel, Scene, SceneStats, SceneTexture, SceneWheel,
+    MeshVertex, RigWheel, Scene, SceneStats, SceneTexture, SceneWheel, SteeringWheelPlacement,
 };
 use crate::shadow_decal_yaw;
 
@@ -130,6 +130,10 @@ impl Scene {
                 brake_lights,
                 true,
                 car.physics.mass < 900.0,
+                car.manifest
+                    .calibration
+                    .as_ref()
+                    .and_then(|calibration| calibration.steering_wheel.as_ref()),
             )?;
             if static_car_shadows {
                 for mesh in &mut scene.meshes[car_mesh_start..] {
@@ -440,6 +444,10 @@ fn add_concrete_car(
         false,
         true,
         car.physics.mass < 900.0,
+        car.manifest
+            .calibration
+            .as_ref()
+            .and_then(|calibration| calibration.steering_wheel.as_ref()),
     )?;
     for wheel in &built.wheels {
         if let Some(mesh) = scene.meshes.get(wheel.mesh_index) {
@@ -1524,6 +1532,7 @@ pub(crate) fn build_car(
     brake_lights: bool,
     cockpit_gauges: bool,
     open_wheel: bool,
+    steering_calibration: Option<&SteeringWheelCalibration>,
 ) -> Result<CarBuild, String> {
     let body_index = mesh_index_by_name(car_visual, "body").unwrap_or(0);
     let body_mesh = car_visual
@@ -1927,22 +1936,29 @@ pub(crate) fn build_car(
         });
     }
 
-    let mut steering_local = Mat4::IDENTITY;
+    let steering_placement = SteeringWheelPlacement::from_sources(
+        steering_calibration,
+        car_visual.steering_wheel.as_ref(),
+    );
+    let steering_local = if steering_calibration.is_some() {
+        steering_placement.matrix()
+    } else if let Some(steering) = car_visual.steering_wheel.as_ref() {
+        node_matrix(steering)
+    } else {
+        steering_placement.matrix()
+    };
     let mut steering_mesh_index = None;
-    if let (Some(steering), Some(index)) = (
-        car_visual.steering_wheel,
-        mesh_index_by_name(car_visual, format!("{}_steering", prefix).as_str()),
-    ) {
+    if let Some(index) = mesh_index_by_name(car_visual, "steering_wheel") {
         if let (Some(mesh), Some(buffers)) = (
             car_visual.meshes.get(index),
             car_visual.mesh_buffers.get(index),
         ) {
-            let local = node_matrix(&steering);
-            let model = transform * local;
+            let model = transform * steering_local;
             let color = car_material_color(car_visual, mesh.material as usize);
+            let scene_name = format!("{}_steering", prefix);
             steering_mesh_index = Some(push_car_mesh(
                 scene,
-                format!("{}_steering", prefix).as_str(),
+                scene_name.as_str(),
                 mesh,
                 buffers,
                 color,
@@ -1954,7 +1970,6 @@ pub(crate) fn build_car(
                 },
             )?);
             add_wheel_marker(&mut scene.lines, model, [0.2, 1.0, 0.7]);
-            steering_local = local;
         }
     }
     let rig = CarRig {
@@ -1974,6 +1989,7 @@ pub(crate) fn build_car(
         wheels: rig_wheels,
         steering_mesh_index,
         steering_local,
+        steering_placement,
         decal_mesh_index: None,
         decal_width: 1.0,
         decal_length: 1.0,
@@ -3278,9 +3294,137 @@ mod tests {
             true,
             true,
             false,
+            None,
         )
         .expect("test car builds");
         (scene, built)
+    }
+
+    fn steering_wheel_buffers() -> MeshBuffers {
+        MeshBuffers {
+            positions: vec![
+                [-0.18, -0.18, 0.0],
+                [0.18, -0.18, 0.0],
+                [0.18, 0.18, 0.0],
+                [-0.18, 0.18, 0.0],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            uvs: vec![[0.0, 0.0]; 4],
+            colors: vec![[0.05, 0.05, 0.05]; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        }
+    }
+
+    fn test_car_visual_with_steering_wheel() -> CarVisual {
+        let mut visual = test_car_visual();
+        add_visual_mesh(&mut visual, "steering_wheel", steering_wheel_buffers());
+        visual
+    }
+
+    fn assert_mat4_close(actual: Mat4, expected: Mat4) {
+        for (a, e) in actual
+            .to_cols_array()
+            .into_iter()
+            .zip(expected.to_cols_array())
+        {
+            assert!((a - e).abs() < 1e-4, "{actual:?} vs {expected:?}");
+        }
+    }
+
+    #[test]
+    fn steering_wheel_calibration_overrides_visual_node_fallback() {
+        let mut visual = test_car_visual_with_steering_wheel();
+        visual.steering_wheel = Some(NodeTransform {
+            translation: [0.2, 0.9, -0.3],
+            rotation_xyzw: Quat::from_rotation_y(0.5).to_array(),
+            scale: [1.25, 1.25, 1.25],
+        });
+        let mut scene = empty_concrete_scene(Vec::new());
+        let fallback = build_car(
+            &mut scene,
+            &visual,
+            0,
+            Mat4::IDENTITY,
+            [0.5, 0.2, 0.1],
+            "fallback",
+            false,
+            true,
+            true,
+            false,
+            None,
+        )
+        .expect("fallback car builds");
+        let index = fallback
+            .rig
+            .steering_mesh_index
+            .expect("pack steering_wheel mesh is resolved");
+        assert_eq!(scene.meshes[index].name, "fallback_steering");
+        let placement = fallback.rig.steering_placement;
+        assert_eq!(placement.position, [0.2, 0.9, -0.3]);
+        assert!((placement.scale - 1.25).abs() < 1e-5);
+        assert!(placement.rotation_deg[0].abs() < 1e-4);
+        assert!((placement.rotation_deg[1] - 0.5_f32.to_degrees()).abs() < 1e-3);
+        assert!(placement.rotation_deg[2].abs() < 1e-4);
+        assert_mat4_close(
+            fallback.rig.steering_local,
+            node_matrix(visual.steering_wheel.as_ref().expect("node")),
+        );
+        assert_mat4_close(scene.meshes[index].model, fallback.rig.steering_local);
+
+        let calibration = SteeringWheelCalibration {
+            position: [-0.35, 0.82, -0.18],
+            rotation_deg: [10.0, 90.0, 20.0],
+            scale: 0.8,
+        };
+        let mut scene = empty_concrete_scene(Vec::new());
+        let override_build = build_car(
+            &mut scene,
+            &visual,
+            0,
+            Mat4::IDENTITY,
+            [0.5, 0.2, 0.1],
+            "calibrated",
+            false,
+            true,
+            true,
+            false,
+            Some(&calibration),
+        )
+        .expect("calibrated car builds");
+        assert_eq!(
+            override_build.rig.steering_placement,
+            SteeringWheelPlacement::from_calibration(&calibration)
+        );
+        assert!(override_build.rig.steering_mesh_index.is_some());
+        let expected_local = SteeringWheelPlacement::from_calibration(&calibration).matrix();
+        assert_mat4_close(override_build.rig.steering_local, expected_local);
+    }
+
+    #[test]
+    fn car_without_steering_wheel_mesh_has_no_steering_rig() {
+        let mut visual = test_car_visual();
+        visual.steering_wheel = Some(test_node([0.1, 0.2, 0.3]));
+        let calibration = SteeringWheelCalibration {
+            position: [-0.35, 0.82, -0.18],
+            rotation_deg: [0.0, 90.0, 0.0],
+            scale: 1.0,
+        };
+        let mut scene = empty_concrete_scene(Vec::new());
+        let built = build_car(
+            &mut scene,
+            &visual,
+            0,
+            Mat4::IDENTITY,
+            [0.5, 0.2, 0.1],
+            "nowheel",
+            false,
+            true,
+            true,
+            false,
+            Some(&calibration),
+        )
+        .expect("car without wheel mesh still builds");
+        assert!(built.rig.steering_mesh_index.is_none());
     }
 
     fn paint_texture(paint_texels: usize, total: usize) -> SceneTexture {

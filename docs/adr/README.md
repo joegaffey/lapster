@@ -64,3 +64,5 @@ Use `template.md`. Name files `NNNN-kebab-title.md` with a sequential number.
 | [0030](0030-multiplayer-contact-kinematic-proxies.md) | Multiplayer car contact with local collidable kinematic proxies | Accepted |
 | [0031](0031-multiplayer-races.md) | Multiplayer races: ready vote, lifecycle, and client-ranked standings | Accepted |
 | [0032](0032-unified-track-start-grid.md) | Unified track start grid and drift race data | Accepted |
+| [0033](0033-car-calibration-metadata.md) | Per-car visual calibration metadata | Accepted |
+| [0034](0034-steering-wheel-placement-calibration.md) | Steering wheel placement calibration | Accepted |

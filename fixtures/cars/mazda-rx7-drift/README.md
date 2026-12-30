@@ -28,6 +28,10 @@ Rebuild the pack:
 cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima --id mazda-rx7-drift --setup fixtures/cars/mazda-rx7/drift-setup.json --livery drift --category drift
 ```
 
+The rebuild also embeds the shared sports steering wheel mesh (`steering_wheel`), vertex-coloured
+from the source materials using the single `imported_steering_wheel` material at the default
+car-local placement.
+
 The source GLB has no baked texture atlas, so the no-texture bake merges the body's material
 groups into a single `body` mesh. The renderer therefore builds its synthetic cockpit for the
 drift pack — dashboard, brake/reverse lights, and the stock dial layout — exactly as it does for

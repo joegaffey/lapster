@@ -22,7 +22,9 @@ sponsored by Ford; any resemblance to a Ford Escort is nominal only.
 - `setup.json`: race-tuned `lapster/setup@1` `CarTuning` override.
 - `calibration.json`: per-car `CarCalibration` visual overrides exported by the
   Car Calibration tool and baked into the pack manifest.
-- `skort.sima`: baked pack used by the garage and drive fixtures.
+- `skort.sima`: baked pack used by the garage and drive fixtures. Includes
+  the shared sports steering wheel mesh (`steering_wheel`) as one vertex-coloured
+  mesh using the single `imported_steering_wheel` material.
 
 ## Scale
 
@@ -89,6 +91,10 @@ heuristics:
 - `collision_box`: planar XZ `half_width`, `half_length`, `center_x`, and
   `center_z`; this is the effective box directly and replaces the visual
   AABB + skin fallback.
+- `steering_wheel`: optional car-local `position`, `rotation_deg` (XYZ
+  degrees applied `Rz * Ry * Rx`), and uniform `scale` (default `1.0`) for
+  the shared wheel mesh. When omitted, the baked pack uses a fallback
+  placement derived from the cockpit eye or car bounds and wheelbase.
 
 ## Rebuild
 

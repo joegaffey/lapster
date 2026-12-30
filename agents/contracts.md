@@ -38,14 +38,18 @@ setup dialog mirror is `web/src/ui/car-setup.ts`.
 
 `AssetManifest.calibration` is an additive optional JSON field carrying per-car
 visual overrides (`CarCalibration`: optional `cockpit_camera`,
-`bonnet_camera`, `dash`, and `collision_box` values). It is omitted when
-absent, so legacy packs keep existing heuristic defaults and `SCHEMA_VERSION`
-does not change. Explicit calibration wins over cockpit/bonnet shot, dial, and
-collision-box heuristics; a calibrated collision box is the effective box with
-no extra skin. The canonical source is `crates/sim-types/src/asset.rs`; the
-mirror is `web/src/assets/types.ts`. The dev-only Car Calibration tool exports
-the same JSON and `bake-glb --calibration <file>` folds it into the pack and
-`source_hash`. See ADR-0033.
+`bonnet_camera`, `dash`, `collision_box`, and `steering_wheel` values). It is
+omitted when absent, so legacy packs keep existing heuristic defaults and
+`SCHEMA_VERSION` does not change. Explicit calibration wins over cockpit/bonnet
+shot, dial, collision-box, and steering-wheel fallbacks; a calibrated collision
+box is the effective box with no extra skin. `steering_wheel` carries car-local
+`position`, `rotation_deg` (XYZ euler degrees, Rz*Ry*Rx), and uniform `scale`
+(default 1.0) for the shared wheel mesh embedded in every car pack; its plane
+is local XY, facing +Z, and steering spins about model-local Z. The canonical
+source is `crates/sim-types/src/asset.rs`; the mirror is
+`web/src/assets/types.ts`. The dev-only Car Calibration tool exports the same
+JSON and `bake-glb --calibration <file>` folds it into the pack and
+`source_hash`. See ADR-0033 and ADR-0034.
 
 ## Rules
 

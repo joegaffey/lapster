@@ -30,18 +30,21 @@ owners. Lapster does not imply manufacturer affiliation.
 
 ## Pack
 
-- SHA-256: `b1ac25f657fc19a93087c3dbe3751e748f673837e74e9a3921df3e645063a777`
+- SHA-256: `18957fb9d2b2f81b75e7c467b85c3f76b47c3ca8b238e1bfa372a8efffebee5b`
 - ID: `sc-deckard-conejo`
 - Schema: 4
-- 11,352 vertices, 13,058 triangles, 4 materials, 3 textures, 7 draw calls.
+- 13,360 vertices, 17,926 triangles, 5 materials, 3 textures, 8 draw calls.
 - Textured body + interior, glass, four donor wheels, brake/reverse lamp meshes.
+- Includes the shared sports steering wheel mesh (`steering_wheel`),
+  vertex-coloured from the source materials using the single
+  `imported_steering_wheel` material at the default car-local placement.
 - Body/interior are split so cockpit mode can use the interior material without
   exterior outlines.
 - Source XML mapped into runtime physics: 1,700 kg, 0.30 m CG height, 52/48 weight
   distribution, 6.2 L V8 with a 21-point torque curve, six-speed RWD gearbox with
   3.8 final drive, source steering lock, brake pressure/areas, spring/damper rates,
   anti-roll bars, tire mu, and aerodynamic coefficients.
-- 2.73 m wheelbase, 1.62 m track; 6,427,032 bytes.
+- 2.73 m wheelbase, 1.62 m track; 6,573,976 bytes.
 
 ## Rebuild
 

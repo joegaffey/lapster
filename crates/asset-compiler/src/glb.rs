@@ -1,14 +1,15 @@
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::image::Format;
 use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
 use sim_types::{
-    Aabb, AeroSpec, BrakeSpec, CarPhysics, CarVisual, DriveLayout, EngineSpec, MaterialRef,
-    MeshBuffers, MeshRef, NodeTransform, PacejkaCoefficients, SteeringSpec, SuspensionSpec,
-    TextureRef, TireSpec, TorquePoint, WheelPhysics, WheelVisual,
+    Aabb, AeroSpec, BrakeSpec, CarCalibration, CarPhysics, CarVisual, DriveLayout, EngineSpec,
+    MaterialRef, MeshBuffers, MeshRef, NodeTransform, PacejkaCoefficients, SteeringSpec,
+    SteeringWheelCalibration, SuspensionSpec, TextureRef, TireSpec, TorquePoint, WheelPhysics,
+    WheelVisual,
 };
 
 use crate::mesh::{bounds, merge_bounds};
@@ -439,6 +440,169 @@ pub fn import_car_with_textures_scaled(
     })
 }
 
+const SHARED_STEERING_WHEEL_GLB: &[u8] =
+    include_bytes!("../../../fixtures/steering-wheels/sport_steering_wheel.glb");
+
+/// Convert authored steering wheel calibration into a car-local node transform.
+///
+/// `rotation_deg` is XYZ Euler in degrees applied X then Y then Z (`Rz * Ry *
+/// Rx`), and `scale` is uniform.
+pub fn steering_wheel_transform(calibration: &SteeringWheelCalibration) -> NodeTransform {
+    let [rx, ry, rz] = calibration.rotation_deg.map(f32::to_radians);
+    let rotation =
+        Quat::from_rotation_z(rz) * Quat::from_rotation_y(ry) * Quat::from_rotation_x(rx);
+    let [x, y, z] = calibration.position;
+    let scale = calibration.scale;
+    NodeTransform {
+        translation: [x, y, z],
+        rotation_xyzw: rotation.to_array(),
+        scale: [scale, scale, scale],
+    }
+}
+
+/// Fallback steering wheel placement derived from the cockpit eye (when
+/// calibrated) or the imported car bounds and wheelbase.
+///
+/// The driver sits on the left (negative X) and the wheel is placed ahead of
+/// the driver along -Z, below the eye line, tilted back about X so the top of
+/// the rim leans toward the windscreen. Scale stays real-world 1.0 because the
+/// shared wheel GLB is modelled at real scale regardless of car import scale.
+fn default_steering_wheel_transform(
+    bounds: Aabb,
+    wheels: &[WheelVisual; 4],
+    calibration: Option<&CarCalibration>,
+) -> NodeTransform {
+    let width = (bounds.max[0] - bounds.min[0]).abs();
+    let height = (bounds.max[1] - bounds.min[1]).abs();
+    let length = (bounds.max[2] - bounds.min[2]).abs();
+    let center_x = (bounds.min[0] + bounds.max[0]) * 0.5;
+    let center_z = (bounds.min[2] + bounds.max[2]) * 0.5;
+    let wheel_z = |front: bool| {
+        let mut sum = 0.0f32;
+        let mut count = 0u32;
+        for wheel in wheels.iter().filter(|wheel| wheel.is_front == front) {
+            sum += wheel.transform.translation[2];
+            count += 1;
+        }
+        if count == 0 {
+            center_z
+        } else {
+            sum / count as f32
+        }
+    };
+    let front_z = wheel_z(true);
+    let rear_z = wheel_z(false);
+    let wheelbase = rear_z - front_z;
+    let eye = calibration
+        .and_then(|calibration| calibration.cockpit_camera)
+        .map(|shot| shot.eye);
+    let mut position = match eye {
+        Some(eye) => [eye[0], eye[1] - 0.22, eye[2] - 0.42],
+        None => {
+            let x = center_x - 0.18 * width;
+            let y = bounds.min[1] + 0.68 * height;
+            let z = if wheelbase > 0.1 {
+                front_z + 0.30 * wheelbase
+            } else {
+                center_z - 0.12 * length
+            };
+            [x, y, z]
+        }
+    };
+    let clamp = |value: f32, min: f32, max: f32| {
+        if max - min > 1e-3 {
+            value.clamp(min, max)
+        } else {
+            (min + max) * 0.5
+        }
+    };
+    position = [
+        clamp(position[0], bounds.min[0], bounds.max[0]),
+        clamp(position[1], bounds.min[1], bounds.max[1]),
+        clamp(position[2], bounds.min[2], bounds.max[2]),
+    ];
+    let tilt = Quat::from_rotation_x((-18.0f32).to_radians());
+    NodeTransform {
+        translation: position,
+        rotation_xyzw: tilt.to_array(),
+        scale: [1.0, 1.0, 1.0],
+    }
+}
+
+/// Embed the shared sports steering wheel mesh into a baked car visual.
+///
+/// The source GLB materials are merged into one vertex-coloured mesh using a
+/// single `imported_steering_wheel` material; the source leather image is only
+/// an `EXT_materials_bump` bump map and is not imported as a base-colour
+/// texture. Explicit `calibration.steering_wheel` wins; otherwise a derived
+/// fallback placement is stored on `CarVisual`.
+pub fn attach_shared_steering_wheel(
+    visual: &mut CarVisual,
+    bounds: Aabb,
+    calibration: Option<&CarCalibration>,
+) -> Result<()> {
+    let placement = match calibration.and_then(|calibration| calibration.steering_wheel) {
+        Some(steering) => steering_wheel_transform(&steering),
+        None => default_steering_wheel_transform(bounds, &visual.wheels, calibration),
+    };
+    visual.steering_wheel = Some(placement);
+    if visual
+        .meshes
+        .iter()
+        .any(|mesh| mesh.name == "steering_wheel")
+    {
+        return Ok(());
+    }
+    let (document, buffers, images) = gltf::import_slice(SHARED_STEERING_WHEEL_GLB)
+        .context("failed to import shared steering wheel GLB")?;
+    let scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+        .context("shared steering wheel GLB has no scene")?;
+    let mut wheel_mesh = empty_mesh();
+    let mut stack = scene
+        .nodes()
+        .map(|node| (node, Mat4::IDENTITY))
+        .collect::<Vec<_>>();
+    while let Some((node, parent)) = stack.pop() {
+        let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+        let world = parent * local;
+        if let Some(mesh) = node.mesh() {
+            for primitive in mesh.primitives() {
+                append_primitive(
+                    &mut wheel_mesh,
+                    &primitive,
+                    &buffers,
+                    &images,
+                    world,
+                    None,
+                    None,
+                )?;
+            }
+        }
+        for child in node.children() {
+            stack.push((child, world));
+        }
+    }
+    if wheel_mesh.positions.is_empty() || wheel_mesh.indices.is_empty() {
+        bail!("shared steering wheel GLB has no geometry");
+    }
+    let material = visual.materials.len() as u16;
+    visual.materials.push(MaterialRef {
+        name: String::from("imported_steering_wheel"),
+        base_color: [1.0, 1.0, 1.0, 1.0],
+        metallic: 0.0,
+        roughness: 0.6,
+        base_color_texture: None,
+        outline: false,
+    });
+    visual
+        .meshes
+        .push(mesh_ref("steering_wheel", &wheel_mesh, material));
+    visual.mesh_buffers.push(wheel_mesh);
+    Ok(())
+}
+
 /// Resolve a wheel's pivot. Most exporters place the wheel node's origin at the
 /// hub, but mesh-at-origin exporters (e.g. the Car Model Workbench) bake the
 /// hub offset into the vertex positions and leave the node transform identity.
@@ -838,5 +1002,51 @@ fn default_tire() -> TireSpec {
         peak_slip_ratio: 0.12,
         peak_slip_angle: 0.12,
         friction_scale: 1.0,
+    }
+}
+
+#[cfg(test)]
+mod steering_wheel_tests {
+    use super::*;
+
+    fn wheel(name: &str, translation: [f32; 3], is_front: bool, is_left: bool) -> WheelVisual {
+        WheelVisual {
+            name: name.to_string(),
+            mesh: 0,
+            transform: NodeTransform {
+                translation,
+                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 1.0, 1.0],
+            },
+            radius: 0.3,
+            width: 0.25,
+            is_front,
+            is_left,
+        }
+    }
+
+    #[test]
+    fn default_placement_uses_wheel_flags_not_array_order() {
+        let bounds = Aabb {
+            min: [-0.9, 0.0, -2.0],
+            max: [0.9, 1.2, 2.0],
+        };
+        let ordered = [
+            wheel("FL", [-0.8, 0.3, -1.2], true, true),
+            wheel("FR", [0.8, 0.3, -1.2], true, false),
+            wheel("RL", [-0.8, 0.3, 1.2], false, true),
+            wheel("RR", [0.8, 0.3, 1.2], false, false),
+        ];
+        let shuffled = [
+            wheel("RR", [0.8, 0.3, 1.2], false, false),
+            wheel("FL", [-0.8, 0.3, -1.2], true, true),
+            wheel("RL", [-0.8, 0.3, 1.2], false, true),
+            wheel("FR", [0.8, 0.3, -1.2], true, false),
+        ];
+        let first = default_steering_wheel_transform(bounds, &ordered, None);
+        let second = default_steering_wheel_transform(bounds, &shuffled, None);
+        assert_eq!(first.translation, second.translation);
+        assert_eq!(first.rotation_xyzw, second.rotation_xyzw);
+        assert_eq!(first.scale, second.scale);
     }
 }

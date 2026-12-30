@@ -445,6 +445,13 @@ pub struct CarCalibration {
     pub dash: Option<DashCalibration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision_box: Option<CollisionBoxCalibration>,
+    /// Car-local placement of the shared cockpit steering wheel mesh.
+    ///
+    /// Every car pack baked by the asset compiler embeds the shared steering
+    /// wheel mesh. This optional additive field positions it per car; absent
+    /// values fall back to the pack visual's steering wheel transform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering_wheel: Option<SteeringWheelCalibration>,
 }
 
 /// Car-local camera shot in metres with a vertical FOV in radians.
@@ -506,6 +513,35 @@ pub struct CollisionBoxCalibration {
     pub center_z: f32,
 }
 
+/// Car-local steering wheel placement.
+///
+/// `position` is the wheel centre in car-local metres. `rotation_deg` is the
+/// car-local orientation in degrees, applied X then Y then Z (`Rz * Ry * Rx`);
+/// the shared wheel model faces +Z with the wheel plane in local XY. `scale`
+/// is a uniform factor and defaults to `1.0` when omitted.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    SerdeSerialize,
+    SerdeDeserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
+#[archive(check_bytes)]
+pub struct SteeringWheelCalibration {
+    pub position: [f32; 3],
+    pub rotation_deg: [f32; 3],
+    #[serde(default = "default_steering_wheel_scale")]
+    pub scale: f32,
+}
+
+fn default_steering_wheel_scale() -> f32 {
+    1.0
+}
+
 impl CarCalibration {
     pub fn is_valid(&self) -> bool {
         fn finite3(value: &[f32; 3]) -> bool {
@@ -532,7 +568,13 @@ impl CarCalibration {
             .as_ref()
             .is_none_or(|dash| finite3(&dash.speed) && finite3(&dash.rpm) && finite3(&dash.gear));
         let box_ok = self.collision_box.as_ref().is_none_or(box_valid);
-        cameras_valid && dash_valid && box_ok
+        let steering_valid = self.steering_wheel.as_ref().is_none_or(|steering| {
+            finite3(&steering.position)
+                && finite3(&steering.rotation_deg)
+                && steering.scale.is_finite()
+                && steering.scale > 0.0
+        });
+        cameras_valid && dash_valid && box_ok && steering_valid
     }
 }
 
@@ -1456,6 +1498,11 @@ mod tests {
                 center_x: 0.0,
                 center_z: 0.1,
             }),
+            steering_wheel: Some(SteeringWheelCalibration {
+                position: [-0.35, 0.82, -0.18],
+                rotation_deg: [0.0, 90.0, 0.0],
+                scale: 1.0,
+            }),
         };
         manifest.calibration = Some(calibration.clone());
         let value = serde_json::to_value(&manifest).expect("serialize manifest");
@@ -1464,7 +1511,7 @@ mod tests {
         assert_eq!(decoded.calibration, Some(calibration));
         assert_eq!(decoded.validate(), Ok(()));
 
-        let mut invalid = manifest;
+        let mut invalid = manifest.clone();
         invalid
             .calibration
             .as_mut()
@@ -1474,6 +1521,34 @@ mod tests {
             .expect("collision box")
             .half_width = 0.0;
         assert_eq!(invalid.validate(), Err(ManifestError::InvalidCalibration));
+
+        let mut invalid_steering = manifest.clone();
+        invalid_steering
+            .calibration
+            .as_mut()
+            .expect("calibration")
+            .steering_wheel
+            .as_mut()
+            .expect("steering wheel")
+            .scale = 0.0;
+        assert_eq!(
+            invalid_steering.validate(),
+            Err(ManifestError::InvalidCalibration)
+        );
+
+        let mut json_value =
+            serde_json::to_value(manifest.calibration.as_ref().expect("calibration"))
+                .expect("serialize calibration");
+        let steering = json_value
+            .get_mut("steering_wheel")
+            .expect("steering wheel json")
+            .as_object_mut()
+            .expect("steering wheel object");
+        assert!(steering.contains_key("rotation_deg"));
+        steering.remove("scale");
+        let defaulted: CarCalibration =
+            serde_json::from_value(json_value).expect("decode default steering scale");
+        assert_eq!(defaulted.steering_wheel.expect("steering wheel").scale, 1.0);
     }
 
     #[test]

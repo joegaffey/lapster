@@ -78,12 +78,26 @@ export interface CollisionBoxCalibration {
   center_z: number;
 }
 
+/**
+ * Car-local steering wheel placement.
+ * `position` is the wheel centre in metres; `rotation_deg` is XYZ euler
+ * orientation in degrees (applied X then Y then Z, Rz * Ry * Rx); the shared
+ * wheel model faces +Z with its plane in local XY. `scale` is uniform and
+ * defaults to 1.0 when omitted.
+ */
+export interface SteeringWheelCalibration {
+  position: [number, number, number];
+  rotation_deg: [number, number, number];
+  scale?: number;
+}
+
 /** Optional per-car visual calibration overrides baked into the manifest. */
 export interface CarCalibration {
   cockpit_camera?: CameraShotCalibration;
   bonnet_camera?: CameraShotCalibration;
   dash?: DashCalibration;
   collision_box?: CollisionBoxCalibration;
+  steering_wheel?: SteeringWheelCalibration;
 }
 
 export interface AssetManifest {

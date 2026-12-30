@@ -2012,6 +2012,7 @@ mod tests {
                 center_x: 0.11,
                 center_z: -0.07,
             }),
+            steering_wheel: None,
         };
         let bytes = car_pack_with_calibration(bounds, Some(calibration));
         let setup = car_setup_from_pack(&bytes).expect("car setup");

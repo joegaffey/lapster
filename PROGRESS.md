@@ -1,11 +1,36 @@
 # Project Progress
 
-Last updated: 2026-12-18
-Current phase: **Skort source dashboard model refresh (feat/skort-dashboard); ready for dev**
+Last updated: 2026-12-30
+Current phase: **Steering wheel placement in workshop, cockpit, and VR (feat/steering-wheel-calibration)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Steering wheel placement calibration (2026-12-30)
+
+- Accepted ADR-0034: additive optional `CarCalibration.steering_wheel`
+  (`position` car-local metres, `rotation_deg` XYZ euler degrees applied
+  X then Y then Z, uniform `scale` defaulting to 1.0). Wheel plane is model
+  local XY facing +Z; steering spins about model-local Z before placement.
+- Extracted the shared sports steering wheel model to
+  `fixtures/steering-wheels/sport_steering_wheel.glb`. `asset-compiler` now
+  embeds it into every car pack (GLB and Speed Dreams bake paths) as a single
+  vertex-coloured `steering_wheel` mesh (`imported_steering_wheel` material),
+  with `CarVisual.steering_wheel` holding the calibration placement or a
+  derived car-local fallback. The source bump-only leather image is not
+  imported. All car fixture packs rebuilt.
+- `sim-render` resolves `steering_wheel`, applies calibration over the baked
+  fallback, spins about local Z in flat and XR update paths, shows the wheel in
+  cockpit/interior/XR views and hides it in exterior views, and exposes
+  `steering_wheel()` / `set_steering_wheel()` live placement APIs.
+- Car Calibration tool gained a Steering wheel section (position, rotation,
+  scale) with live preview, validation, and snake_case `steering_wheel` export
+  in `calibration.json`.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 203;
+  full viewer 161 passed / 1 skipped with the two known local SwiftShader
+  screenshot diffs (`garage-viewer`, `track-viewer`); WebGL2 fallback 2 pass;
+  Drive XR 7 pass.
 
 ## Skort source dashboard model refresh (2026-12-18)
 

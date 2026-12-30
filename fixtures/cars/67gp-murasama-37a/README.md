@@ -25,14 +25,17 @@ Murasama and related marks belong to their respective owners. Lapster does not i
 
 ## Pack
 
-- SHA-256: `866a7b4c859c82180b1e5341146452da6313d0bee3cf5ec19c56780fa206f93d`
-- Byte size: 3,361,216 bytes.
+- SHA-256: `08ef2bcd7bda0902580513600994ca98376f3404db3a244048cbc9cc8aeb0ff7`
+- Byte size: 3,468,992 bytes.
 - ID: `67gp-murasama-37a`
 - Schema: 4
-- 11,448 vertices, 19,355 triangles, 4 materials,
-  3 textures, 7 draw calls, 7 meshes.
+- 13,456 vertices, 20,959 triangles, 5 materials,
+  3 textures, 8 draw calls, 8 meshes.
 - Textured body, glass, and a single wheel model reused at all four corners.
   Body glass nodes use the shared transparent `Glass` material.
+- Includes the shared sports steering wheel mesh (`steering_wheel`),
+  vertex-coloured from the source materials using the single
+  `imported_steering_wheel` material at the default car-local placement.
 - Source XML mapped into runtime physics: 690 kg, 0.245 m CG height, 41/59 weight distribution, 42-point torque curve (1,000 rpm idle, 10,000 rpm redline), five-speed RWD gearbox (3.50 / 2.40 / 1.795 / 1.224 / 0.97) with a 3.73 final drive, 30° steering lock, 35/19 kN/m spring rates, 30/5 kN/m anti-roll bars, 0.53 brake bias, tire mu 1.2, and aerodynamic coefficients.
 - 2.72 m wheelbase, 1.50 m front track, and
   1.46 m rear track. Front/rear wheel radii are

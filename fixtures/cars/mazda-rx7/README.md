@@ -46,6 +46,10 @@ vertex colours, and applies an FD3S rear-wheel-drive physics baseline.
 
 ## Geometry
 
-- 35,132 vertices, 18,322 triangles, 6 draw calls.
-- Body: 4,898 triangles; wheels: 4 × 3,294; exhaust: 248.
-- No steering wheel or interior.
+- 37,140 vertices, 19,926 triangles, 4 materials, 0 textures, 7 draw calls.
+- Body: 4,898 triangles; wheels: 4 × 3,294; exhaust: 248; shared steering
+  wheel: 1,604 triangles.
+- Includes the shared sports steering wheel mesh (`steering_wheel`),
+  vertex-coloured from the source materials using the single
+  `imported_steering_wheel` material at the default car-local placement; no
+  bespoke interior geometry.

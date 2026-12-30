@@ -5,8 +5,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::json;
 use sim_types::{
-    AssetManifest, CarVisual, MeshBuffers, MeshRef, TextureRef, TrackCollision, TrackMetadata,
-    TrackVisual,
+    AssetManifest, CarVisual, MeshBuffers, MeshRef, NodeTransform, SteeringWheelCalibration,
+    TextureRef, TrackCollision, TrackMetadata, TrackVisual,
 };
 
 use crate::camera::Camera;
@@ -140,6 +140,85 @@ pub struct CockpitGearSegment {
     pub gear: i32,
 }
 
+/// Car-local placement of the shared cockpit steering wheel mesh.
+///
+/// `position` is in metres, `rotation_deg` is XYZ euler degrees applied
+/// `Rz * Ry * Rx`, and `scale` is uniform. The wheel model's plane is local XY
+/// with the column along +Z, so steering spins about local Z before placement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SteeringWheelPlacement {
+    pub position: [f32; 3],
+    pub rotation_deg: [f32; 3],
+    pub scale: f32,
+}
+
+impl SteeringWheelPlacement {
+    pub const IDENTITY: Self = Self {
+        position: [0.0; 3],
+        rotation_deg: [0.0; 3],
+        scale: 1.0,
+    };
+
+    pub fn matrix(self) -> Mat4 {
+        let [rx, ry, rz] = self.rotation_deg;
+        let rotation = Quat::from_rotation_z(rz.to_radians())
+            * Quat::from_rotation_y(ry.to_radians())
+            * Quat::from_rotation_x(rx.to_radians());
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(self.scale),
+            rotation,
+            Vec3::from_array(self.position),
+        )
+    }
+
+    pub fn from_calibration(calibration: &SteeringWheelCalibration) -> Self {
+        Self {
+            position: calibration.position,
+            rotation_deg: calibration.rotation_deg,
+            scale: calibration.scale,
+        }
+    }
+
+    /// Decompose a baked `CarVisual.steering_wheel` fallback node transform.
+    pub fn from_node_transform(node: &NodeTransform) -> Self {
+        let rotation = Quat::from_xyzw(
+            node.rotation_xyzw[0],
+            node.rotation_xyzw[1],
+            node.rotation_xyzw[2],
+            node.rotation_xyzw[3],
+        );
+        let rotation = if rotation.length_squared() > 1e-8 {
+            rotation.normalize()
+        } else {
+            Quat::IDENTITY
+        };
+        let (z, y, x) = rotation.to_euler(glam::EulerRot::ZYX);
+        let mut scale = Vec3::from_array(node.scale);
+        if scale.x.abs() < 1e-8 || scale.y.abs() < 1e-8 || scale.z.abs() < 1e-8 {
+            scale = Vec3::ONE;
+        }
+        Self {
+            position: node.translation,
+            rotation_deg: [x.to_degrees(), y.to_degrees(), z.to_degrees()],
+            scale: scale.x,
+        }
+    }
+
+    /// Explicit manifest calibration wins over the baked visual node fallback.
+    pub fn from_sources(
+        calibration: Option<&SteeringWheelCalibration>,
+        node: Option<&NodeTransform>,
+    ) -> Self {
+        if let Some(calibration) = calibration {
+            Self::from_calibration(calibration)
+        } else if let Some(node) = node {
+            Self::from_node_transform(node)
+        } else {
+            Self::IDENTITY
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CarRig {
     pub body_mesh_index: usize,
@@ -158,6 +237,7 @@ pub struct CarRig {
     pub wheels: Vec<RigWheel>,
     pub steering_mesh_index: Option<usize>,
     pub steering_local: Mat4,
+    pub steering_placement: SteeringWheelPlacement,
     pub decal_mesh_index: Option<usize>,
     pub decal_width: f32,
     pub decal_length: f32,
@@ -286,6 +366,7 @@ impl Scene {
             true,
             false,
             false,
+            None,
         )?;
         scene.style_car_transform = Some(transform);
         scene.style_car_bounds = Some(built.bounds);

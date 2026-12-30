@@ -25,14 +25,17 @@ Kuiper and related marks belong to their respective owners. Lapster does not imp
 
 ## Pack
 
-- SHA-256: `eec94fc1d6b2b6278d58e250d948e7424430b90d7969c17a7559bdd4d7e18b82`
-- Byte size: 5,291,652 bytes.
+- SHA-256: `bb54a8394d9bdfc2f81deb65318ff1c89e295caf128d6acbf9b1666b56f922b4`
+- Byte size: 5,399,420 bytes.
 - ID: `67gp-kuiper-t81`
 - Schema: 4
-- 8,291 vertices, 19,114 triangles, 3 materials,
-  2 textures, 6 draw calls, 6 meshes.
+- 10,299 vertices, 18,662 triangles, 4 materials,
+  2 textures, 7 draw calls, 7 meshes.
 - Textured body, glass, and a single wheel model reused at all four corners.
   Body glass nodes use the shared transparent `Glass` material.
+- Includes the shared sports steering wheel mesh (`steering_wheel`),
+  vertex-coloured from the source materials using the single
+  `imported_steering_wheel` material at the default car-local placement.
 - Source XML mapped into runtime physics: 690 kg, 0.225 m CG height, 42/58 weight distribution, 42-point torque curve (1,000 rpm idle, 10,000 rpm redline), five-speed RWD gearbox (2.66 / 1.78 / 1.35 / 1.01 / 0.87) with a 3.73 final drive, 30° steering lock, 35/19 kN/m spring rates, 30/10 kN/m anti-roll bars, 0.56 brake bias, tire mu 1.2, and aerodynamic coefficients.
 - 2.48 m wheelbase, 1.46 m front track, and
   1.48 m rear track. Front/rear wheel radii are
