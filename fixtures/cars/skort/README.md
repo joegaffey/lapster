@@ -91,10 +91,11 @@ heuristics:
 - `collision_box`: planar XZ `half_width`, `half_length`, `center_x`, and
   `center_z`; this is the effective box directly and replaces the visual
   AABB + skin fallback.
-- `steering_wheel`: optional car-local `position`, `rotation_deg` (XYZ
-  degrees applied `Rz * Ry * Rx`), and uniform `scale` (default `1.0`) for
-  the shared wheel mesh. When omitted, the baked pack uses a fallback
-  placement derived from the cockpit eye or car bounds and wheelbase.
+- `steering_wheel`: car-local `position`, `rotation_deg` (XYZ degrees applied
+  `Rz * Ry * Rx`), and uniform `scale` for the shared wheel mesh. Skort is
+  calibrated at `[-0.35, 0.87, -0.16]` m, rotation `[-18, 0, 0]` degrees, and
+  uniform scale `0.84`. When omitted, the baked pack falls back to the
+  cockpit-eye placement heuristic.
 
 ## Rebuild
 

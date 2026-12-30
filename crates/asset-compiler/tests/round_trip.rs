@@ -817,6 +817,35 @@ fn checked_in_car_fixtures_include_steering_wheels() {
                 .all(|value| value.is_finite() && *value > 0.0),
             "{relative} steering wheel scale must be positive"
         );
+        if relative.contains("/67gp-") {
+            if let Some(calibrated) = pack
+                .manifest()
+                .calibration
+                .as_ref()
+                .and_then(|calibration| calibration.steering_wheel)
+            {
+                assert_eq!(placement.translation, calibrated.position);
+                assert_eq!(placement.scale, [calibrated.scale; 3]);
+            } else {
+                assert!(
+                    (placement.translation[1] - 0.545).abs() < 1e-4,
+                    "{relative} GP67 wheel should sit at y=0.545"
+                );
+                assert!(
+                    (placement.translation[2] - (-0.18)).abs() < 1e-4,
+                    "{relative} GP67 wheel should sit at z=-0.18 between dash and driver"
+                );
+                assert!(
+                    placement.translation[2] > -0.32 && placement.translation[2] < 0.16,
+                    "{relative} GP67 wheel should be between the dash plane and driver eye"
+                );
+                assert_eq!(
+                    placement.scale,
+                    [0.9, 0.9, 0.9],
+                    "{relative} GP67 wheel should be scaled to 0.9"
+                );
+            }
+        }
         if !relative.contains("/minimal/") {
             let wheel_material = &visual.materials[visual.meshes[wheel_index].material as usize];
             assert_eq!(

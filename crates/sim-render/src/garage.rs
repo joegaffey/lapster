@@ -442,7 +442,7 @@ fn add_concrete_car(
         prefix,
         paintable,
         false,
-        true,
+        false,
         car.physics.mass < 900.0,
         car.manifest
             .calibration
@@ -1558,7 +1558,7 @@ pub(crate) fn build_car(
     let has_source_dashboard = mesh_index_by_name(car_visual, "body_dashboard").is_some();
     let synthetic_cockpit = cockpit_gauges && brake_lights && !has_interior;
     let cockpit_dials = select_cockpit_dials(open_wheel, has_interior);
-    let has_cockpit_gauges = synthetic_cockpit || has_interior;
+    let has_cockpit_gauges = cockpit_gauges && (synthetic_cockpit || has_interior);
     let vertex_recolorable = is_recolorable(&body_buffers, textured_body);
     let should_split_rear_lights = brake_lights || (!textured_body && vertex_recolorable);
     let (brake_light_buffers, reverse_light_buffers) = if should_split_rear_lights {
@@ -3425,6 +3425,143 @@ mod tests {
         )
         .expect("car without wheel mesh still builds");
         assert!(built.rig.steering_mesh_index.is_none());
+    }
+
+    fn gp67_cockpit_visual() -> CarVisual {
+        let mut visual = test_car_visual_with_steering_wheel();
+        visual.steering_wheel = Some(test_node([-0.35, 0.82, -0.18]));
+        add_visual_mesh(&mut visual, "body_glass", glass_buffers());
+        add_visual_mesh(&mut visual, "body_interior", dashboard_buffers());
+        add_visual_mesh(&mut visual, "body_dashboard", dashboard_buffers());
+        visual
+    }
+
+    fn assert_no_concrete_cockpit_gauges(scene: &Scene) {
+        for mesh in &scene.meshes {
+            // Source `body_dashboard` is an extra body mesh and stays, and the
+            // steering wheel now also shows in bays; only the synthetic
+            // `{prefix}_dashboard` cowl and dial/needle/cover/gear gauges are
+            // omitted from exterior garage builds.
+            let synthetic_dashboard =
+                mesh.name.ends_with("_dashboard") && !mesh.name.ends_with("_body_dashboard");
+            assert!(
+                !synthetic_dashboard,
+                "exterior garage mesh {} must not be a synthetic dashboard",
+                mesh.name
+            );
+            for forbidden in ["dial_cover", "face_", "needle", "gear_"] {
+                assert!(
+                    !mesh.name.contains(forbidden),
+                    "exterior garage mesh {} must not contain {forbidden}",
+                    mesh.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn concrete_garage_is_exterior_only_for_gp67_cockpit_cars() {
+        let visual = gp67_cockpit_visual();
+        let mut physics = test_car_physics();
+        physics.mass = 700.0;
+        let manifest = test_manifest("gp67-cockpit");
+        let car = GarageCar {
+            physics: &physics,
+            visual: &visual,
+            manifest: &manifest,
+        };
+        let ids = vec!["gp67-cockpit".to_string()];
+
+        let build =
+            build_concrete_garage(&ids, &[Some(car)], 0, &[false]).expect("concrete garage");
+        assert_no_concrete_cockpit_gauges(&build.scene);
+        assert!(build
+            .scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_steering"));
+        assert!(build
+            .scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_body_interior"));
+        assert!(build
+            .scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_body_dashboard"));
+        let rig = build.scene.car_rigs.first().expect("concrete car rig");
+        assert!(rig.steering_mesh_index.is_some());
+        assert_eq!(
+            build.scene.meshes[rig.steering_mesh_index.expect("steering mesh")].name,
+            "bay_0_steering"
+        );
+        assert!(rig.dashboard_mesh_index.is_none());
+        assert!(rig.speedometer_face_mesh_index.is_none());
+        assert!(rig.rpm_face_mesh_index.is_none());
+        assert!(rig.cockpit_covers.is_empty());
+        assert!(rig.cockpit_needles.is_empty());
+        assert!(rig.gear_segments.is_empty());
+
+        let mut physics = test_car_physics();
+        physics.mass = 700.0;
+        let car = GarageCar {
+            physics: &physics,
+            visual: &visual,
+            manifest: &manifest,
+        };
+        let camera = bay_camera(Vec3::ZERO, Quat::IDENTITY);
+        let (scene, _bay) =
+            build_concrete_car_scene(&car, 0, 1, 0, camera, false).expect("concrete car scene");
+        assert_no_concrete_cockpit_gauges(&scene);
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_steering"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_body_interior"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_body_dashboard"));
+    }
+
+    #[test]
+    fn drive_style_cockpit_builds_keep_steering_wheel_and_interior_gauges() {
+        let visual = gp67_cockpit_visual();
+        let mut scene = empty_concrete_scene(Vec::new());
+        let built = build_car(
+            &mut scene,
+            &visual,
+            0,
+            Mat4::IDENTITY,
+            [0.5, 0.2, 0.1],
+            "drive",
+            false,
+            true,
+            true,
+            true,
+            None,
+        )
+        .expect("drive-style cockpit car builds");
+        assert!(built.rig.steering_mesh_index.is_some());
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "drive_steering"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "drive_body_interior"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "drive_body_dashboard"));
+        assert!(built.rig.rpm_face_mesh_index.is_some());
+        assert!(!built.rig.cockpit_covers.is_empty());
+        assert!(!built.rig.cockpit_needles.is_empty());
     }
 
     fn paint_texture(paint_texels: usize, total: usize) -> SceneTexture {

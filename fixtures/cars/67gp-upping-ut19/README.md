@@ -25,7 +25,7 @@ Upping and related marks belong to their respective owners. Lapster does not imp
 
 ## Pack
 
-- SHA-256: `05332bc722d6871c6ff6f03b41822b0f0579f1bb46cc05e49aaec0c943ee6625`
+- SHA-256: `f65b15dcb0bb86d023b6f938d0ee32d54f578f79993e7bcd0fca2e2079fb96ea`
 - Byte size: 5,366,476 bytes.
 - ID: `67gp-upping-ut19`
 - Schema: 4
@@ -35,7 +35,8 @@ Upping and related marks belong to their respective owners. Lapster does not imp
   Body glass nodes use the shared transparent `Glass` material.
 - Includes the shared sports steering wheel mesh (`steering_wheel`),
   vertex-coloured from the source materials using the single
-  `imported_steering_wheel` material at the default car-local placement.
+  `imported_steering_wheel` material at the default open-wheel car-local
+  placement (75 mm lower, 0.9 scale).
 - Source XML mapped into runtime physics: 640 kg, 0.23 m CG height, 37/63 weight distribution, 37-point torque curve (1,000 rpm idle, 9,000 rpm redline), five-speed RWD gearbox (2.66 / 1.78 / 1.35 / 1.01 / 0.87) with a 3.73 final drive, 30° steering lock, 30/20 kN/m spring rates, 20/5 kN/m anti-roll bars, 0.52 brake bias, tire mu 1.2, and aerodynamic coefficients.
 - 2.60 m wheelbase, 1.50 m front track, and
   1.46 m rear track. Front/rear wheel radii are

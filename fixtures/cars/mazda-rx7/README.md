@@ -19,13 +19,15 @@ import removes the source `Logos` mesh; do not imply Mazda affiliation.
 ## Files
 
 - `mazda-rx7.glb`: source model.
+- `calibration.json`: per-car `CarCalibration` visual overrides exported by the Car
+  Calibration tool and baked into the pack manifest.
 - `mazda-rx7.sima`: baked pack used by the garage and drive demos.
 
 Rebuild the pack:
 
 ```bash
 cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb \
-  --category road
+  --category road --calibration fixtures/cars/mazda-rx7/calibration.json
 ```
 
 The import applies node transforms, rotates the car to `-Z` forward, extracts four wheels,
@@ -51,5 +53,14 @@ vertex colours, and applies an FD3S rear-wheel-drive physics baseline.
   wheel: 1,604 triangles.
 - Includes the shared sports steering wheel mesh (`steering_wheel`),
   vertex-coloured from the source materials using the single
-  `imported_steering_wheel` material at the default car-local placement; no
-  bespoke interior geometry.
+  `imported_steering_wheel` material; its placement is calibrated in
+  `calibration.json`; no bespoke interior geometry.
+
+## Calibration
+
+`calibration.json` is baked into `AssetManifest.calibration` and folded into
+the pack's `source_hash`. It sets the cockpit and bonnet camera shots, keeps the
+synthetic dial offsets at zero, defines the planar XZ collision box
+(`half_width` 0.9167 m, `half_length` 2.1799 m, centre `x` 0.0024 m, `z`
+0.0052 m), and places the shared steering wheel at `[-0.35, 0.85, -0.15]` m
+with `[-18, 0, 0]` degree XYZ rotation and uniform scale `1.0`.

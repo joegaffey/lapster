@@ -35,6 +35,13 @@ and this file before continuing. Detailed history is archived in
   heuristics so the RX7 wheel sits in front of the dials (z=-0.17 vs dial plane
   -0.22); steering spin direction flipped for left turns and ratio raised to
   12x (~850 deg lock-to-lock); affected car fixture packs rebuilt.
+- Per-car calibrations baked for RX7, RX7 drift, Skort, Deckard, Cavallo,
+  Guthrie, Kuiper, Mango, and Murasama; GP67 open-wheel fallback wheel sits
+  between dash and driver at [0, 0.545, -0.18] with 0.9 scale; Speed Dreams
+  build script accepts optional calibration JSON.
+- Garage bays render the steering wheel (calibrated placements visible on
+  GP67) while keeping cockpit gauges/dials hidden in the exterior garage view;
+  Drive/XR still show wheel and gauges in cockpit and hide the wheel outside.
 
 ## Skort source dashboard model refresh (2026-12-18)
 

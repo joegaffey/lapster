@@ -465,8 +465,8 @@ const OPEN_WHEEL_COCKPIT_EYE: [f32; 3] = [0.0, 0.84, 0.16];
 const DEFAULT_COCKPIT_EYE: [f32; 3] = [-0.35, 1.10, 0.25];
 
 /// Cockpit eye shared with the renderer heuristics: explicit calibration
-/// wins, then source interior, then open-wheel light cars, then the tuning
-/// default.
+/// wins, then the open-wheel mass override, then source interior, then the
+/// tuning default.
 fn fallback_cockpit_eye(
     has_interior: bool,
     mass: f32,
@@ -478,10 +478,10 @@ fn fallback_cockpit_eye(
     {
         return eye;
     }
-    if has_interior {
-        INTERIOR_COCKPIT_EYE
-    } else if mass < 900.0 {
+    if mass < 900.0 {
         OPEN_WHEEL_COCKPIT_EYE
+    } else if has_interior {
+        INTERIOR_COCKPIT_EYE
     } else {
         DEFAULT_COCKPIT_EYE
     }
@@ -489,11 +489,12 @@ fn fallback_cockpit_eye(
 
 /// Fallback steering wheel placement derived from the cockpit eye.
 ///
-/// The wheel sits 0.42 m ahead of the eye along -Z (in front of the cockpit
-/// dials), 0.22 m below the eye line, tilted back 18 degrees about X so the
-/// top of the rim leans toward the windscreen. Scale stays real-world 1.0
-/// because the shared wheel GLB is modelled at real scale regardless of car
-/// import scale.
+/// The wheel sits 0.42 m ahead of the eye along -Z (0.34 m for open-wheel
+/// cars so it stays between the dash and driver seat), 0.22 m below the eye
+/// line, tilted back 18 degrees about X so the top of the rim leans toward the
+/// windscreen. Open-wheel cars sit an extra 75 mm lower with a 0.9 scale;
+/// otherwise scale stays real-world 1.0 because the shared wheel GLB is
+/// modelled at real scale regardless of car import scale.
 fn default_steering_wheel_transform(
     bounds: Aabb,
     has_interior: bool,
@@ -501,7 +502,10 @@ fn default_steering_wheel_transform(
     calibration: Option<&CarCalibration>,
 ) -> NodeTransform {
     let eye = fallback_cockpit_eye(has_interior, mass, calibration);
-    let mut position = [eye[0], eye[1] - 0.22, eye[2] - 0.42];
+    let open_wheel = mass < 900.0;
+    let ahead = if open_wheel { 0.34 } else { 0.42 };
+    let drop = if open_wheel { 0.075 } else { 0.0 };
+    let mut position = [eye[0], eye[1] - 0.22 - drop, eye[2] - ahead];
     let clamp = |value: f32, min: f32, max: f32| {
         if max - min > 1e-3 {
             value.clamp(min, max)
@@ -515,10 +519,11 @@ fn default_steering_wheel_transform(
         clamp(position[2], bounds.min[2], bounds.max[2]),
     ];
     let tilt = Quat::from_rotation_x((-18.0f32).to_radians());
+    let scale = if open_wheel { 0.9 } else { 1.0 };
     NodeTransform {
         translation: position,
         rotation_xyzw: tilt.to_array(),
-        scale: [1.0, 1.0, 1.0],
+        scale: [scale, scale, scale],
     }
 }
 
@@ -1015,7 +1020,7 @@ mod steering_wheel_tests {
     }
 
     #[test]
-    fn fallback_eye_prefers_calibration_then_interior_then_open_wheel_then_default() {
+    fn fallback_eye_prefers_calibration_then_open_wheel_then_interior_then_default() {
         let calibration = CarCalibration {
             cockpit_camera: Some(sim_types::CameraShotCalibration {
                 eye: [0.12, 1.02, 0.33],
@@ -1033,11 +1038,15 @@ mod steering_wheel_tests {
         );
         assert_eq!(
             fallback_cockpit_eye(true, 700.0, None),
-            INTERIOR_COCKPIT_EYE
+            OPEN_WHEEL_COCKPIT_EYE
         );
         assert_eq!(
             fallback_cockpit_eye(false, 850.0, None),
             OPEN_WHEEL_COCKPIT_EYE
+        );
+        assert_eq!(
+            fallback_cockpit_eye(true, 1270.0, None),
+            INTERIOR_COCKPIT_EYE
         );
         assert_eq!(
             fallback_cockpit_eye(false, 1270.0, None),
@@ -1059,11 +1068,22 @@ mod steering_wheel_tests {
         );
 
         let open_wheel = default_steering_wheel_transform(bounds(), false, 628.0, None);
-        assert_eq!(open_wheel.translation, [0.0, 0.62, -0.26]);
+        assert_eq!(open_wheel.translation, [0.0, 0.545, -0.18]);
+        assert_eq!(open_wheel.scale, [0.9, 0.9, 0.9]);
+        assert!(
+            open_wheel.translation[2] > -0.32 && open_wheel.translation[2] < 0.16,
+            "GP67 wheel should sit between the dash plane and driver eye"
+        );
         let interior = default_steering_wheel_transform(bounds(), true, 700.0, None);
+        assert_eq!(
+            interior.translation, open_wheel.translation,
+            "open-wheel mass override should win over source interior"
+        );
+        assert_eq!(interior.scale, open_wheel.scale);
+        let interior = default_steering_wheel_transform(bounds(), true, 1270.0, None);
         assert_eq!(interior.translation, [-0.4, 0.88, -0.32]);
+        assert_eq!(interior.scale, [1.0, 1.0, 1.0]);
         assert_eq!(rx7.scale, [1.0, 1.0, 1.0]);
-        assert_eq!(open_wheel.scale, [1.0, 1.0, 1.0]);
     }
 
     #[test]
