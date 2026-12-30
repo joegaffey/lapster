@@ -1357,10 +1357,20 @@ fn cockpit_interior_visible(mode: CameraMode) -> bool {
     mode == CameraMode::Cockpit
 }
 
+/// Steering wheel rotation per unit of road-wheel steer angle (~720-850°
+/// lock-to-lock at a typical max steer angle).
+const STEERING_WHEEL_RATIO: f32 = 12.0;
+
 /// Local-Z steering spin before the car-local placement transform.
+///
+/// Positive `steer_angle` is a left turn (front wheels rotate + about Y), so
+/// the wheel turns counter-clockwise as seen by the driver: a positive +Z spin
+/// in model space moves the top of the wheel to the left.
 fn steering_wheel_model(car_world: Mat4, rig: &CarRig, steer_angle: f32) -> Option<(usize, Mat4)> {
     rig.steering_mesh_index.map(|index| {
-        let model = car_world * rig.steering_local * Mat4::from_rotation_z(-steer_angle * 3.0);
+        let model = car_world
+            * rig.steering_local
+            * Mat4::from_rotation_z(steer_angle * STEERING_WHEEL_RATIO);
         (index, model)
     })
 }
@@ -5610,11 +5620,12 @@ mod tests {
         };
         rig.steering_local = rig.steering_placement.matrix();
 
-        let steer = 0.5_f32;
+        assert_eq!(STEERING_WHEEL_RATIO, 12.0);
+        let steer = 0.1_f32;
         let (index, model) = steering_wheel_model(Mat4::IDENTITY, &rig, steer)
             .expect("rig with steering wheel has a model");
         assert_eq!(index, 7);
-        let expected = rig.steering_local * Mat4::from_rotation_z(-steer * 3.0);
+        let expected = rig.steering_local * Mat4::from_rotation_z(steer * STEERING_WHEEL_RATIO);
         assert_eq!(model, expected);
 
         // A point on the wheel plane (local XY) rotates in-plane; the column
@@ -5626,10 +5637,19 @@ mod tests {
         };
         let (_, spin_only) =
             steering_wheel_model(Mat4::IDENTITY, &identity_rig, steer).expect("spin model");
-        let angle = -steer * 3.0;
+        let angle = steer * STEERING_WHEEL_RATIO;
+        assert!(
+            angle > 0.0,
+            "positive left steer must spin positive about +Z"
+        );
         let rotated = spin_only.transform_point3(Vec3::new(1.0, 0.0, 0.0));
         let expected_point = Vec3::new(angle.cos(), angle.sin(), 0.0);
         assert!((rotated - expected_point).length() < 1e-5, "{rotated:?}");
+        let top = spin_only.transform_point3(Vec3::new(0.0, 1.0, 0.0));
+        assert!(
+            top.x < 0.0,
+            "top of wheel moves left on a left turn: {top:?}"
+        );
         assert!((spin_only.transform_vector3(Vec3::Z) - Vec3::Z).length() < 1e-5);
 
         // The style/legacy update loop uses the same local-Z spin helper.

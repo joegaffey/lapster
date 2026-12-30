@@ -31,6 +31,10 @@ and this file before continuing. Detailed history is archived in
   full viewer 161 passed / 1 skipped with the two known local SwiftShader
   screenshot diffs (`garage-viewer`, `track-viewer`); WebGL2 fallback 2 pass;
   Drive XR 7 pass.
+- Follow-up fix: default fallback placement now uses the renderer's cockpit-eye
+  heuristics so the RX7 wheel sits in front of the dials (z=-0.17 vs dial plane
+  -0.22); steering spin direction flipped for left turns and ratio raised to
+  12x (~850 deg lock-to-lock); affected car fixture packs rebuilt.
 
 ## Skort source dashboard model refresh (2026-12-18)
 

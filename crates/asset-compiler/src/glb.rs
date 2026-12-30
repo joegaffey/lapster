@@ -460,55 +460,48 @@ pub fn steering_wheel_transform(calibration: &SteeringWheelCalibration) -> NodeT
     }
 }
 
-/// Fallback steering wheel placement derived from the cockpit eye (when
-/// calibrated) or the imported car bounds and wheelbase.
+const INTERIOR_COCKPIT_EYE: [f32; 3] = [-0.4, 1.10, 0.1];
+const OPEN_WHEEL_COCKPIT_EYE: [f32; 3] = [0.0, 0.84, 0.16];
+const DEFAULT_COCKPIT_EYE: [f32; 3] = [-0.35, 1.10, 0.25];
+
+/// Cockpit eye shared with the renderer heuristics: explicit calibration
+/// wins, then source interior, then open-wheel light cars, then the tuning
+/// default.
+fn fallback_cockpit_eye(
+    has_interior: bool,
+    mass: f32,
+    calibration: Option<&CarCalibration>,
+) -> [f32; 3] {
+    if let Some(eye) = calibration
+        .and_then(|calibration| calibration.cockpit_camera)
+        .map(|shot| shot.eye)
+    {
+        return eye;
+    }
+    if has_interior {
+        INTERIOR_COCKPIT_EYE
+    } else if mass < 900.0 {
+        OPEN_WHEEL_COCKPIT_EYE
+    } else {
+        DEFAULT_COCKPIT_EYE
+    }
+}
+
+/// Fallback steering wheel placement derived from the cockpit eye.
 ///
-/// The driver sits on the left (negative X) and the wheel is placed ahead of
-/// the driver along -Z, below the eye line, tilted back about X so the top of
-/// the rim leans toward the windscreen. Scale stays real-world 1.0 because the
-/// shared wheel GLB is modelled at real scale regardless of car import scale.
+/// The wheel sits 0.42 m ahead of the eye along -Z (in front of the cockpit
+/// dials), 0.22 m below the eye line, tilted back 18 degrees about X so the
+/// top of the rim leans toward the windscreen. Scale stays real-world 1.0
+/// because the shared wheel GLB is modelled at real scale regardless of car
+/// import scale.
 fn default_steering_wheel_transform(
     bounds: Aabb,
-    wheels: &[WheelVisual; 4],
+    has_interior: bool,
+    mass: f32,
     calibration: Option<&CarCalibration>,
 ) -> NodeTransform {
-    let width = (bounds.max[0] - bounds.min[0]).abs();
-    let height = (bounds.max[1] - bounds.min[1]).abs();
-    let length = (bounds.max[2] - bounds.min[2]).abs();
-    let center_x = (bounds.min[0] + bounds.max[0]) * 0.5;
-    let center_z = (bounds.min[2] + bounds.max[2]) * 0.5;
-    let wheel_z = |front: bool| {
-        let mut sum = 0.0f32;
-        let mut count = 0u32;
-        for wheel in wheels.iter().filter(|wheel| wheel.is_front == front) {
-            sum += wheel.transform.translation[2];
-            count += 1;
-        }
-        if count == 0 {
-            center_z
-        } else {
-            sum / count as f32
-        }
-    };
-    let front_z = wheel_z(true);
-    let rear_z = wheel_z(false);
-    let wheelbase = rear_z - front_z;
-    let eye = calibration
-        .and_then(|calibration| calibration.cockpit_camera)
-        .map(|shot| shot.eye);
-    let mut position = match eye {
-        Some(eye) => [eye[0], eye[1] - 0.22, eye[2] - 0.42],
-        None => {
-            let x = center_x - 0.18 * width;
-            let y = bounds.min[1] + 0.68 * height;
-            let z = if wheelbase > 0.1 {
-                front_z + 0.30 * wheelbase
-            } else {
-                center_z - 0.12 * length
-            };
-            [x, y, z]
-        }
-    };
+    let eye = fallback_cockpit_eye(has_interior, mass, calibration);
+    let mut position = [eye[0], eye[1] - 0.22, eye[2] - 0.42];
     let clamp = |value: f32, min: f32, max: f32| {
         if max - min > 1e-3 {
             value.clamp(min, max)
@@ -539,11 +532,16 @@ fn default_steering_wheel_transform(
 pub fn attach_shared_steering_wheel(
     visual: &mut CarVisual,
     bounds: Aabb,
+    mass: f32,
     calibration: Option<&CarCalibration>,
 ) -> Result<()> {
+    let has_interior = visual
+        .meshes
+        .iter()
+        .any(|mesh| mesh.name == "body_interior");
     let placement = match calibration.and_then(|calibration| calibration.steering_wheel) {
         Some(steering) => steering_wheel_transform(&steering),
-        None => default_steering_wheel_transform(bounds, &visual.wheels, calibration),
+        None => default_steering_wheel_transform(bounds, has_interior, mass, calibration),
     };
     visual.steering_wheel = Some(placement);
     if visual
@@ -1009,44 +1007,75 @@ fn default_tire() -> TireSpec {
 mod steering_wheel_tests {
     use super::*;
 
-    fn wheel(name: &str, translation: [f32; 3], is_front: bool, is_left: bool) -> WheelVisual {
-        WheelVisual {
-            name: name.to_string(),
-            mesh: 0,
-            transform: NodeTransform {
-                translation,
-                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
-                scale: [1.0, 1.0, 1.0],
-            },
-            radius: 0.3,
-            width: 0.25,
-            is_front,
-            is_left,
+    fn bounds() -> Aabb {
+        Aabb {
+            min: [-0.9, 0.0, -2.0],
+            max: [0.9, 1.2, 2.0],
         }
     }
 
     #[test]
-    fn default_placement_uses_wheel_flags_not_array_order() {
-        let bounds = Aabb {
-            min: [-0.9, 0.0, -2.0],
-            max: [0.9, 1.2, 2.0],
+    fn fallback_eye_prefers_calibration_then_interior_then_open_wheel_then_default() {
+        let calibration = CarCalibration {
+            cockpit_camera: Some(sim_types::CameraShotCalibration {
+                eye: [0.12, 1.02, 0.33],
+                target: [0.12, 1.0, -20.0],
+                fov_y: 1.0,
+            }),
+            bonnet_camera: None,
+            dash: None,
+            collision_box: None,
+            steering_wheel: None,
         };
-        let ordered = [
-            wheel("FL", [-0.8, 0.3, -1.2], true, true),
-            wheel("FR", [0.8, 0.3, -1.2], true, false),
-            wheel("RL", [-0.8, 0.3, 1.2], false, true),
-            wheel("RR", [0.8, 0.3, 1.2], false, false),
-        ];
-        let shuffled = [
-            wheel("RR", [0.8, 0.3, 1.2], false, false),
-            wheel("FL", [-0.8, 0.3, -1.2], true, true),
-            wheel("RL", [-0.8, 0.3, 1.2], false, true),
-            wheel("FR", [0.8, 0.3, -1.2], true, false),
-        ];
-        let first = default_steering_wheel_transform(bounds, &ordered, None);
-        let second = default_steering_wheel_transform(bounds, &shuffled, None);
-        assert_eq!(first.translation, second.translation);
-        assert_eq!(first.rotation_xyzw, second.rotation_xyzw);
-        assert_eq!(first.scale, second.scale);
+        assert_eq!(
+            fallback_cockpit_eye(true, 700.0, Some(&calibration)),
+            [0.12, 1.02, 0.33]
+        );
+        assert_eq!(
+            fallback_cockpit_eye(true, 700.0, None),
+            INTERIOR_COCKPIT_EYE
+        );
+        assert_eq!(
+            fallback_cockpit_eye(false, 850.0, None),
+            OPEN_WHEEL_COCKPIT_EYE
+        );
+        assert_eq!(
+            fallback_cockpit_eye(false, 1270.0, None),
+            DEFAULT_COCKPIT_EYE
+        );
+    }
+
+    #[test]
+    fn default_placement_sits_in_front_of_cockpit_dials() {
+        let rx7 = default_steering_wheel_transform(bounds(), false, 1270.0, None);
+        assert!((rx7.translation[2] - (-0.17)).abs() < 1e-5);
+        assert!(
+            rx7.translation[2] > -0.22,
+            "wheel should sit closer to the driver than the dial plane"
+        );
+        assert!(
+            rx7.translation[2] < 0.25,
+            "wheel should sit ahead of the eye"
+        );
+
+        let open_wheel = default_steering_wheel_transform(bounds(), false, 628.0, None);
+        assert_eq!(open_wheel.translation, [0.0, 0.62, -0.26]);
+        let interior = default_steering_wheel_transform(bounds(), true, 700.0, None);
+        assert_eq!(interior.translation, [-0.4, 0.88, -0.32]);
+        assert_eq!(rx7.scale, [1.0, 1.0, 1.0]);
+        assert_eq!(open_wheel.scale, [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn default_placement_clamps_to_car_bounds() {
+        let tight = Aabb {
+            min: [-0.2, 0.0, -0.2],
+            max: [0.2, 0.5, 0.2],
+        };
+        let placement = default_steering_wheel_transform(tight, false, 1270.0, None);
+        for axis in 0..3 {
+            assert!(placement.translation[axis] >= tight.min[axis]);
+            assert!(placement.translation[axis] <= tight.max[axis]);
+        }
     }
 }

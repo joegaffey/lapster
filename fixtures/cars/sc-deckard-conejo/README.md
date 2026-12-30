@@ -30,7 +30,7 @@ owners. Lapster does not imply manufacturer affiliation.
 
 ## Pack
 
-- SHA-256: `18957fb9d2b2f81b75e7c467b85c3f76b47c3ca8b238e1bfa372a8efffebee5b`
+- SHA-256: `cc94ff2ebb5909a8d137c89d0094a446caa1bc3b5b975c8bb28f6ca392317e24`
 - ID: `sc-deckard-conejo`
 - Schema: 4
 - 13,360 vertices, 17,926 triangles, 5 materials, 3 textures, 8 draw calls.
