@@ -1,12 +1,12 @@
 use asset_compiler::bake::{
-    bake_car, bake_car_glb, bake_car_glb_with_livery, bake_car_glb_with_options, bake_glb_track,
-    bake_track, set_category,
+    bake_car, bake_car_glb, bake_car_glb_with_livery, bake_car_glb_with_livery_and_scale,
+    bake_car_glb_with_options, bake_glb_track, bake_track, set_category,
 };
 use glam::Vec3;
 use sim_asset::{sha256, Pack, PackError};
 use sim_types::{
-    AssetKind, CarCategory, CarTuning, ChunkKind, PACK_FORMAT_VERSION, PACK_HEADER_SIZE,
-    RACE_DATA_VERSION,
+    AssetKind, CarCalibration, CarCategory, CarTuning, ChunkKind, PACK_FORMAT_VERSION,
+    PACK_HEADER_SIZE, RACE_DATA_VERSION,
 };
 use std::path::PathBuf;
 
@@ -68,6 +68,20 @@ fn glb_car_bake_without_textures_merges_body_groups() {
             .any(|mesh| mesh.name == "body_interior"),
         "a no-texture bake must not emit a separate body_interior mesh"
     );
+    assert!(
+        !visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "body_dashboard"),
+        "a no-texture bake without DASHBOARD nodes must not emit body_dashboard"
+    );
+    assert!(
+        !visual
+            .materials
+            .iter()
+            .any(|material| material.name == "imported_dashboard"),
+        "a bake without DASHBOARD nodes must not emit imported_dashboard"
+    );
     assert_eq!(
         visual
             .meshes
@@ -92,6 +106,272 @@ fn glb_car_bake_without_textures_merges_body_groups() {
     let material = &visual.materials[body.material as usize];
     assert_eq!(material.name, "imported_body");
     assert!(material.base_color_texture.is_none());
+}
+
+#[test]
+fn glb_car_bake_with_scale_scales_geometry_and_physics() {
+    let input = fixture_dir("fixtures/cars/skort/skort.glb");
+    let stock = bake_car_glb(&input, CarCategory::Road).expect("stock skort GLB bake failed");
+    let scaled = bake_car_glb_with_livery_and_scale(
+        &input,
+        false,
+        None,
+        CarCategory::Road,
+        None,
+        Some("skort"),
+        None,
+        4.2,
+    )
+    .expect("scaled skort GLB bake failed");
+
+    let stock_pack = Pack::from_bytes(&stock).expect("stock pack failed validation");
+    let scaled_pack = Pack::from_bytes(&scaled).expect("scaled pack failed validation");
+    assert_ne!(
+        stock_pack.manifest().source_hash,
+        scaled_pack.manifest().source_hash,
+        "scaled source hash should differ from stock"
+    );
+
+    let stock_physics = stock_pack.car_physics_owned().expect("stock physics");
+    let scaled_physics = scaled_pack.car_physics_owned().expect("scaled physics");
+    let scale = 4.2;
+    let close = |actual: f32, expected: f32| {
+        assert!(
+            (actual - expected).abs() <= expected.abs().max(1.0) * 1e-5,
+            "expected {expected}, got {actual}"
+        );
+    };
+    close(scaled_physics.wheelbase, stock_physics.wheelbase * scale);
+    close(
+        scaled_physics.track_width[0],
+        stock_physics.track_width[0] * scale,
+    );
+    close(
+        scaled_physics.track_width[1],
+        stock_physics.track_width[1] * scale,
+    );
+    for (stock_wheel, scaled_wheel) in stock_physics.wheels.iter().zip(&scaled_physics.wheels) {
+        for axis in 0..3 {
+            close(
+                scaled_wheel.position[axis],
+                stock_wheel.position[axis] * scale,
+            );
+        }
+        close(scaled_wheel.radius, stock_wheel.radius * scale);
+        close(scaled_wheel.width, stock_wheel.width * scale);
+        close(
+            scaled_wheel.suspension.ride_height,
+            stock_wheel.suspension.ride_height * scale,
+        );
+    }
+
+    let stock_bounds = stock_pack.manifest().bounds;
+    let scaled_bounds = scaled_pack.manifest().bounds;
+    for axis in 0..3 {
+        close(scaled_bounds.min[axis], stock_bounds.min[axis] * scale);
+        close(scaled_bounds.max[axis], stock_bounds.max[axis] * scale);
+    }
+
+    let stock_visual = stock_pack.car_visual_owned().expect("stock visual");
+    let scaled_visual = scaled_pack.car_visual_owned().expect("scaled visual");
+    for (stock_wheel, scaled_wheel) in stock_visual.wheels.iter().zip(&scaled_visual.wheels) {
+        for axis in 0..3 {
+            close(
+                scaled_wheel.transform.translation[axis],
+                stock_wheel.transform.translation[axis] * scale,
+            );
+        }
+        close(scaled_wheel.radius, stock_wheel.radius * scale);
+        close(scaled_wheel.width, stock_wheel.width * scale);
+    }
+    for (stock_mesh, scaled_mesh) in stock_visual
+        .mesh_buffers
+        .iter()
+        .zip(&scaled_visual.mesh_buffers)
+    {
+        assert_eq!(stock_mesh.positions.len(), scaled_mesh.positions.len());
+        for (stock_pos, scaled_pos) in stock_mesh.positions.iter().zip(&scaled_mesh.positions) {
+            for axis in 0..3 {
+                close(scaled_pos[axis], stock_pos[axis] * scale);
+            }
+        }
+    }
+}
+
+#[test]
+fn glb_import_splits_glass_by_node_name() {
+    let input = fixture_dir("fixtures/cars/skort/skort.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("skort GLB bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("skort pack failed validation");
+    let visual = pack.car_visual_owned().expect("skort visual");
+    let glass_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_glass")
+        .expect("workbench glass nodes should produce a body_glass mesh");
+    let glass = &visual.meshes[glass_index];
+    assert_eq!(
+        visual.materials[glass.material as usize].name,
+        "imported_glass"
+    );
+    assert!(
+        !visual.mesh_buffers[glass_index].indices.is_empty(),
+        "body_glass mesh should contain triangles"
+    );
+}
+
+#[test]
+fn skort_body_dashboard_is_split_with_dark_vertex_colors() {
+    let input = fixture_dir("fixtures/cars/skort/skort.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("skort GLB bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("skort pack failed validation");
+    let visual = pack.car_visual_owned().expect("skort visual");
+
+    assert_eq!(
+        visual.meshes.first().map(|mesh| mesh.name.as_str()),
+        Some("body"),
+        "body must remain mesh index 0"
+    );
+    let dashboard_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_dashboard")
+        .expect("workbench DASHBOARD nodes should produce a body_dashboard mesh");
+    let dashboard = &visual.mesh_buffers[dashboard_index];
+    let dashboard_mesh = &visual.meshes[dashboard_index];
+    let triangle_count = dashboard.indices.len() / 3;
+    assert_eq!(
+        triangle_count, 3_762,
+        "body_dashboard should contain both source dashboard parts"
+    );
+    assert_eq!(
+        dashboard.positions.len(),
+        11_286,
+        "body_dashboard should preserve the source dashboard vertices"
+    );
+    assert_eq!(dashboard_mesh.index_count, dashboard.indices.len() as u32);
+    assert_eq!(
+        dashboard_mesh.vertex_count,
+        dashboard.positions.len() as u32
+    );
+
+    let material = &visual.materials[dashboard_mesh.material as usize];
+    assert_eq!(material.name, "imported_dashboard");
+    assert_eq!(material.base_color, [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(material.metallic, 0.0);
+    assert_eq!(material.roughness, 0.8);
+    assert!(material.base_color_texture.is_none());
+    assert!(!material.outline);
+
+    assert!(
+        !dashboard.colors.is_empty(),
+        "body_dashboard should be vertex-coloured"
+    );
+    assert!(
+        dashboard
+            .colors
+            .iter()
+            .all(|color| color.iter().all(|channel| *channel == 0.0)),
+        "body_dashboard vertex colours should be black to match the source dashboard material"
+    );
+
+    let fixture_bytes =
+        std::fs::read(fixture_dir("fixtures/cars/skort/skort.sima")).expect("skort fixture pack");
+    let fixture_pack =
+        Pack::from_bytes(&fixture_bytes).expect("skort fixture pack failed validation");
+    let fixture_visual = fixture_pack
+        .car_visual_owned()
+        .expect("skort fixture visual");
+    let fixture_dashboard_index = fixture_visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_dashboard")
+        .expect("checked-in skort pack should include body_dashboard");
+    let fixture_dashboard = &fixture_visual.mesh_buffers[fixture_dashboard_index];
+    assert_eq!(fixture_dashboard.indices.len() / 3, 3_762);
+    assert!(
+        fixture_dashboard
+            .colors
+            .iter()
+            .all(|color| color.iter().all(|channel| *channel == 0.0)),
+        "checked-in skort body_dashboard vertex colours should be black"
+    );
+    let fixture_material =
+        &fixture_visual.materials[fixture_visual.meshes[fixture_dashboard_index].material as usize];
+    assert_eq!(fixture_material.name, "imported_dashboard");
+    assert!(!fixture_material.outline);
+}
+
+#[test]
+fn skort_fixture_body_is_paintable_and_wheels_are_dark() {
+    let path = fixture_dir("fixtures/cars/skort/skort.sima");
+    let bytes = std::fs::read(&path).expect("skort fixture pack");
+    let pack = Pack::from_bytes(&bytes).expect("skort fixture pack failed validation");
+    let visual = pack.car_visual_owned().expect("skort visual");
+
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .expect("skort body mesh");
+    let body = &visual.mesh_buffers[body_index];
+    assert!(
+        !body.colors.is_empty(),
+        "skort body should be vertex-coloured"
+    );
+    let paint_vertices = body
+        .colors
+        .iter()
+        .filter(|color| color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8)
+        .count();
+    assert!(
+        paint_vertices * 5 >= body.colors.len(),
+        "skort body needs at least 20% paint-red vertices for the garage paint picker \
+         (found {paint_vertices} of {})",
+        body.colors.len()
+    );
+
+    for label in ["FL", "FR", "RL", "RR"] {
+        let wheel_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == format!("wheel_{label}"))
+            .expect("skort wheel mesh");
+        let wheel = &visual.mesh_buffers[wheel_index];
+        assert!(
+            !wheel.colors.is_empty(),
+            "wheel {label} should be vertex-coloured"
+        );
+        assert!(
+            wheel
+                .colors
+                .iter()
+                .all(|color| color.iter().all(|channel| *channel <= 0.05)),
+            "wheel {label} vertex colours should be dark"
+        );
+    }
+}
+
+#[test]
+fn glb_scale_rejects_invalid_values() {
+    let input = fixture_dir("fixtures/cars/skort/skort.glb");
+    for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        let error = bake_car_glb_with_livery_and_scale(
+            &input,
+            false,
+            None,
+            CarCategory::Road,
+            None,
+            None,
+            None,
+            scale,
+        )
+        .expect_err("invalid GLB scale should be rejected");
+        assert!(
+            format!("{error:#}").contains("scale"),
+            "unexpected error: {error:#}"
+        );
+    }
 }
 
 #[test]
@@ -397,6 +677,154 @@ fn baked_drift_fixture_contains_livery() {
             "checked-in drift pack should keep the {label} wheel mesh"
         );
     }
+}
+
+fn run_asset_compiler(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_asset-compiler"))
+        .args(args)
+        .output()
+        .expect("run asset-compiler")
+}
+
+fn temp_test_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("lapster-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+#[test]
+fn bake_glb_calibration_cli_round_trips_and_changes_hash() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let dir = temp_test_dir("glb-calibration");
+    let calibration_json = serde_json::json!({
+        "cockpit_camera": {
+            "eye": [0.1, 1.2, 0.3],
+            "target": [0.1, 1.1, -20.0],
+            "fov_y": 1.0
+        },
+        "bonnet_camera": {
+            "eye": [0.0, 1.0, -0.5],
+            "target": [0.0, 0.9, -20.0],
+            "fov_y": 1.0
+        },
+        "dash": {
+            "speed": [0.1, 0.2, 0.3],
+            "rpm": [0.0, -0.05, -0.01],
+            "gear": [0.0, 0.0, 0.0]
+        },
+        "collision_box": {
+            "half_width": 0.9,
+            "half_length": 2.1,
+            "center_x": 0.0,
+            "center_z": 0.1
+        }
+    });
+    let calibration_bytes = serde_json::to_vec(&calibration_json).expect("calibration JSON");
+    let calibration_path = dir.join("calibration.json");
+    std::fs::write(&calibration_path, &calibration_bytes).expect("write calibration");
+
+    let calibrated_path = dir.join("calibrated.sima");
+    let output = run_asset_compiler(&[
+        "bake-glb".as_ref(),
+        input.as_os_str(),
+        calibrated_path.as_os_str(),
+        "--category".as_ref(),
+        "road".as_ref(),
+        "--calibration".as_ref(),
+        calibration_path.as_os_str(),
+    ]);
+    assert!(
+        output.status.success(),
+        "calibrated bake failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let calibrated_bytes = std::fs::read(&calibrated_path).expect("calibrated pack");
+    let calibrated_pack =
+        Pack::from_bytes(&calibrated_bytes).expect("calibrated pack failed validation");
+    let expected: CarCalibration =
+        serde_json::from_slice(&calibration_bytes).expect("expected calibration");
+    assert_eq!(calibrated_pack.manifest().calibration, Some(expected));
+
+    let plain_bytes = bake_car_glb(&input, CarCategory::Road).expect("plain GLB bake failed");
+    let plain_pack = Pack::from_bytes(&plain_bytes).expect("plain pack failed validation");
+    assert_eq!(plain_pack.manifest().calibration, None);
+    let source_bytes = std::fs::read(&input).expect("GLB source bytes");
+    assert_eq!(
+        plain_pack.manifest().source_hash,
+        sha256(&source_bytes),
+        "a bake without calibration must keep the existing source hash"
+    );
+    assert_ne!(
+        calibrated_pack.manifest().source_hash,
+        plain_pack.manifest().source_hash,
+        "calibration bytes must change source_hash"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bake_glb_calibration_cli_rejects_invalid_values() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let dir = temp_test_dir("glb-calibration-invalid");
+    let cases = [
+        serde_json::json!({
+            "collision_box": {
+                "half_width": 0.0,
+                "half_length": 2.0,
+                "center_x": 0.0,
+                "center_z": 0.0
+            }
+        }),
+        serde_json::json!({
+            "collision_box": {
+                "half_width": 1.0,
+                "half_length": -2.0,
+                "center_x": 0.0,
+                "center_z": 0.0
+            }
+        }),
+        serde_json::json!({
+            "cockpit_camera": {
+                "eye": [0.0, 1.0, 0.0],
+                "target": [0.0, 1.0, -5.0],
+                "fov_y": 0.0
+            }
+        }),
+    ];
+    for (index, calibration) in cases.iter().enumerate() {
+        let calibration_path = dir.join(format!("invalid-{index}.json"));
+        std::fs::write(
+            &calibration_path,
+            serde_json::to_vec(calibration).expect("invalid calibration JSON"),
+        )
+        .expect("write invalid calibration");
+        let out_path = dir.join(format!("invalid-{index}.sima"));
+        let output = run_asset_compiler(&[
+            "bake-glb".as_ref(),
+            input.as_os_str(),
+            out_path.as_os_str(),
+            "--category".as_ref(),
+            "road".as_ref(),
+            "--calibration".as_ref(),
+            calibration_path.as_os_str(),
+        ]);
+        assert!(
+            !output.status.success(),
+            "invalid calibration case {index} should be rejected"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("calibration"),
+            "unexpected error for invalid calibration case {index}: {stderr}"
+        );
+        assert!(
+            !out_path.exists(),
+            "invalid calibration case {index} must not write a pack"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

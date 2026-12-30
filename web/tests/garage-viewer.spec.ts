@@ -66,6 +66,7 @@ test("garage viewer defaults to the concrete scene", async ({ page }) => {
   expect(state.bays.map((bay: any) => bay.carId)).toEqual([
     "mazda-rx7",
     "sc-deckard-conejo",
+    "skort",
   ]);
   expect(state.debug.car.id).toBe("mazda-rx7");
   expect(pageErrors).toEqual([]);

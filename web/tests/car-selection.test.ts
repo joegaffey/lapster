@@ -92,7 +92,7 @@ test("category persists and defaults to road", () => {
 test("catalog filters by category in CAR_OPTIONS order", () => {
   assert.deepEqual(
     carsInCategory("road").map((car) => car.id),
-    ["mazda-rx7", "sc-deckard-conejo"],
+    ["mazda-rx7", "sc-deckard-conejo", "skort"],
   );
   assert.deepEqual(
     carsInCategory("drift").map((car) => car.id),
@@ -111,6 +111,10 @@ test("catalog filters by category in CAR_OPTIONS order", () => {
   );
   assert.equal(findCarInCategory("mazda-rx7", "road")?.name, "Mazda RX-7");
   assert.equal(findCarInCategory("mazda-rx7", "gp67"), null);
+  const skort = findCarInCategory("skort", "road");
+  assert.equal(skort?.name, "Skort");
+  assert.equal(skort?.paintable, undefined);
+  assert.equal(findCarInCategory("skort", "gp67"), null);
   assert.equal(
     findCarInCategory("mazda-rx7-drift", "drift")?.name,
     "Mazda RX-7 Drift",
@@ -163,8 +167,8 @@ test("bay normalisation uses the filtered category count", () => {
   assert.equal(normalizeBay(4, 2), 0);
   assert.equal(normalizeBay(-1, 2), 1);
   assert.equal(normalizeBay(5, 6), 5);
-  assert.equal(normalizeBay(7, 0), 7 % 9);
-  assert.equal(normalizeBay(9), 0);
+  assert.equal(normalizeBay(7, 0), 7 % 10);
+  assert.equal(normalizeBay(10), 0);
 
   assert.equal(bayFromQuery("?bay=2", 2), 1);
   assert.equal(bayFromQuery("?bay=3", 2), 0);

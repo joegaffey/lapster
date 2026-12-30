@@ -62,6 +62,7 @@ npx esbuild web/track-viewer/main.ts --bundle --format=esm --outfile=web/track-v
 npx esbuild web/style-spike/main.ts --bundle --format=esm --outfile=web/style-spike/main.js --external:../pkg/*
 npx esbuild web/garage/main.ts --bundle --format=esm --outfile=web/garage/main.js --external:../pkg/*
 npx esbuild web/drive/main.ts --bundle --format=esm --outfile=web/drive/main.js --external:../pkg/*
+npx esbuild web/car-calibration/main.ts --bundle --format=esm --outfile=web/car-calibration/main.js --external:../pkg/*
 npx esbuild web/multiplayer/main.ts --bundle --format=esm --outfile=web/multiplayer/main.js
 npx esbuild web/track-import/main.ts --bundle --format=esm --outfile=web/track-import/main.js --external:../pkg/*
 npx esbuild web/wheel-lab/main.ts --bundle --format=esm --outfile=web/wheel-lab/main.js --external:../pkg/*

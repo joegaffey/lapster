@@ -26,7 +26,7 @@ async function startRaceAudio(
   await expect(page.locator("#race-prerace")).toBeHidden();
   const button = page.locator("#audio-toggle");
   await expect(button).toBeEnabled();
-  await page.locator("#menu-open").click();
+  await page.locator("#view").click({ position: { x: 640, y: 360 } });
   await page.waitForFunction(
     () => (window as any).__driveAudio?.status === "running",
     undefined,

@@ -229,6 +229,37 @@ test("ignores unavailable states and keeps the field size", () => {
   assert.equal(view.cars.filter((car) => car.finished).length, 0);
 });
 
+test("pause freezes the race clock and finish times until resume", () => {
+  let clock = 0;
+  const race = director(2, [1], () => clock);
+  placeOnGrid(race);
+  race.start(0);
+  clock = 10_000;
+  race.updatePlayer({ available: true, ...state({ lap: 2, distance_m: 40 }) }, 10_000);
+  race.pause();
+  assert.equal(race.isPaused, true);
+  clock = 50_000;
+  assert.equal(race.view().elapsed, 10);
+  race.resume();
+  assert.equal(race.isPaused, false);
+  assert.equal(race.view().elapsed, 10);
+  clock = 60_000;
+  assert.equal(race.view().elapsed, 20);
+  race.updatePlayer({ available: true, ...state({ lap: 3, distance_m: 0 }) }, 60_000);
+  assert.equal(race.view().cars[0].finishTime, 20);
+
+  let beforeStart = 0;
+  const gridRace = director(1, [], () => beforeStart);
+  gridRace.pause();
+  beforeStart = 5_000;
+  gridRace.start();
+  beforeStart = 8_000;
+  assert.equal(gridRace.view().elapsed, 0);
+  gridRace.resume();
+  beforeStart = 11_000;
+  assert.equal(gridRace.view().elapsed, 3);
+});
+
 test("reset clears progress and the race clock", () => {
   let clock = 0;
   const race = director(2, [1, 2], () => clock);

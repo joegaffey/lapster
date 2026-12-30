@@ -36,18 +36,24 @@ test("gp67 roster uses every other car before repeating the player", () => {
   ]);
 });
 
-test("road roster alternates between the other car and the player", () => {
+test("road roster cycles through the other cars before the player", () => {
   assert.deepEqual(ids("road", "mazda-rx7", 4), [
     "sc-deckard-conejo",
+    "skort",
     "mazda-rx7",
     "sc-deckard-conejo",
-    "mazda-rx7",
   ]);
   assert.deepEqual(ids("road", "sc-deckard-conejo", 4), [
     "mazda-rx7",
+    "skort",
     "sc-deckard-conejo",
     "mazda-rx7",
+  ]);
+  assert.deepEqual(ids("road", "skort", 4), [
+    "mazda-rx7",
     "sc-deckard-conejo",
+    "skort",
+    "mazda-rx7",
   ]);
 });
 

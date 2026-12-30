@@ -1,11 +1,144 @@
 # Project Progress
 
-Last updated: 2026-12-07
-Current phase: **Unified track start grid and drift races implemented (ADR-0032); promotion in progress**
+Last updated: 2026-12-18
+Current phase: **Skort source dashboard model refresh (feat/skort-dashboard); ready for dev**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Skort source dashboard model refresh (2026-12-18)
+
+- Replaced `fixtures/cars/skort/skort.glb` with the latest Car Model
+  Workbench export `v_1797554599709_0245b712` ("Dashboard wider + raised
+  beveled bottom"); geometry, scene, buffers, meshes, transforms, and extras
+  are preserved, with the existing Skort material color normalizations kept
+  (paint-red body, orange-red rear lights, dark wheels; dashboard material
+  colors unchanged). Workbench source sha256 `7cb258ce…`; new `skort.glb`
+  sha256 `b2b080dd…`.
+- `asset-compiler` now splits GLB nodes whose uppercase name contains
+  `DASHBOARD` into a generic `body_dashboard` mesh with its own
+  `imported_dashboard` material, preserving dark source vertex colors; models
+  without DASHBOARD nodes are unchanged.
+- Renderer suppresses only the synthetic post-import cockpit cowl when a car
+  provides `body_dashboard`, while keeping the generated cockpit dials/covers/
+  needles/gear; Skort shows the workbench dashboard with working dials. Cars
+  without a source dashboard (Mazda RX-7/drift) keep the synthetic fallback and
+  67GP interiors keep existing behavior.
+- Skort's `Dashboard` / `Dashboard_mirror` materials are normalized to pure
+  black `[0.0, 0.0, 0.0, 1.0]` so the source `body_dashboard` matches the
+  removed synthetic cowl color (new `skort.glb` sha256 `5cf4ea85…`).
+- Rebaked `skort.sima` (39 source parts, 14,566 triangles, 25,750 vertices,
+  7 visual meshes, 4 materials; 900 kg mass and 1.9868419 m wheelbase
+  unchanged; calibration preserved).
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 203;
+  full viewer at 2 workers 149 passed / 1 skipped with 12 timing failures that
+  all passed on default 1-worker rerun plus 2 known local SwiftShader
+  screenshot diffs (`garage-viewer`, `track-viewer`); WebGL2 fallback 2 pass;
+  Drive XR 7 pass. Browser check confirmed the Skort cockpit renders the source
+  `bay_0_body_dashboard` and generated dial meshes, with no synthetic
+  `bay_0_dashboard` cowl.
+
+## Car calibration tool (2026-12-18)
+
+- Accepted ADR-0033: additive optional `AssetManifest.calibration`
+  (`CarCalibration`: optional `cockpit_camera`, `bonnet_camera`, `dash`, and
+  `collision_box`). Explicit values override render/physics heuristics; old
+  packs and schema 4 remain valid.
+- Added `asset-compiler bake-glb --calibration <file>` with validation and
+  calibration folded into `source_hash`; renderer and physics worker apply
+  calibrated camera shots, dial offsets, and the effective collision box.
+- Added standalone `/web/car-calibration/` tool (launcher **Tools → Car
+  Calibration**, removed from Drive/dev menu): driveable open concrete
+  Calibration Bay pad, orbit/turntable drag/zoom/reset, bonnet/cockpit camera
+  controls, dash dial offsets, top-down collision pad, wireframe and optional
+  semi-transparent collision-box overlay toggles, and calibration JSON
+  copy/download.
+- Saved and baked Skort's `fixtures/cars/skort/calibration.json`; rebaked
+  `skort.sima`.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 203;
+  focused calibration/cockpit/camera/dev-menu/track-launcher/Skort specs pass;
+  WebGL2 fallback 2 pass; Drive XR 7 pass. Full viewer run at 2 workers had 155
+  pass / 1 skipped, with 2 known local SwiftShader screenshot diffs and 6
+  timing-sensitive failures that all passed on default 1-worker rerun (28
+  passed).
+
+## Skort road car (2026-12-15)
+
+- Imported the latest Car Model Workbench export (`v_1796909202435_469e79d1`)
+  as the road car `skort`; source GLB, setup, and baked pack live in
+  `fixtures/cars/skort/`.
+- Added `bake-glb --scale <factor>` (3.6 normalizes the 0.946 m workbench
+  miniature to ~3.4 m / 1.31 m high, matching the other road cars), glass-node
+  name detection, and mesh-at-origin wheel centre fallback. The baked setup
+  models a race-tuned Mk 2 Escort: 900 kg, 1.987 m wheelbase, ~1.375 m track,
+  5-speed, 8500 rpm redline, 0.55 diff.
+- Added additive optional `CarTuning.chassis.mass` to `lapster/setup@1` and
+  the tuning dialog; legacy setups keep the pack's physics mass.
+- Registered Skort in the road catalog/launcher with an inline-4 audio mapping.
+  Fixed the Vite dev-server audio base URL trailing-slash rewrite.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 184 pass;
+  Playwright viewer 139 pass, 1 skipped (2 unrelated screenshot captures are
+  blank locally under the SwiftShader flags; CI skips screenshot assertions);
+  WebGL2 fallback 2 pass; Drive XR 7 pass.
+
+## Gamepad input and pause menu (2026-12-16)
+
+- Added Gamepad API support in Drive with auto-configured standard bindings and
+  per-device user overrides in Settings > Controls: analog steer/throttle/brake,
+  handbrake, clutch, shifts (up/down/neutral/reverse), camera view cycle, reset,
+  race Ready, and Pause. Defaults are left-stick steer (deadzone 0.15, left
+  positive), RT/LT throttle/brake, A handbrake, B clutch, RB/LB shift, D-pad
+  Up/Down neutral/reverse, Y camera, X reset, Start pause; A also triggers
+  Ready when the Ready gate is shown. Bindings persist per `gamepad.id` under
+  `lapster.gamepad.v1` (dev variant `.dev.v1`) with press-to-capture remap and
+  reset-to-auto.
+- Multi-device selection ranks standard-mapped/axis-capable controllers first,
+  ignores disconnected entries, and exposes a Device picker in Settings >
+  Controls with persisted manual override (`selectedDeviceId`) and an Auto
+  option, so bogus entries such as a USB speaker cannot mask the real gamepad;
+  the device list updates live when a pad wakes on a button press.
+- Driving input selector in Settings > Controls (`lapster.driving-input.v1`,
+  dev variant `.dev.v1`): `Auto (Wheel → Gamepad → Keyboard)`, `Wheel`,
+  `Gamepad`, and `Keyboard`, with a status line showing the active source and
+  explicit-fallback text when a selected device is unavailable. Exactly one
+  active source owns steering, throttle, brake, clutch, handbrake, and gears;
+  non-driving gamepad actions (Pause, Camera, Reset, Ready, menu navigation)
+  and keyboard C/R/Esc stay available. Switching away from Wheel stops FFB and
+  skips wheel telemetry; an explicit `WheelFfb.setFfbActive` gate prevents both
+  mailbox and telemetry from reapplying force while inactive, and FFB resumes
+  when Wheel becomes active again.
+- Gamepad automatic-gearbox reverse now mirrors keyboard `S`: LT selects
+  reverse from rest, brakes while forward, holds neutral when held through a
+  stop, and requires release/re-press to reverse; RT brakes while reversing and
+  requires release/re-press after a stop to go forward. The manual D-pad
+  reverse action remains available.
+- Manual gears keep fixed gamepad pedal identities (RT throttle in every gear,
+  LT brake) and use the sequential shift pattern `… 1 → N → R` / `R → N → 1`
+  across gamepad, wheel, and keyboard shift actions; `N → R` requires the car
+  to be stopped and a fresh shift-down press, and the explicit Reverse action
+  remains. Drift manual reverse and sequential keyboard/gamepad shifts are
+  covered by Playwright tests.
+- Single-player pause: Esc and gamepad Start/Pause toggle the ☰ app menu and
+  freeze physics (worker and main-thread), AI, race clock, countdown timers,
+  audio/remote audio/start-beep contexts (no hanging tone), FFB, and wheel
+  updates; Resume/Esc/Start/close resumes. Settings/Tuning opened from the
+  paused menu keep play paused until closed, and hidden tabs pause with audio
+  suspended. Multiplayer never pauses simulation/audio/race clock; Esc/Start
+  still toggles the ☰ menu, and background audio suspends on hidden.
+- Basic gamepad navigation for the ☰ menu (D-pad Up/Down focus, A activate, B
+  close). `RaceDirector.pause/resume` excludes paused time from elapsed and
+  finish times. Audio toggle while paused toggles mute preference; FPS counter
+  continues updating while paused.
+- Agent workflow: `web` and `editor` worker role cards and the protocol now
+  require focused verification only (scoped unit tests plus touched specs);
+  workers must not run unfiltered full viewer/editor or workspace-wide suites.
+  The architect runs the full batch gate once per batch and PR CI mirrors full
+  regression; no separate full-regression test agent was added.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 202; CI
+  viewer 156 passed/1 skipped; WebGL2 fallback 2/2; Drive XR 7/7. Local non-CI
+  viewer has 2 known SwiftShader screenshot diffs (garage/track viewer).
+- Addresses TD-0042.
 
 ## Unified start grid and drift races (2026-12-07)
 

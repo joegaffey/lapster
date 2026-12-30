@@ -53,10 +53,11 @@ vehicle physics.
 - The room creator sets laps when creating a race room (1-10, default 5); the
   room fixes them like car and track. The lobby, invite, and Drive URL carry
   `laps`.
-- Each player toggles Ready with Enter, the on-screen button, or a configured
-  WebHID wheel button. When at least two racers are present and every racer is
-  ready, the relay broadcasts one `race_start`; clients run a 5 s countdown and
-  start. The start is locked; readiness cannot cancel it.
+- Each player toggles Ready with Enter, the on-screen button, a configured
+  WebHID wheel button, or the gamepad Ready action (A by default). When at least
+  two racers are present and every racer is ready, the relay broadcasts one
+  `race_start`; clients run a 5 s countdown and start. The start is locked;
+  readiness cannot cancel it.
 - A player joining during the countdown or race spectates: no grid car, no
   input, no progress reporting, and no contact proxy. A spectator can ready only
   after the race finishes.
@@ -69,8 +70,9 @@ vehicle physics.
   later finishers cross the line, and only a car that never finishes (for
   example after a quit vote) shows a dash. Afterwards everyone is unready and a
   new Ready cycle starts the next race.
-- Standard gamepad support is deferred; Enter, touch/click, and a WebHID wheel
-  button are supported. Single-player AI races use the same Ready gate.
+- Gamepad driving and Ready are supported through the Gamepad API with
+  auto-configured defaults and per-device overrides in Settings > Controls.
+  Single-player AI races use the same Ready gate.
 
 ## Run Locally
 
@@ -260,7 +262,8 @@ car. Contact does not change race state.
 
 Race progress is client-reported and relayed verbatim, so a client can spoof a
 lap or finish. Results are for the prototype only and are not competitive.
-Standard gamepad support is not implemented.
+Gamepad Start/Esc opens the menu without pausing a multiplayer session; pause
+is single-player only.
 
 The websocket must be reached over `wss://` when the page is served over HTTPS.
 Serving the page and relay from the same origin avoids CORS and mixed-content

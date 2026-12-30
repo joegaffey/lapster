@@ -1994,6 +1994,7 @@ mod tests {
             kind: AssetKind::Track,
             category: None,
             differential: None,
+            calibration: None,
             id: String::from("terrain-test"),
             source_hash: [0; 32],
             units: ENGINE_UNITS,

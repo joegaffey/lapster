@@ -77,6 +77,7 @@ const CYLINDERS_BY_ENGINE: Record<string, number> = {
   v12: 12,
   v8cross: 8,
   v8: 8,
+  i4: 4,
   rotary2: 2,
 };
 

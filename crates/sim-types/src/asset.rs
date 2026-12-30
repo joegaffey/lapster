@@ -423,6 +423,119 @@ pub struct AssetStats {
     pub draw_calls: u16,
 }
 
+/// Per-car visual calibration overrides. Optional fields fall back to the
+/// renderer and collision heuristics when omitted.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    SerdeSerialize,
+    SerdeDeserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
+#[archive(check_bytes)]
+pub struct CarCalibration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cockpit_camera: Option<CameraShotCalibration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonnet_camera: Option<CameraShotCalibration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<DashCalibration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_box: Option<CollisionBoxCalibration>,
+}
+
+/// Car-local camera shot in metres with a vertical FOV in radians.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    SerdeSerialize,
+    SerdeDeserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
+#[archive(check_bytes)]
+pub struct CameraShotCalibration {
+    pub eye: [f32; 3],
+    pub target: [f32; 3],
+    pub fov_y: f32,
+}
+
+/// Car-local cockpit dial translations for the three synthetic gauges.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    SerdeSerialize,
+    SerdeDeserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
+#[archive(check_bytes)]
+pub struct DashCalibration {
+    pub speed: [f32; 3],
+    pub rpm: [f32; 3],
+    pub gear: [f32; 3],
+}
+
+/// Planar XZ collision box override in car-local metres. The effective box is
+/// these extents and centre directly, without adding the default skin.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    SerdeSerialize,
+    SerdeDeserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
+#[archive(check_bytes)]
+pub struct CollisionBoxCalibration {
+    pub half_width: f32,
+    pub half_length: f32,
+    pub center_x: f32,
+    pub center_z: f32,
+}
+
+impl CarCalibration {
+    pub fn is_valid(&self) -> bool {
+        fn finite3(value: &[f32; 3]) -> bool {
+            value.iter().all(|component| component.is_finite())
+        }
+        fn shot_valid(shot: &CameraShotCalibration) -> bool {
+            finite3(&shot.eye)
+                && finite3(&shot.target)
+                && shot.fov_y.is_finite()
+                && shot.fov_y > 0.0
+        }
+        fn box_valid(calibration: &CollisionBoxCalibration) -> bool {
+            calibration.half_width.is_finite()
+                && calibration.half_width > 0.0
+                && calibration.half_length.is_finite()
+                && calibration.half_length > 0.0
+                && calibration.center_x.is_finite()
+                && calibration.center_z.is_finite()
+        }
+        let cameras_valid = self.cockpit_camera.as_ref().is_none_or(shot_valid)
+            && self.bonnet_camera.as_ref().is_none_or(shot_valid);
+        let dash_valid = self
+            .dash
+            .as_ref()
+            .is_none_or(|dash| finite3(&dash.speed) && finite3(&dash.rpm) && finite3(&dash.gear));
+        let box_ok = self.collision_box.as_ref().is_none_or(box_valid);
+        cameras_valid && dash_valid && box_ok
+    }
+}
+
 #[derive(
     Debug,
     Clone,
@@ -450,6 +563,10 @@ pub struct AssetManifest {
     /// and `SCHEMA_VERSION` does not change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub differential: Option<f32>,
+    /// Optional per-car visual calibration (cameras, dial offsets, collision
+    /// box). Additive JSON metadata; omitted on legacy packs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<CarCalibration>,
     pub id: String,
     pub source_hash: [u8; 32],
     pub units: UnitSystem,
@@ -468,6 +585,7 @@ pub enum ManifestError {
     EmptyId,
     EmptyChunks,
     InvalidBounds,
+    InvalidCalibration,
     InvalidAlignment {
         index: u32,
         align: u32,
@@ -504,6 +622,7 @@ impl fmt::Display for ManifestError {
             ManifestError::EmptyId => f.write_str("asset id is empty"),
             ManifestError::EmptyChunks => f.write_str("manifest has no chunks"),
             ManifestError::InvalidBounds => f.write_str("asset bounds are invalid"),
+            ManifestError::InvalidCalibration => f.write_str("asset calibration is invalid"),
             ManifestError::InvalidAlignment { index, align } => {
                 write!(f, "chunk {index} has invalid alignment {align}")
             }
@@ -549,6 +668,13 @@ impl AssetManifest {
         }
         if !self.bounds.is_valid() {
             return Err(ManifestError::InvalidBounds);
+        }
+        if self
+            .calibration
+            .as_ref()
+            .is_some_and(|calibration| !calibration.is_valid())
+        {
+            return Err(ManifestError::InvalidCalibration);
         }
         if self.chunks.is_empty() {
             return Err(ManifestError::EmptyChunks);
@@ -1155,6 +1281,7 @@ mod tests {
             kind,
             category: None,
             differential: None,
+            calibration: None,
             id: String::from("test"),
             source_hash: [0; 32],
             units: ENGINE_UNITS,
@@ -1282,6 +1409,71 @@ mod tests {
         assert_eq!(value.get("differential"), Some(&serde_json::json!(0.75)));
         let decoded: AssetManifest = serde_json::from_value(value).expect("decode manifest");
         assert_eq!(decoded.differential, Some(0.75));
+    }
+
+    #[test]
+    fn manifest_calibration_is_optional_and_round_trips() {
+        let mut manifest = manifest(
+            AssetKind::Car,
+            EntryPoints {
+                physics: Some(0),
+                visual: Some(1),
+                collision: None,
+                metadata: None,
+                audio: None,
+                texture: None,
+                race: None,
+            },
+        );
+        let value = serde_json::to_value(&manifest).expect("serialize manifest");
+        assert!(
+            !value
+                .as_object()
+                .expect("manifest object")
+                .contains_key("calibration"),
+            "absent calibration must be omitted from the manifest JSON"
+        );
+
+        let calibration = CarCalibration {
+            cockpit_camera: Some(CameraShotCalibration {
+                eye: [0.1, 1.2, 0.3],
+                target: [0.1, 1.1, -20.0],
+                fov_y: 1.0,
+            }),
+            bonnet_camera: Some(CameraShotCalibration {
+                eye: [0.0, 1.0, -0.5],
+                target: [0.0, 0.9, -20.0],
+                fov_y: 1.0,
+            }),
+            dash: Some(DashCalibration {
+                speed: [0.1, 0.2, 0.3],
+                rpm: [0.0, -0.05, -0.01],
+                gear: [0.0, 0.0, 0.0],
+            }),
+            collision_box: Some(CollisionBoxCalibration {
+                half_width: 0.9,
+                half_length: 2.1,
+                center_x: 0.0,
+                center_z: 0.1,
+            }),
+        };
+        manifest.calibration = Some(calibration.clone());
+        let value = serde_json::to_value(&manifest).expect("serialize manifest");
+        let decoded: AssetManifest =
+            serde_json::from_value(value).expect("decode calibrated manifest");
+        assert_eq!(decoded.calibration, Some(calibration));
+        assert_eq!(decoded.validate(), Ok(()));
+
+        let mut invalid = manifest;
+        invalid
+            .calibration
+            .as_mut()
+            .expect("calibration")
+            .collision_box
+            .as_mut()
+            .expect("collision box")
+            .half_width = 0.0;
+        assert_eq!(invalid.validate(), Err(ManifestError::InvalidCalibration));
     }
 
     #[test]

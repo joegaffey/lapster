@@ -22,16 +22,17 @@ read_paths:
   - web/src/assets/editor-track.ts
   - web/drive/main.ts
 verify:
-  - npm --prefix web/track-ed-src test
+  - npm --prefix web/track-ed-src test -- <changed editor test files>
   - npm --prefix web/track-ed-src run build
   - npm --prefix web test
-  - npm --prefix web run test:viewer -- tests/track-import.spec.ts
-  - npm --prefix web run test:viewer -- tests/track-ed-hosted.spec.ts
+  - npm --prefix web run test:viewer -- tests/track-import.spec.ts (only when touched)
+  - npm --prefix web run test:viewer -- tests/track-ed-hosted.spec.ts (only when touched)
 forbid:
   - editing crates/sim-render/**
   - editing crates/track-pack/** or crates/track-pack-wasm/**
   - editing contract files
   - editing generated outputs or dependency manifests without architect approval
+  - running unfiltered full editor, full `test:viewer`, or workspace-wide suites (architect/CI run the full gate)
   - committing or pushing
   - editing files outside owned paths
 ---
@@ -48,4 +49,7 @@ contract files or the shared `track-pack` crates. Dependency changes need
 architect approval. The legacy procedural editor was removed under
 ADR-0025; do not reintroduce legacy editor paths or APIs.
 
-Run the scoped verification commands. Return only the manifest JSON.
+Run focused verification only: changed editor test files, the editor build,
+and only the touched browser specs. Do not run the unfiltered full editor,
+full viewer, or workspace-wide suites; the architect runs the full batch gate
+once. Return only the manifest JSON.

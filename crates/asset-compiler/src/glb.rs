@@ -38,7 +38,22 @@ pub fn import_car(path: &Path) -> Result<ImportedCar> {
     import_car_with_textures(path, false)
 }
 
+pub fn import_car_scaled(path: &Path, scale: f32) -> Result<ImportedCar> {
+    import_car_with_textures_scaled(path, false, scale)
+}
+
 pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<ImportedCar> {
+    import_car_with_textures_scaled(path, use_textures, 1.0)
+}
+
+pub fn import_car_with_textures_scaled(
+    path: &Path,
+    use_textures: bool,
+    scale: f32,
+) -> Result<ImportedCar> {
+    if !scale.is_finite() || scale <= 0.0 {
+        bail!("car scale must be a positive finite number, got {scale}");
+    }
     let (document, buffers, images) =
         gltf::import(path).with_context(|| format!("failed to import {}", path.display()))?;
     let scene = document
@@ -47,8 +62,14 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
         .context("GLB has no scene")?;
 
     let yaw = Mat4::from_rotation_y(std::f32::consts::PI);
+    let scale_transform = if scale == 1.0 {
+        Mat4::IDENTITY
+    } else {
+        Mat4::from_scale(Vec3::splat(scale))
+    };
     let mut body_groups: Vec<BodyGroup> = Vec::new();
     let mut glass = empty_mesh();
+    let mut dashboard = empty_mesh();
     let mut wheels = Vec::new();
     let mut warnings = Vec::new();
     let mut removed_logos = 0;
@@ -61,13 +82,17 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
     while let Some((node, parent)) = stack.pop() {
         let local = Mat4::from_cols_array_2d(&node.transform().matrix());
         let world = parent * local;
-        let car = yaw * world;
+        let car = if scale == 1.0 {
+            yaw * world
+        } else {
+            scale_transform * yaw * world
+        };
         let name = node.name().unwrap_or("").to_string();
         let upper = name.to_ascii_uppercase();
 
         if let Some(mesh) = node.mesh() {
             if upper.contains("WHEEL") {
-                let center = car.transform_point3(Vec3::ZERO);
+                let center = wheel_center(car, &mesh, &buffers)?;
                 let mut wheel_mesh = empty_mesh();
                 for primitive in mesh.primitives() {
                     let texture_image = primitive_texture_image(&primitive);
@@ -95,10 +120,23 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
                 });
             } else if upper.contains("LOGO") {
                 removed_logos += 1;
+            } else if upper.contains("DASHBOARD") {
+                for primitive in mesh.primitives() {
+                    append_primitive(
+                        &mut dashboard,
+                        &primitive,
+                        &buffers,
+                        &images,
+                        car,
+                        None,
+                        None,
+                    )?;
+                }
             } else {
+                let glass_node = upper.contains("GLASS");
                 for primitive in mesh.primitives() {
                     let material = primitive.material();
-                    if material.name() == Some("Glass") {
+                    if glass_node || material.name() == Some("Glass") {
                         append_primitive(
                             &mut glass, &primitive, &buffers, &images, car, None, None,
                         )?;
@@ -207,6 +245,11 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
             min: [0.0; 3],
             max: [0.0; 3],
         });
+    let body_bounds = if dashboard.positions.is_empty() {
+        body_bounds
+    } else {
+        merge_bounds(Some(body_bounds), &bounds(&dashboard))
+    };
     let mut textures = Vec::new();
     let mut materials = Vec::new();
     let mut meshes = Vec::new();
@@ -253,6 +296,7 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
     }
     let wheel_material = materials.len() as u16;
     let glass_material = wheel_material + 1;
+    let dashboard_material = glass_material + 1;
     let mut wheel_visuals = Vec::with_capacity(4);
     let mut world_bounds = Some(body_bounds);
 
@@ -314,6 +358,12 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
         mesh_buffers.push(glass);
     }
 
+    let has_dashboard = !dashboard.positions.is_empty() && !dashboard.indices.is_empty();
+    if has_dashboard {
+        meshes.push(mesh_ref("body_dashboard", &dashboard, dashboard_material));
+        mesh_buffers.push(dashboard);
+    }
+
     let wheels: [WheelVisual; 4] = wheel_visuals
         .try_into()
         .map_err(|_| anyhow::anyhow!("GLB did not produce four wheel visuals"))?;
@@ -340,6 +390,16 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
         base_color_texture: None,
         outline: false,
     });
+    if has_dashboard {
+        materials.push(MaterialRef {
+            name: String::from("imported_dashboard"),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.8,
+            base_color_texture: None,
+            outline: false,
+        });
+    }
 
     let visual = CarVisual {
         meshes,
@@ -377,6 +437,47 @@ pub fn import_car_with_textures(path: &Path, use_textures: bool) -> Result<Impor
         bounds: world_bounds.unwrap_or(body_bounds),
         warnings,
     })
+}
+
+/// Resolve a wheel's pivot. Most exporters place the wheel node's origin at the
+/// hub, but mesh-at-origin exporters (e.g. the Car Model Workbench) bake the
+/// hub offset into the vertex positions and leave the node transform identity.
+/// Keep the node origin when it lies inside the wheel geometry and fall back to
+/// the geometry bounds centre otherwise.
+fn wheel_center(
+    matrix: Mat4,
+    mesh: &gltf::Mesh<'_>,
+    buffers: &[gltf::buffer::Data],
+) -> Result<Vec3> {
+    let node_center = matrix.transform_point3(Vec3::ZERO);
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    let mut has_positions = false;
+    for primitive in mesh.primitives() {
+        let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+        let Some(positions) = reader.read_positions() else {
+            continue;
+        };
+        for position in positions {
+            let world = matrix.transform_point3(Vec3::from_array(position));
+            min = min.min(world);
+            max = max.max(world);
+            has_positions = true;
+        }
+    }
+    if !has_positions {
+        return Ok(node_center);
+    }
+    let extent = (max - min).max_element();
+    let epsilon = 1e-5 * extent.max(1.0);
+    let inside = (0..3).all(|axis| {
+        node_center[axis] >= min[axis] - epsilon && node_center[axis] <= max[axis] + epsilon
+    });
+    if inside {
+        Ok(node_center)
+    } else {
+        Ok((min + max) * 0.5)
+    }
 }
 
 fn primitive_texture_image(primitive: &gltf::Primitive<'_>) -> Option<usize> {

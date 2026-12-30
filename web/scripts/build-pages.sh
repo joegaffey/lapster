@@ -41,7 +41,7 @@ cp "$ROOT/web/worker/physics-worker.js" "$DIST/web/worker/physics-worker.js"
 mkdir -p "$DIST/web/audio"
 cp "$ROOT/web/audio/combustion-worklet.js" "$DIST/web/audio/combustion-worklet.js"
 
-VIEWERS=(drive garage track-viewer track-import style-spike debug-viewer multiplayer wheel-lab audio-tune)
+VIEWERS=(drive garage track-viewer track-import style-spike debug-viewer multiplayer wheel-lab audio-tune car-calibration)
 if [[ "$CHANNEL" == "dev" ]]; then
   VIEWERS+=(xr-lab)
 fi

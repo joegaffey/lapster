@@ -18,6 +18,10 @@ pub struct CarTuning {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChassisTuning {
+    /// Optional vehicle mass in kilograms. Omitted by legacy setups so they
+    /// keep the pack's physics mass unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass: Option<f32>,
     pub inertia: [f32; 3],
     pub center_of_gravity: [f32; 3],
 }
@@ -111,6 +115,7 @@ impl CarTuning {
 
         Self {
             chassis: ChassisTuning {
+                mass: Some(physics.mass),
                 inertia: physics.inertia,
                 center_of_gravity: physics.center_of_gravity,
             },
@@ -146,6 +151,9 @@ impl CarTuning {
     }
 
     pub fn sanitize(&mut self) {
+        if let Some(mass) = &mut self.chassis.mass {
+            *mass = finite_clamp(*mass, 200.0, 5_000.0, 1_270.0);
+        }
         for value in &mut self.chassis.inertia {
             *value = finite_clamp(*value, 50.0, 10_000.0, 500.0);
         }
@@ -194,6 +202,9 @@ impl CarTuning {
     }
 
     pub fn apply_to(&self, physics: &mut CarPhysics) {
+        if let Some(mass) = self.chassis.mass {
+            physics.mass = mass;
+        }
         physics.inertia = self.chassis.inertia;
         physics.center_of_gravity = self.chassis.center_of_gravity;
         for wheel in &mut physics.wheels {
@@ -433,6 +444,36 @@ mod tests {
         clamped.drivetrain.differential = 2.0;
         clamped.sanitize();
         assert_eq!(clamped.drivetrain.differential, 1.0);
+    }
+
+    #[test]
+    fn setup_mass_is_additive_and_optional() {
+        let mut setup = CarTuning::from_physics(&physics());
+        assert_eq!(setup.chassis.mass, Some(1_270.0));
+        setup.chassis.mass = Some(900.0);
+        let json = serde_json::to_value(&setup).expect("serialize setup");
+        let parsed: CarTuning = serde_json::from_value(json.clone()).expect("parse setup");
+        let mut car_physics = physics();
+        car_physics.mass = 1_500.0;
+        parsed.apply_to(&mut car_physics);
+        assert_eq!(car_physics.mass, 900.0);
+
+        let mut legacy = json;
+        legacy["chassis"]
+            .as_object_mut()
+            .expect("chassis object")
+            .remove("mass");
+        let decoded: CarTuning = serde_json::from_value(legacy).expect("decode legacy setup");
+        assert_eq!(decoded.chassis.mass, None);
+        let mut legacy_physics = physics();
+        legacy_physics.mass = 1_500.0;
+        decoded.apply_to(&mut legacy_physics);
+        assert_eq!(legacy_physics.mass, 1_500.0);
+
+        let mut clamped = decoded;
+        clamped.chassis.mass = Some(f32::NAN);
+        clamped.sanitize();
+        assert_eq!(clamped.chassis.mass, Some(1_270.0));
     }
 
     #[test]

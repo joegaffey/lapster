@@ -311,6 +311,7 @@ test("garage lists cars in the selected category", async ({ page }) => {
   expect(initial.bays.map((bay: any) => bay.carId)).toEqual([
     "mazda-rx7",
     "sc-deckard-conejo",
+    "skort",
   ]);
   expect(initial.menuButtons).toBe(0);
   expect(initial.selected.carId).toBe("mazda-rx7");

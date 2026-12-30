@@ -364,6 +364,7 @@ pub fn bake_glb_track_bytes(track_json: &[u8], glb: &[u8], id: &str) -> Result<V
         kind: AssetKind::Track,
         category: None,
         differential: None,
+        calibration: None,
         id: if id.is_empty() {
             String::from("track-ed")
         } else {

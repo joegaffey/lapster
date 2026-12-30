@@ -79,6 +79,106 @@ test.describe("drive app menu", () => {
   });
 });
 
+test.describe("drive app menu mobile", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("shows a usable body and caps long menus", async ({ page }) => {
+    await page.goto(
+      "/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=menu-mobile-layout",
+    );
+    await waitForDrive(page);
+    await openMenu(page);
+
+    const compact = await page.evaluate(() => {
+      const dialog = document.querySelector<HTMLElement>("#app-menu");
+      const header = document.querySelector<HTMLElement>("#app-menu .app-menu-header");
+      const body = document.querySelector<HTMLElement>("#app-menu .app-menu-body");
+      if (!dialog || !header || !body) {
+        return null;
+      }
+      const rect = dialog.getBoundingClientRect();
+      const headerRect = header.getBoundingClientRect();
+      const bodyRect = body.getBoundingClientRect();
+      const first = body.firstElementChild as HTMLElement | null;
+      const firstRect = first?.getBoundingClientRect();
+      const bodyStyle = getComputedStyle(body);
+      return {
+        height: rect.height,
+        top: rect.top,
+        bottom: rect.bottom,
+        headerBottom: headerRect.bottom,
+        bodyTop: bodyRect.top,
+        bodyBottom: bodyRect.bottom,
+        bodyHeight: bodyRect.height,
+        firstTop: firstRect?.top ?? 0,
+        firstBottom: firstRect?.bottom ?? 0,
+        overflowY: bodyStyle.overflowY,
+        scrollHeight: body.scrollHeight,
+        clientHeight: body.clientHeight,
+        cap: Math.min(window.innerHeight * 0.8, 640),
+        viewportHeight: window.innerHeight,
+      };
+    });
+
+    expect(compact).not.toBeNull();
+    if (!compact) {
+      return;
+    }
+    expect(compact.bodyHeight).toBeGreaterThanOrEqual(88);
+    expect(compact.headerBottom).toBeLessThanOrEqual(compact.bodyTop + 1);
+    expect(compact.firstTop).toBeGreaterThanOrEqual(compact.bodyTop - 1);
+    expect(compact.firstBottom).toBeLessThanOrEqual(compact.bodyBottom + 1);
+    expect(compact.overflowY).toBe("auto");
+    // The short drive menu fits its content without stretching to the cap.
+    expect(compact.scrollHeight).toBeLessThanOrEqual(compact.clientHeight + 1);
+    expect(compact.height).toBeLessThan(compact.cap);
+    expect(compact.top).toBeGreaterThanOrEqual(-1);
+    expect(compact.bottom).toBeLessThanOrEqual(compact.viewportHeight + 1);
+
+    const long = await page.evaluate(() => {
+      const dialog = document.querySelector<HTMLElement>("#app-menu");
+      const body = document.querySelector<HTMLElement>("#app-menu .app-menu-body");
+      if (!dialog || !body) {
+        return null;
+      }
+      for (let index = 0; index < 30; index += 1) {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.textContent = `Extra item ${index}`;
+        body.append(item);
+      }
+      const rect = dialog.getBoundingClientRect();
+      const bodyRect = body.getBoundingClientRect();
+      const bodyStyle = getComputedStyle(body);
+      body.scrollTop = body.scrollHeight;
+      return {
+        height: rect.height,
+        top: rect.top,
+        bottom: rect.bottom,
+        bodyHeight: bodyRect.height,
+        scrollHeight: body.scrollHeight,
+        clientHeight: body.clientHeight,
+        scrollTop: body.scrollTop,
+        overflowY: bodyStyle.overflowY,
+        cap: Math.min(window.innerHeight * 0.8, 640),
+        viewportHeight: window.innerHeight,
+      };
+    });
+
+    expect(long).not.toBeNull();
+    if (!long) {
+      return;
+    }
+    expect(long.height).toBeLessThanOrEqual(long.cap + 1);
+    expect(long.bodyHeight).toBeGreaterThanOrEqual(88);
+    expect(long.overflowY).toBe("auto");
+    expect(long.scrollHeight).toBeGreaterThan(long.clientHeight);
+    expect(long.scrollTop).toBeGreaterThan(0);
+    expect(long.top).toBeGreaterThanOrEqual(-1);
+    expect(long.bottom).toBeLessThanOrEqual(long.viewportHeight + 1);
+  });
+});
+
 test.describe("viewer app menus", () => {
   test.use({ viewport: { width: 1280, height: 720 } });
 

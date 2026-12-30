@@ -2,9 +2,9 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use sim_asset::{archive, sha256, write_pack, ChunkSpec};
 use sim_types::{
-    Aabb, AssetKind, AssetManifest, AssetStats, CarCategory, CarTuning, CarVisual, ChunkKind,
-    EntryPoints, MaterialRef, MeshBuffers, MeshRef, TextureRef, TrackCollision, TrackVisual,
-    WheelVisual, ENGINE_FRAME, ENGINE_UNITS, MAGIC, SCHEMA_VERSION,
+    Aabb, AssetKind, AssetManifest, AssetStats, CarCalibration, CarCategory, CarTuning, CarVisual,
+    ChunkKind, EntryPoints, MaterialRef, MeshBuffers, MeshRef, TextureRef, TrackCollision,
+    TrackVisual, WheelVisual, ENGINE_FRAME, ENGINE_UNITS, MAGIC, SCHEMA_VERSION,
 };
 use std::fs;
 use std::path::Path;
@@ -63,6 +63,7 @@ pub fn bake_car(dir: &Path) -> Result<Vec<u8>> {
         kind: AssetKind::Car,
         category: Some(category),
         differential: None,
+        calibration: None,
         id: source.id,
         source_hash: sha256(&source_bytes),
         units: ENGINE_UNITS,
@@ -148,9 +149,103 @@ pub fn bake_car_glb_with_livery(
     manifest_id: Option<&str>,
     livery: Option<&str>,
 ) -> Result<Vec<u8>> {
+    bake_car_glb_with_livery_and_scale(
+        path,
+        use_textures,
+        physics_xml,
+        category,
+        tuning,
+        manifest_id,
+        livery,
+        1.0,
+    )
+}
+
+/// Bake a GLB car with an optional livery overlay and uniform import scale.
+///
+/// The scale applies to the imported visual geometry, wheel positions/radii,
+/// bounds, and the GLB-derived physics dimensions. The scale is folded into
+/// `source_hash` when it differs from 1.0.
+#[allow(clippy::too_many_arguments)]
+pub fn bake_car_glb_with_livery_and_scale(
+    path: &Path,
+    use_textures: bool,
+    physics_xml: Option<&Path>,
+    category: CarCategory,
+    tuning: Option<&CarTuning>,
+    manifest_id: Option<&str>,
+    livery: Option<&str>,
+    scale: f32,
+) -> Result<Vec<u8>> {
+    bake_car_glb_with_livery_scale_and_calibration(
+        path,
+        use_textures,
+        physics_xml,
+        category,
+        tuning,
+        manifest_id,
+        livery,
+        scale,
+        None,
+    )
+}
+
+/// Bake a GLB car with optional per-car visual calibration.
+///
+/// When a calibration is supplied its parsed value is stored on the manifest
+/// and its exact JSON bytes are folded into `source_hash`, so packs with
+/// different calibration are distinguishable.
+#[allow(clippy::too_many_arguments)]
+pub fn bake_car_glb_with_calibration(
+    path: &Path,
+    use_textures: bool,
+    physics_xml: Option<&Path>,
+    category: CarCategory,
+    tuning: Option<&CarTuning>,
+    manifest_id: Option<&str>,
+    livery: Option<&str>,
+    scale: f32,
+    calibration: Option<(&CarCalibration, &[u8])>,
+) -> Result<Vec<u8>> {
+    bake_car_glb_with_livery_scale_and_calibration(
+        path,
+        use_textures,
+        physics_xml,
+        category,
+        tuning,
+        manifest_id,
+        livery,
+        scale,
+        calibration,
+    )
+}
+
+/// Deepest GLB car bake entry point, combining every optional override.
+#[allow(clippy::too_many_arguments)]
+pub fn bake_car_glb_with_livery_scale_and_calibration(
+    path: &Path,
+    use_textures: bool,
+    physics_xml: Option<&Path>,
+    category: CarCategory,
+    tuning: Option<&CarTuning>,
+    manifest_id: Option<&str>,
+    livery: Option<&str>,
+    scale: f32,
+    calibration: Option<(&CarCalibration, &[u8])>,
+) -> Result<Vec<u8>> {
+    if !scale.is_finite() || scale <= 0.0 {
+        bail!("car scale must be a positive finite number, got {scale}");
+    }
+    if let Some((calibration, _)) = calibration {
+        if !calibration.is_valid() {
+            bail!(
+                "invalid car calibration: values must be finite, fov_y and collision_box half extents must be positive"
+            );
+        }
+    }
     let source_bytes =
         fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let mut imported = crate::glb::import_car_with_textures(path, use_textures)?;
+    let mut imported = crate::glb::import_car_with_textures_scaled(path, use_textures, scale)?;
     if let Some(physics_xml) = physics_xml {
         crate::speed_dreams::apply_physics(&mut imported.physics, physics_xml)?;
     }
@@ -191,28 +286,41 @@ pub fn bake_car_glb_with_livery(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "imported-car".to_string());
-    let source_hash = if sanitized.is_some() || livery.is_some() {
-        let mut hasher = Sha256::new();
-        hasher.update(&source_bytes);
-        if let Some(tuning) = &sanitized {
-            let setup_bytes = serde_json::to_vec(tuning)
-                .context("failed to serialize car tuning for source hash")?;
-            hasher.update([0]);
-            hasher.update(setup_bytes);
-        }
-        if let Some(livery) = livery {
-            hasher.update([0]);
-            hasher.update(b"livery");
-            hasher.update([0]);
-            hasher.update(livery.as_bytes());
-        }
-        let digest = hasher.finalize();
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(&digest);
-        hash
-    } else {
-        sha256(&source_bytes)
-    };
+    let source_hash =
+        if sanitized.is_some() || livery.is_some() || scale != 1.0 || calibration.is_some() {
+            let mut hasher = Sha256::new();
+            hasher.update(&source_bytes);
+            if let Some(tuning) = &sanitized {
+                let setup_bytes = serde_json::to_vec(tuning)
+                    .context("failed to serialize car tuning for source hash")?;
+                hasher.update([0]);
+                hasher.update(setup_bytes);
+            }
+            if let Some(livery) = livery {
+                hasher.update([0]);
+                hasher.update(b"livery");
+                hasher.update([0]);
+                hasher.update(livery.as_bytes());
+            }
+            if scale != 1.0 {
+                hasher.update([0]);
+                hasher.update(b"scale");
+                hasher.update([0]);
+                hasher.update(scale.to_bits().to_le_bytes());
+            }
+            if let Some((_, calibration_bytes)) = calibration {
+                hasher.update([0]);
+                hasher.update(b"calibration");
+                hasher.update([0]);
+                hasher.update(calibration_bytes);
+            }
+            let digest = hasher.finalize();
+            let mut hash = [0u8; 32];
+            hash.copy_from_slice(&digest);
+            hash
+        } else {
+            sha256(&source_bytes)
+        };
     let manifest = AssetManifest {
         magic: MAGIC,
         schema_version: SCHEMA_VERSION,
@@ -221,6 +329,7 @@ pub fn bake_car_glb_with_livery(
         differential: sanitized
             .as_ref()
             .map(|tuning| tuning.drivetrain.differential),
+        calibration: calibration.map(|(calibration, _)| calibration.clone()),
         id,
         source_hash,
         units: ENGINE_UNITS,
@@ -313,6 +422,7 @@ pub fn bake_ac_track_with_overrides(
         kind: AssetKind::Track,
         category: None,
         differential: None,
+        calibration: None,
         id,
         source_hash: tree_hash(dir)?,
         units: ENGINE_UNITS,
@@ -387,6 +497,7 @@ pub fn bake_track(dir: &Path) -> Result<Vec<u8>> {
         kind: AssetKind::Track,
         category: None,
         differential: None,
+        calibration: None,
         id: source.id,
         source_hash: sha256(&source_bytes),
         units: ENGINE_UNITS,

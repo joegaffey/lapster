@@ -68,18 +68,26 @@ Rules:
 ## Lifecycle
 
 1. Architect updates canonical contracts and mirrors first, if needed.
-2. Architect sends one task packet.
-3. Worker reads contracts and its role card, implements, verifies.
+2. Architect sends one task packet with focused `VERIFY` commands.
+3. Worker reads contracts and its role card, implements, and runs focused
+   verification only (scoped unit tests plus the touched browser/editor specs).
 4. Worker returns the manifest and terminates. The session is not reused.
-5. Architect re-runs verification and updates durable state.
+5. Architect runs the full batch gate once, re-checks the combined diff, and
+   updates durable state.
 6. Optional: dispatch the reviewer; blocking findings return to the owning
    worker.
 7. Architect commits after the gate and optional review.
 8. Contract changes requested by workers return to the architect.
 
+Workers do not run the unfiltered full viewer, full editor suite, workspace-wide
+Rust gate, or full batch gate. The architect owns the full gate; PR CI mirrors
+full regression. There is no separate full-regression test agent.
+
 ## Batch review and gate
 
 - Workers never commit or push.
+- Workers run focused verification only; the architect runs the full gate once
+  per batch, not per task and not per worker.
 - The architect batches one or more worker tasks on a feature branch.
 - The architect reviews the combined diff and runs the full gate once per
   batch, not per task.
@@ -124,7 +132,7 @@ Rules:
 
 ## Definition of done
 
-- Scoped verify command passes.
+- Worker's focused verify command passes.
 - No contract files edited by a worker.
 - Manifest returned.
 - If the reviewer was used, findings are resolved or explicitly accepted.

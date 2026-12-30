@@ -64,6 +64,7 @@ test("default demos use skidpad and the rx7 without url params", async ({ page }
   expect(garage.bays.map((bay: any) => bay.carId)).toEqual([
     "mazda-rx7",
     "sc-deckard-conejo",
+    "skort",
   ]);
   expect(await page.evaluate(() => localStorage.getItem("lapster.category.v1"))).toBe(
     "road",

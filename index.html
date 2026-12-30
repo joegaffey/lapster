@@ -493,6 +493,10 @@
             <strong>Wheel Lab</strong>
             <span>Isolate GP67 wheels, orbit, and inspect wireframe geometry.</span>
           </a>
+          <a class="tool-card" href="./web/car-calibration/" data-calibration-link>
+            <strong>Car Calibration</strong>
+            <span>Rotate the car in a calibration bay and position its cameras, dash, and collision box.</span>
+          </a>
           <a class="tool-card" href="./web/audio-tune/">
             <strong>Engine Audio Tuner</strong>
             <span>Audition sample engine mappings and copy per-car JSON.</span>
@@ -521,7 +525,8 @@
         <br />
         Cars: Mazda RX-7 by IvOfficial, CC BY 3.0, via Poly Pizza; Deckard Conejo RR
         by Tom_D3, W.E.C, Chad Phillips, and June Ravenmoon, Free Art License 1.3,
-        via Speed Dreams. Tracks: Skidpad 0.5 (temporary demo) and Drift Tracks by
+        via Speed Dreams; Skort from Car Model Workbench. Tracks: Skidpad 0.5
+        (temporary demo) and Drift Tracks by
         The-Third-Dimension, CC BY 4.0. Audio: Engine_Sim by Yigit Salih Emecen, MIT.
         <br />
         Drive audio starts off; use the <strong>Audio</strong> button to enable it.
@@ -557,10 +562,12 @@
           "67gp-murasama-37a": "Murasama 37A",
           "67gp-upping-ut19": "Upping UT19",
           "sc-deckard-conejo": "Deckard Conejo",
+          "skort": "Skort",
         };
         const CAR_CATEGORIES = {
           "mazda-rx7": "road",
           "sc-deckard-conejo": "road",
+          "skort": "road",
           "mazda-rx7-drift": "drift",
           "67gp-cavallo-123": "gp67",
           "67gp-guthrie-eagle": "gp67",
@@ -573,7 +580,7 @@
           "mazda-rx7-drift": 4,
         };
         const CARS_BY_CATEGORY = {
-          road: ["mazda-rx7", "sc-deckard-conejo"],
+          road: ["mazda-rx7", "sc-deckard-conejo", "skort"],
           drift: ["mazda-rx7-drift"],
           gp67: [
             "67gp-cavallo-123",
@@ -654,6 +661,22 @@
               "aria-label",
               `Change ${CATEGORY_NAMES[selectedCategory]} car (currently ${selectedCarName})`,
             );
+          }
+          for (const link of document.querySelectorAll("[data-calibration-link]")) {
+            try {
+              const url = new URL(
+                link.getAttribute("href") ?? "./web/car-calibration/",
+                window.location.href,
+              );
+              url.searchParams.set("category", selectedCategory);
+              url.searchParams.set("car", selectedCar);
+              link.setAttribute("href", `${url.pathname}${url.search}${url.hash}`);
+            } catch {
+              link.setAttribute(
+                "href",
+                `./web/car-calibration/?category=${encodeURIComponent(selectedCategory)}&car=${encodeURIComponent(selectedCar)}`,
+              );
+            }
           }
         };
         const setCategory = (category, persist) => {

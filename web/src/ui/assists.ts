@@ -1,7 +1,14 @@
 import { BUILD_CHANNEL } from "../version.generated.ts";
 import { setFpsCounterVisible } from "./fps.ts";
 import { setupWheelControls } from "./wheel-panel.ts";
+import { setupGamepadControls } from "./gamepad-panel.ts";
+import {
+  setupDrivingInputControls,
+  type DrivingInputControlsController,
+} from "./driving-input-panel.ts";
+import type { DrivingInputPreference } from "../input/driving-input.ts";
 import type { WheelFfb } from "../input/wheel-ffb.ts";
+import type { GamepadManager } from "../input/gamepad.ts";
 import type { CarCategory } from "../assets/types.ts";
 import {
   DEFAULT_ASSIST_CATEGORY,
@@ -81,6 +88,9 @@ export interface AssistSettings {
 interface SettingsOptions {
   gameplay?: boolean;
   wheel?: WheelFfb;
+  gamepad?: GamepadManager;
+  drivingInput?: boolean;
+  onDrivingInputChange?: (preference: DrivingInputPreference) => void;
   timeOfDay?: boolean;
   category?: CarCategory;
   onChange?: (settings: AssistSettings) => void;
@@ -281,6 +291,8 @@ function settingsDialogHtml(): string {
   </section>
   <section id="settings-controls" class="settings-panel" role="tabpanel" aria-labelledby="tab-controls" hidden>
     <div class="assist-body">
+      <div id="driving-input-controls"></div>
+      <div id="gamepad-controls"></div>
       <div id="wheel-controls"></div>
     </div>
   </section>
@@ -408,7 +420,9 @@ function settingsDialogHtml(): string {
 function ensureSettingsUi(
   gameplay: boolean,
   hasWheel: boolean,
+  hasGamepad: boolean,
   timeOfDay: boolean,
+  drivingInput: boolean,
 ): void {
   if (!document.querySelector(`#${SETTINGS_STYLE_ID}`)) {
     const style = document.createElement("style");
@@ -433,9 +447,19 @@ function ensureSettingsUi(
     document.querySelector("#tab-gameplay")?.remove();
     document.querySelector("#settings-gameplay")?.remove();
   }
-  if (!hasWheel) {
+  if (!hasWheel && !hasGamepad && !drivingInput) {
     document.querySelector("#tab-controls")?.remove();
     document.querySelector("#settings-controls")?.remove();
+  } else {
+    if (!hasWheel) {
+      document.querySelector("#wheel-controls")?.remove();
+    }
+    if (!hasGamepad) {
+      document.querySelector("#gamepad-controls")?.remove();
+    }
+    if (!drivingInput) {
+      document.querySelector("#driving-input-controls")?.remove();
+    }
   }
   if (!timeOfDay) {
     document.querySelector("#settings-time-of-day")?.remove();
@@ -612,9 +636,17 @@ export function setupAssistsDialog(
 ): SettingsController | null {
   const gameplay = options.gameplay !== false;
   const hasWheel = Boolean(options.wheel);
+  const hasGamepad = Boolean(options.gamepad);
   const showTimeOfDay = options.timeOfDay !== false;
+  const showDrivingInput = options.drivingInput === true;
   const category = options.category ?? DEFAULT_ASSIST_CATEGORY;
-  ensureSettingsUi(gameplay, hasWheel, showTimeOfDay);
+  ensureSettingsUi(
+    gameplay,
+    hasWheel,
+    hasGamepad,
+    showTimeOfDay,
+    showDrivingInput,
+  );
 
   const dialog = document.querySelector<HTMLDialogElement>("#assists-dialog");
   const openButton = document.querySelector<HTMLButtonElement>("#assists-open");
@@ -714,6 +746,25 @@ export function setupAssistsDialog(
       setupWheelControls(options.wheel, wheelHost);
     }
   }
+  if (options.gamepad) {
+    const gamepadHost = document.querySelector<HTMLElement>("#gamepad-controls");
+    if (gamepadHost) {
+      setupGamepadControls(options.gamepad, gamepadHost);
+    }
+  }
+  let drivingInputControls: DrivingInputControlsController | null = null;
+  if (showDrivingInput) {
+    const drivingInputHost = document.querySelector<HTMLElement>(
+      "#driving-input-controls",
+    );
+    if (drivingInputHost) {
+      drivingInputControls = setupDrivingInputControls(drivingInputHost, {
+        wheel: options.wheel,
+        gamepad: options.gamepad,
+        onChange: options.onDrivingInputChange,
+      });
+    }
+  }
 
   const applyAssists = () => {
     if (!gameplay) return;
@@ -764,6 +815,7 @@ export function setupAssistsDialog(
   };
 
   const refresh = () => {
+    drivingInputControls?.refresh();
     if (gameplay && tcToggle && absToggle && escToggle && autoGearsToggle && autoClutchToggle && directSteeringToggle && tcStrength && escStrength && steering && steeringRate && tcValue && escValue && steeringValue && steeringRateValue) {
       tcToggle.textContent = settings.tc ? "TC: On" : "TC: Off";
       tcToggle.setAttribute("aria-pressed", String(settings.tc));
@@ -837,6 +889,7 @@ export function setupAssistsDialog(
     if (showTimeOfDay) {
       viewer.set_time_of_day(settings.timeOfDay);
     }
+    drivingInputControls?.reset();
     apply();
     refresh();
     try {
@@ -890,7 +943,13 @@ export function setupAssistsDialog(
     setTab(next.dataset.tab ?? tabs[0].dataset.tab ?? "graphics");
     next.focus();
   });
-  setTab(gameplay ? "gameplay" : hasWheel ? "controls" : "graphics");
+  setTab(
+    gameplay
+      ? "gameplay"
+      : hasWheel || hasGamepad || showDrivingInput
+        ? "controls"
+        : "graphics",
+  );
 
   if (gameplay) {
     tcToggle!.addEventListener("click", () => {

@@ -13,6 +13,9 @@ This directory is the tool-neutral source of truth for the workflow.
 - `spike-protocol.md` — optional spike report, handoff, and sign-off.
 - `contracts.md` — contract registry, ownership, mirror rules.
 - `domains/<domain>.md` — one role card per worker.
+- `.agents/skills/<name>/SKILL.md` — cross-client Agent Skills
+  (`agentskills.io` format). See `.agents/skills/import-car/SKILL.md` for
+  adding a car model.
 
 ## Using this with any assistant
 

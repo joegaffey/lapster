@@ -1095,6 +1095,27 @@ fn ai_slot_count(pack_count: usize, available_slots: usize) -> usize {
     pack_count.min(MAX_AI as usize).min(available_slots)
 }
 
+/// Effective collision box for a pack manifest.
+///
+/// An explicit calibrated box is used directly with no extra skin; otherwise
+/// legacy packs fall back to the visual AABB plus [`sim_core::COLLISION_SKIN`].
+fn collision_box_from_manifest(manifest: &sim_types::AssetManifest) -> CollisionBox {
+    if let Some(calibration) = manifest
+        .calibration
+        .as_ref()
+        .and_then(|calibration| calibration.collision_box.as_ref())
+    {
+        CollisionBox {
+            half_width: calibration.half_width,
+            half_length: calibration.half_length,
+            center_x: calibration.center_x,
+            center_z: calibration.center_z,
+        }
+    } else {
+        CollisionBox::from_aabb(&manifest.bounds)
+    }
+}
+
 /// Parses one car pack into independent physics, collision, and shift setup.
 fn car_setup_from_pack(bytes: &[u8]) -> Result<AiCarSetup, JsValue> {
     let pack = sim_asset::Pack::from_bytes(bytes).map_err(js_error)?;
@@ -1102,7 +1123,7 @@ fn car_setup_from_pack(bytes: &[u8]) -> Result<AiCarSetup, JsValue> {
         return Err(JsValue::from_str("expected a car pack"));
     }
     let physics = pack.car_physics_owned().map_err(js_error)?;
-    let collision_box = CollisionBox::from_aabb(&pack.manifest().bounds);
+    let collision_box = collision_box_from_manifest(pack.manifest());
     let diff_lock = pack.manifest().differential.unwrap_or(0.0);
     Ok(AiCarSetup::from_physics(physics, collision_box, diff_lock))
 }
@@ -1115,10 +1136,11 @@ fn js_error(error: impl std::fmt::Display) -> JsValue {
 mod tests {
     use super::*;
     use sim_types::{
-        Aabb, AeroSpec, BrakeSpec, DriveLayout, DrivetrainSpec, EngineSpec, Layout,
+        Aabb, AeroSpec, AssetKind, AssetManifest, AssetStats, BrakeSpec, CarCalibration, ChunkKind,
+        CollisionBoxCalibration, DriveLayout, DrivetrainSpec, EngineSpec, EntryPoints, Layout,
         LayoutDirection, PacejkaCoefficients, SectorSpec, StartFinish, SteeringSpec, SurfaceSpec,
         SuspensionSpec, TireSpec, TorquePoint, TrackCollision, TrackMetadata, WheelPhysics,
-        RACE_DATA_VERSION,
+        ENGINE_FRAME, ENGINE_UNITS, MAGIC, RACE_DATA_VERSION, SCHEMA_VERSION,
     };
 
     fn physics() -> sim_types::CarPhysics {
@@ -1926,6 +1948,97 @@ mod tests {
         let large_box = simulation.ai_cars[1].vehicle.collision_box();
         assert!(large_box.half_width > small_box.half_width);
         assert!(large_box.half_length > small_box.half_length);
+    }
+
+    fn car_pack_with_calibration(bounds: Aabb, calibration: Option<CarCalibration>) -> Vec<u8> {
+        let physics_bytes = sim_asset::archive(&physics()).expect("physics archive");
+        let chunks = vec![
+            sim_asset::ChunkSpec {
+                kind: ChunkKind::Physics,
+                bytes: physics_bytes,
+            },
+            sim_asset::ChunkSpec {
+                kind: ChunkKind::Visual,
+                bytes: vec![0u8; 8],
+            },
+        ];
+        let manifest = AssetManifest {
+            magic: MAGIC,
+            schema_version: SCHEMA_VERSION,
+            kind: AssetKind::Car,
+            category: None,
+            differential: None,
+            calibration,
+            id: String::from("test-car"),
+            source_hash: [0; 32],
+            units: ENGINE_UNITS,
+            frame: ENGINE_FRAME,
+            bounds,
+            chunks: Vec::new(),
+            entrypoints: EntryPoints {
+                physics: Some(0),
+                visual: Some(1),
+                collision: None,
+                metadata: None,
+                audio: None,
+                texture: None,
+                race: None,
+            },
+            stats: AssetStats {
+                vertices: 0,
+                triangles: 0,
+                materials: 0,
+                textures: 0,
+                draw_calls: 0,
+            },
+            warnings: Vec::new(),
+        };
+        sim_asset::write_pack(manifest, chunks).expect("pack writes")
+    }
+
+    #[test]
+    fn car_pack_calibrated_collision_box_is_used_directly_without_skin() {
+        let bounds = Aabb {
+            min: [-0.9, 0.0, -2.2],
+            max: [0.9, 1.2, 2.4],
+        };
+        let calibration = CarCalibration {
+            cockpit_camera: None,
+            bonnet_camera: None,
+            dash: None,
+            collision_box: Some(CollisionBoxCalibration {
+                half_width: 0.77,
+                half_length: 2.13,
+                center_x: 0.11,
+                center_z: -0.07,
+            }),
+        };
+        let bytes = car_pack_with_calibration(bounds, Some(calibration));
+        let setup = car_setup_from_pack(&bytes).expect("car setup");
+        assert_eq!(
+            setup.collision_box,
+            CollisionBox {
+                half_width: 0.77,
+                half_length: 2.13,
+                center_x: 0.11,
+                center_z: -0.07,
+            }
+        );
+    }
+
+    #[test]
+    fn car_pack_without_calibration_keeps_aabb_and_skin_fallback() {
+        let bounds = Aabb {
+            min: [-0.9, 0.0, -2.2],
+            max: [0.9, 1.2, 2.4],
+        };
+        let bytes = car_pack_with_calibration(bounds, None);
+        let setup = car_setup_from_pack(&bytes).expect("car setup");
+        assert_eq!(setup.collision_box, CollisionBox::from_aabb(&bounds));
+        assert!(
+            (setup.collision_box.half_width - 0.92).abs() < 1e-6,
+            "AABB fallback must include the default skin"
+        );
     }
 
     #[test]
