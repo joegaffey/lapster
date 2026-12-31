@@ -5751,6 +5751,46 @@ mod tests {
     }
 
     #[test]
+    fn body_lights_extra_mesh_is_visible_and_follows_the_car_in_exterior_updates() {
+        let mut rig = sample_ghost_rig();
+        rig.extra_body_meshes = vec![1, 8];
+        rig.body_local = Mat4::from_translation(Vec3::new(0.1, 0.2, 0.3));
+        let mut sink = RecordingSink::default();
+        set_rig_exterior_visible(&mut sink, &rig, true);
+        assert_eq!(sink.visible.get(&8), Some(&true));
+        set_rig_exterior_visible(&mut sink, &rig, false);
+        assert_eq!(sink.visible.get(&8), Some(&false));
+
+        let position = Vec3::new(4.0, 0.5, -3.0);
+        let rotation = Quat::from_rotation_y(0.4);
+        let car_world = Mat4::from_rotation_translation(rotation, position);
+        let expected = car_world * rig.body_local;
+        let state = VehicleState {
+            position,
+            rotation,
+            velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            wheels: [WheelState::default(); 4],
+            engine_rpm: 0.0,
+            gear: 1,
+            steering_rack_torque: 0.0,
+            tick: 0,
+        };
+
+        let mut local = RecordingSink::default();
+        set_rig_body_model(&mut local, &rig, car_world);
+        assert_eq!(local.model.get(&8).copied(), Some(expected));
+
+        let mut remote = RecordingSink::default();
+        update_remote_rig(&mut remote, &rig, &state, 0.0, false);
+        assert_eq!(remote.model.get(&8).copied(), Some(expected));
+
+        let mut style = RecordingSink::default();
+        update_style_car_rig(&mut style, &rig, position, rotation, &state, 0.0, true);
+        assert_eq!(style.model.get(&8).copied(), Some(expected));
+    }
+
+    #[test]
     fn body_cabin_shows_only_in_local_cockpit_and_hides_for_exterior_and_remotes() {
         let mut rig = sample_ghost_rig();
         rig.cabin_meshes = vec![8];

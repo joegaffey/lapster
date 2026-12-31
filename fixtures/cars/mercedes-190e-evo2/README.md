@@ -43,21 +43,38 @@ not imply manufacturer affiliation.
   Car Calibration tool and baked into the pack manifest.
 - `mercedes-190e-evo2.sima`: baked pack used by the road fixture.
 - Source archive GLB has embedded textures; the fixture bakes without
-  `--textures` to keep the vertex-painted body recolorable.
+  `--textures` to keep the vertex-painted body recolorable, while the
+  `_mm_lights` source atlas is still baked as a real texture shared by
+  `body_lights` and `body_lens`.
 
 ## Pack
 
 - ID: `mercedes-190e-evo2`
 - Category: `road`
 - Differential manifest hint: `0.25` (LSD)
-- SHA-256: `cf7de6bcb0dbb11f3117947bdc1b64e93eb2fcad8f3e6baefa99f5a6d0a969ac`
-- Byte size: 2,218,072 bytes.
+- SHA-256: `e226a474d3995a496dafae15a27e51b7bb14ea7d71b7057305047a7ec96bc532`
+- Byte size: 3,226,724 bytes.
 - Schema: 4
-- 39,922 vertices, 38,133 triangles, 5 materials, 0 textures, 8 draw calls.
-- Body, separate vertex-coloured `body_cabin` mesh (interior and `_CAB` door
-  trims, using the `imported_cabin` material), semi-transparent `body_glass`
-  mesh, four road wheels, and the shared `steering_wheel` mesh using the single
-  vertex-coloured `imported_steering_wheel` material.
+- 39,922 vertices, 38,133 triangles, 8 materials, 1 texture, 11 draw calls.
+- Body, separate `body_lights` mesh (static non-lens `HOOD_mm_lights`, using
+  `imported_lights` with the baked source lights atlas and preserved UVs),
+  separate `body_lens`/`body_lens_2` meshes (textured lens source `_mm_lights`
+  nodes plus `BODY_mm_lights` main cluster geometry on `imported_lens`, plus
+  untextured per-side `BRAKES_LEFT`/`BRAKES_RIGHT` brake lamps on
+  `imported_lens_2` with opaque red vertex colours), separate vertex-coloured `body_cabin` mesh (interior and `_CAB`
+  door trims, using the `imported_cabin` material), semi-transparent
+  `body_glass` mesh, four road wheels, and the shared `steering_wheel` mesh
+  using the single vertex-coloured `imported_steering_wheel` material.
+- Lens nodes (`HEADLIGHT_LENS_*`, `TAILLIGHT_LENS_*`) and the
+  `BODY_mm_lights` main lamp cluster are split into textured `body_lens` on
+  the shared lights atlas so the renderer can split brake/reverse triangles;
+  per-side `BRAKES_{LEFT,RIGHT}_mm_lights` lamps are split into untextured
+  `body_lens_2` with opaque red vertex colours (`[0.45, 0.04, 0.02]`) so
+  braking lights more of the rear cluster. The only remaining non-lens lights
+  node (`HOOD_mm_lights`) stays static in `body_lights`. The
+  source lights atlas is baked as one real texture (512 max) referenced by
+  both textured materials, while sampled source vertex colours are kept in
+  the mesh buffers so brake/reverse splitting acts on the full lens clusters.
 - `body_glass` uses the standard dark glass appearance: the source's
   non-standard bright/transmission glass material (`Material.005`) is baked
   with the standard `imported_glass` material (alpha 0.32) and standard glass

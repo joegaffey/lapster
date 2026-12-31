@@ -5,15 +5,24 @@ the road category and is paintable in the garage.
 
 ## Attribution
 
-- **Attribution / license:** pending (to be supplied by product owner). No
-  author, license, or credit claim is inferred from the source archive.
+- **Title:** 1967 Shelby GT500
+- **Author:** OUTPISTON
+- **Source:** https://sketchfab.com/3d-models/1967-shelby-gt500-76b3235be395402bbcbae47615bc9c5a
+- **License:** CC Attribution-NonCommercial-ShareAlike (CC BY-NC-SA)
+- **License URL:** https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Required credit line:
+
+> 1967 Shelby GT500 by OUTPISTON, CC BY-NC-SA, via Sketchfab.
+
+CC BY-NC-SA is non-commercial: it does not imply commercial-use clearance.
+Shelby, Ford, and GT500 are trademarks of their respective owners. Lapster
+does not imply manufacturer affiliation.
+
 - **Source archive:** untracked repo-root `car_models/1967-shelby-gt500.zip`
   (sha256 `32f9baa6e6166f234671219d444094e5cb604a14aa844ec987deb1a453ddfdb1`).
 - **Source GLB inside archive:** `source/1967 Shelby GT500.glb`
   (sha256 `73ee7b7e4fb6c46400d8421f082acb9823477a74d5cdb926e39d11301417843a`).
-
-Shelby, Ford, and GT500 are trademarks of their respective owners. Lapster
-does not imply manufacturer affiliation.
 
 ## Files
 
@@ -50,15 +59,30 @@ does not imply manufacturer affiliation.
 - ID: `shelby-gt500`
 - Category: `road`
 - Differential manifest hint: `0.35` (LSD)
-- SHA-256: `104c00e8bfa353a8d871bf599d2f878194972e46e083eb68afe850dbd9e25b6a`
-- Byte size: 1,714,948 bytes.
+- SHA-256: `ca4a0495716ad2ef65f2a51b2deaa6ddfe02e2d00dc01ec7d94c5a53edf381f7`
+- Byte size: 2,763,932 bytes.
 - Schema: 4
-- 31,055 vertices, 28,713 triangles, 5 materials, 0 textures, 8 draw calls.
-- Body, separate vertex-coloured `body_cabin` mesh (interior and `_CAB` door
-  trims with the source steering-wheel assembly removed, using the
+- 31,055 vertices, 28,713 triangles, 7 materials, 1 texture, 10 draw calls.
+- Body, separate `body_lens`/`body_lens_2` meshes (textured lens source
+  `_mm_lights` nodes plus `BODY_mm_lights` main cluster geometry on
+  `imported_lens` with the baked source lights atlas and preserved UVs, plus
+  untextured per-side `BRAKES_LEFT`/`BRAKES_RIGHT` brake lamps on
+  `imported_lens_2` with opaque red vertex colours), separate vertex-coloured
+  `body_cabin` mesh (interior and `_CAB`
+  door trims with the source steering-wheel assembly removed, using the
   `imported_cabin` material), semi-transparent `body_glass` mesh, four road
-  wheels, and the shared `steering_wheel` mesh using the single
-  vertex-coloured `imported_steering_wheel` material.
+  wheels, and the shared `steering_wheel` mesh using the single vertex-coloured
+  `imported_steering_wheel` material.
+- Lens nodes (`HEADLIGHT_LENS_*`, `TAILLIGHT_LENS_*`) and the
+  `BODY_mm_lights` main lamp cluster are split into textured `body_lens` on
+  the shared lights atlas so the renderer can split brake/reverse triangles;
+  per-side `BRAKES_{LEFT,RIGHT}_mm_lights` lamps are split into untextured
+  `body_lens_2` with opaque red vertex colours (`[0.45, 0.04, 0.02]`) so
+  braking lights more of the rear cluster. The source has no other non-lens
+  lights nodes, so no static `body_lights` mesh remains. The source lights
+  atlas is baked as one real texture (512 max), while sampled source vertex
+  colours are kept in the mesh buffers so brake/reverse splitting acts on the
+  full lens clusters.
 - Window nodes (`LOD_A_GLASS_*_mm_windows`) are split into `body_glass` with
   the standard dark glass appearance; `MIRROR_GLASS` nodes stay opaque body
   geometry so they remain visible in cockpit view.

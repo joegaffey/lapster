@@ -5,15 +5,24 @@ the road category and is paintable in the garage.
 
 ## Attribution
 
-- **Attribution / license:** pending (to be supplied by product owner). No
-  author, license, or credit claim is inferred from the source archive.
+- **Title:** 2015 Lotus 3 Eleven
+- **Author:** OUTPISTON
+- **Source:** https://sketchfab.com/3d-models/2015-lotus-3-eleven-d63c1150da8e45f88e526c99cc889bfd
+- **License:** CC Attribution-NonCommercial-ShareAlike (CC BY-NC-SA)
+- **License URL:** https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Required credit line:
+
+> 2015 Lotus 3 Eleven by OUTPISTON, CC BY-NC-SA, via Sketchfab.
+
+CC BY-NC-SA is non-commercial: it does not imply commercial-use clearance.
+Lotus and 3-Eleven are trademarks of their respective owners. Lapster does not
+imply manufacturer affiliation.
+
 - **Source archive:** untracked repo-root `car_models/2015-lotus-3-eleven.zip`
   (sha256 `70417b8aeae777382afad37e784139fc2999769866fc688587926a7d1fda26a0`).
 - **Source GLB inside archive:** `source/2015 Lotus 3 Eleven.glb`
   (sha256 `b15b5140c76f64e0fbe166c6925413b471c2f99062580d180f1664eb4a369f37`).
-
-Lotus and 3-Eleven are trademarks of their respective owners. Lapster does not
-imply manufacturer affiliation.
 
 ## Files
 
@@ -45,17 +54,37 @@ imply manufacturer affiliation.
 - Category: `road`
 - Differential manifest hint: `0.35` (LSD)
 - Drivetrain layout: `rear` (RWD)
-- SHA-256: `a80b9706507c602edd123113067b785a864e8f0f52a8a99138fceda715f66e81`
-- Byte size: 1,748,660 bytes.
+- SHA-256: `4baf7e77ec9a1f8c277bc1a3ea75a78f1e51a74b2d2b7c291bebf930904c4328`
+- Byte size: 2,797,812 bytes.
 - Schema: 4
-- 31,273 vertices, 30,723 triangles, 5 materials, 0 textures, 8 draw calls.
-- Body, separate vertex-coloured `body_cabin` mesh (interior using the
-  `imported_cabin` material), semi-transparent `body_glass` mesh, four road
-  wheels, and the shared `steering_wheel` mesh using the single
-  vertex-coloured `imported_steering_wheel` material.
-- Window node (`LOD_A_GLASS_FRONT_mm_windows`) is split into `body_glass` with
-  the standard dark glass appearance. `MIRROR_GLASS` nodes stay opaque body
-  geometry so they remain visible in cockpit view.
+- 31,273 vertices, 30,723 triangles, 8 materials, 1 texture, 11 draw calls.
+- Body, separate `body_lights` mesh (static `REARBUMPER_mm_lights` and
+  `FRONTBUMPER_mm_lights`, using `imported_lights` with the baked source lights
+  atlas and preserved UVs), separate `body_lens`/`body_lens_2` meshes
+  (taillight lens `_mm_lights` nodes plus `BODY_mm_lights` main cluster
+  geometry on `imported_lens` with the shared atlas texture, plus untextured
+  per-side `BRAKES_LEFT`/`BRAKES_RIGHT` brake lamps on `imported_lens_2` with
+  opaque red vertex colours), separate vertex-coloured `body_cabin` mesh (interior using
+  the `imported_cabin` material), semi-transparent `body_glass` mesh, four road
+  wheels, and the shared `steering_wheel` mesh using the single vertex-coloured
+  `imported_steering_wheel` material.
+- Taillight lens nodes (`TAILLIGHT_LENS_*_mm_lights`) and the
+  `BODY_mm_lights` main lamp cluster are split into textured `body_lens` on
+  the shared lights atlas so the renderer can split brake/reverse triangles;
+  per-side `BRAKES_{LEFT,RIGHT}_mm_lights` lamps are split into untextured
+  `body_lens_2` with opaque red vertex colours (`[0.45, 0.04, 0.02]`) so
+  braking lights more of the rear cluster. Non-lens lights nodes
+  (`FRONTBUMPER_mm_lights`, `REARBUMPER_mm_lights`) stay static in
+  `body_lights`. The source lights atlas is baked as one real texture (512 max)
+  referenced by both textured materials, while sampled source vertex colours
+  are kept in the mesh buffers so brake/reverse splitting acts on the full
+  lens clusters.
+- Window node (`LOD_A_GLASS_FRONT_mm_windows`) keeps the standard dark glass
+  appearance in `body_glass`. Clear headlight lens covers
+  (`LOD_A_HEADLIGHT_LENS_*_mm_windows`, kept on the blank
+  `Vehicle_Exterior_mm_windows` source material with no base-colour texture)
+  also join `body_glass` with a clear/light lens tint. `MIRROR_GLASS` nodes
+  stay opaque body geometry so they remain visible in cockpit view.
 - Paintable: the `body` mesh is vertex-coloured with no base-colour texture,
   and at least 20% of its vertices are red-dominant paint vertices, satisfying
   the renderer's `is_recolorable` rule.

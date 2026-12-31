@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -16,6 +17,14 @@ use crate::mesh::{bounds, merge_bounds};
 
 const BODY_PAINT: [f32; 3] = [0.42, 0.015, 0.015];
 const IMPORTED_GLASS_COLOR: [f32; 3] = [0.035, 0.045, 0.055];
+/// Clear headlight lens covers routed into `body_glass` are tinted so they read
+/// as clear/light lenses instead of dark grey window glass.
+const HEADLIGHT_LENS_GLASS_COLOR: [f32; 3] = [0.35, 0.38, 0.40];
+/// Blank `_mm_windows` taillight lens covers are opaque red lamp surfaces
+/// routed into `body_lens`. This colour qualifies the renderer's
+/// `split_rear_lights` red/orange brake-light classification
+/// (r > 0.12, r > 1.5g, g > 1.1b, g < 0.35).
+const TAILLIGHT_LENS_LIGHT_COLOR: [f32; 3] = [0.45, 0.04, 0.02];
 
 /// Non-standard glass source materials (bright, textured, or transmission
 /// windows such as Mercedes `Material.005`) are baked with the standard dark
@@ -52,6 +61,16 @@ struct WheelPart {
 
 struct BodyGroup {
     key: (u32, u32),
+    image: Option<usize>,
+    mesh: MeshBuffers,
+}
+
+struct LightsGroup {
+    image: Option<usize>,
+    mesh: MeshBuffers,
+}
+
+struct LensGroup {
     image: Option<usize>,
     mesh: MeshBuffers,
 }
@@ -105,10 +124,40 @@ fn is_exterior_paint_material_name(name: Option<&str>) -> bool {
     })
 }
 
+fn is_windows_material_name(name: Option<&str>) -> bool {
+    name.is_some_and(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower == "mm_windows" || lower.ends_with("_mm_windows")
+    })
+}
+
+fn has_base_color_texture(material: &gltf::Material<'_>) -> bool {
+    material
+        .pbr_metallic_roughness()
+        .base_color_texture()
+        .is_some()
+}
+
+/// A lens primitive using a blank windows material (no base-colour texture) is
+/// not a coloured textured light surface. Blank headlight lens covers are clear
+/// glass covers, while blank taillight lens covers are opaque red lamp lenses
+/// routed to `body_lens`. Textured windows lens materials (e.g. the Clio's
+/// `car_windows` lens colours) and `_mm_lights` lens materials also go to
+/// `body_lens`.
+fn is_glass_lens_material(material_name: Option<&str>, has_texture: bool) -> bool {
+    is_windows_material_name(material_name) && !has_texture
+}
+
 /// Decide per primitive whether it belongs to the semi-transparent
-/// `body_glass` mesh. Mirror glass stays opaque body geometry, and a
-/// `GLASS_*` node using exterior paint material stays in the body.
-fn is_glass_split_primitive(node_name: &str, material_name: Option<&str>) -> bool {
+/// `body_glass` mesh. Mirror glass stays opaque body geometry, a `GLASS_*`
+/// node using exterior paint material stays in the body, and blank headlight
+/// lens covers join `body_glass`. Blank taillight lens covers are opaque red
+/// lamp surfaces routed to `body_lens` and stay out of `body_glass`.
+fn is_glass_split_primitive(
+    node_name: &str,
+    material_name: Option<&str>,
+    has_texture: bool,
+) -> bool {
     let upper = node_name.to_ascii_uppercase();
     if upper.contains("MIRROR_GLASS") {
         return false;
@@ -116,6 +165,9 @@ fn is_glass_split_primitive(node_name: &str, material_name: Option<&str>) -> boo
     let glass_node = upper.contains("GLASS");
     if glass_node && !is_exterior_paint_material_name(material_name) {
         return true;
+    }
+    if is_lens_node(node_name) && is_glass_lens_material(material_name, has_texture) {
+        return !is_red_brake_lens_node(node_name);
     }
     material_name == Some("Glass")
 }
@@ -132,6 +184,132 @@ fn is_cabin_node(name: &str) -> bool {
         return false;
     }
     upper.contains("INTERIOR") || upper.contains("_CAB")
+}
+
+/// A high-mounted boot brake lamp (`BRAKES_BOOT`) routes to `body_lens` as an
+/// untextured opaque red brake surface.
+fn is_brake_boot_node(name: &str) -> bool {
+    if is_steering_wheel_node(name) || is_cabin_node(name) {
+        return false;
+    }
+    let upper = name.to_ascii_uppercase();
+    if upper.contains("WHEEL") || upper.contains("GLASS") || upper.contains("MIRROR") {
+        return false;
+    }
+    upper.contains("BRAKES_BOOT") || upper.contains("BRAKE_BOOT")
+}
+
+/// Per-side brake lamp elements (`BRAKES_LEFT`/`BRAKES_RIGHT`) route into
+/// `body_lens` alongside `BRAKES_BOOT` so braking lights the rear side clusters.
+fn is_brake_side_node(name: &str) -> bool {
+    if is_steering_wheel_node(name) || is_cabin_node(name) {
+        return false;
+    }
+    let upper = name.to_ascii_uppercase();
+    if upper.contains("WHEEL") || upper.contains("GLASS") || upper.contains("MIRROR") {
+        return false;
+    }
+    upper.contains("BRAKES_LEFT") || upper.contains("BRAKES_RIGHT")
+}
+
+/// Brake lamp nodes (`BRAKES_BOOT`, `BRAKES_LEFT`, `BRAKES_RIGHT`) routed to
+/// `body_lens` as untextured opaque red vertices.
+fn is_brake_lens_node(name: &str) -> bool {
+    is_brake_boot_node(name) || is_brake_side_node(name)
+}
+
+/// `BODY_mm_lights` nodes carry the main lamp-cluster geometry (for example the
+/// Clio's dark-grey reverse strip and surrounding inner light surfaces). They
+/// route into `body_lens` with their source lights atlas texture and vertex
+/// colours so the renderer can split brake/reverse triangles out of the
+/// cluster. Other non-lens `_mm_lights` nodes (bumpers, boot, mirrors, hood,
+/// chassis) stay static in `body_lights`.
+fn is_body_lights_node(name: &str) -> bool {
+    if is_steering_wheel_node(name) || is_cabin_node(name) {
+        return false;
+    }
+    let upper = name.to_ascii_uppercase();
+    if upper.contains("WHEEL") || upper.contains("GLASS") || upper.contains("MIRROR") {
+        return false;
+    }
+    upper.contains("BODY_MM_LIGHTS")
+}
+
+/// Headlight/taillight lens nodes. Their destination depends on the primitive
+/// material: blank `_mm_windows` headlight lens covers go to `body_glass`,
+/// while blank `_mm_windows` taillight lens covers, textured windows lens
+/// colours, and `_mm_lights` lenses go to `body_lens`. `BODY_mm_lights` main
+/// lamp-cluster geometry also routes to `body_lens`. Boot-lid lens strips
+/// (`TAILLIGHT_LENS_BOOT*`) are lens clusters too and route to textured
+/// `body_lens` with their windows texture and colours. Mirror nodes are not
+/// light lenses.
+fn is_lens_node(name: &str) -> bool {
+    if is_steering_wheel_node(name) {
+        return false;
+    }
+    let upper = name.to_ascii_uppercase();
+    if upper.contains("WHEEL")
+        || upper.contains("GLASS")
+        || upper.contains("MIRROR")
+        || is_cabin_node(name)
+    {
+        return false;
+    }
+    is_brake_lens_node(name) || is_body_lights_node(name) || upper.contains("LENS")
+}
+
+/// A blank `_mm_windows` taillight lens node routed to `body_lens` as an
+/// opaque red lamp lens.
+fn is_taillight_lens_node(name: &str) -> bool {
+    is_lens_node(name) && name.to_ascii_uppercase().contains("TAILLIGHT")
+}
+
+/// Lens nodes that are opaque red brake lamps (`TAILLIGHT_LENS*`, the
+/// high-mounted `BRAKES_BOOT` lamp, and `BRAKES_LEFT`/`BRAKES_RIGHT`).
+fn is_red_brake_lens_node(name: &str) -> bool {
+    is_brake_lens_node(name) || is_taillight_lens_node(name)
+}
+
+/// Tint for a clear lens cover that joins `body_glass`. Only the headlight
+/// role overrides the regular dark window glass colour.
+fn lens_glass_vertex_color(name: &str) -> Option<[f32; 3]> {
+    if !is_lens_node(name) {
+        return None;
+    }
+    if name.to_ascii_uppercase().contains("HEADLIGHT") {
+        Some(HEADLIGHT_LENS_GLASS_COLOR)
+    } else {
+        None
+    }
+}
+
+/// Opaque red vertex colour for blank taillight lens covers and brake lamps
+/// routed into `body_lens`, so braking lights the lens through
+/// `split_rear_lights`.
+fn lens_light_vertex_color(
+    name: &str,
+    material_name: Option<&str>,
+    has_texture: bool,
+) -> Option<[f32; 3]> {
+    if is_brake_lens_node(name) {
+        return Some(TAILLIGHT_LENS_LIGHT_COLOR);
+    }
+    (is_taillight_lens_node(name) && is_glass_lens_material(material_name, has_texture))
+        .then_some(TAILLIGHT_LENS_LIGHT_COLOR)
+}
+
+/// Non-lens nodes split into `body_lights`: source `_mm_lights` nodes such as
+/// bumper reflectors, boot latches, and internal light surfaces. Full `GLASS`
+/// nodes, `MIRROR_GLASS`, and lens nodes stay out of this split.
+fn is_lights_node(name: &str) -> bool {
+    if is_steering_wheel_node(name) || is_lens_node(name) {
+        return false;
+    }
+    let upper = name.to_ascii_uppercase();
+    if upper.contains("WHEEL") || upper.contains("GLASS") || is_cabin_node(name) {
+        return false;
+    }
+    upper.contains("MM_LIGHTS") || upper.ends_with("_LIGHTS")
 }
 
 fn is_steering_wheel_node(name: &str) -> bool {
@@ -176,6 +354,8 @@ pub fn import_car_with_textures_scaled(
     let mut glass = empty_mesh();
     let mut dashboard = empty_mesh();
     let mut cabin = empty_mesh();
+    let mut light_groups: Vec<LightsGroup> = Vec::new();
+    let mut lens_groups: Vec<LensGroup> = Vec::new();
     let mut wheels = Vec::new();
     let mut wheel_parts = Vec::new();
     let mut warnings = Vec::new();
@@ -284,8 +464,11 @@ pub fn import_car_with_textures_scaled(
             } else {
                 for primitive in mesh.primitives() {
                     let material = primitive.material();
-                    if is_glass_split_primitive(&name, material.name()) {
-                        let glass_color = standard_glass_vertex_color(&material);
+                    let material_name = material.name();
+                    let texture = has_base_color_texture(&material);
+                    if is_glass_split_primitive(&name, material_name, texture) {
+                        let glass_color = lens_glass_vertex_color(&name)
+                            .or_else(|| standard_glass_vertex_color(&material));
                         append_primitive(
                             &mut glass,
                             &primitive,
@@ -294,6 +477,70 @@ pub fn import_car_with_textures_scaled(
                             car,
                             None,
                             glass_color,
+                        )?;
+                    } else if is_lens_node(&name) {
+                        // Brake lamps (`BRAKES_BOOT` and `BRAKES_LEFT`/
+                        // `BRAKES_RIGHT`) are untextured opaque red lenses,
+                        // even though their source nodes use the `_mm_lights`
+                        // atlas material.
+                        let texture_image = if is_brake_lens_node(&name) {
+                            None
+                        } else {
+                            primitive_texture_image(&primitive)
+                        };
+                        let group_index = lens_groups
+                            .iter()
+                            .position(|group| group.image == texture_image);
+                        let group_index = match group_index {
+                            Some(index) => index,
+                            None => {
+                                lens_groups.push(LensGroup {
+                                    image: texture_image,
+                                    mesh: empty_mesh(),
+                                });
+                                lens_groups.len() - 1
+                            }
+                        };
+                        // Keep the source-sampled vertex colours for lens
+                        // splitting even when the mesh gets a real texture.
+                        // Blank taillight lens covers override the material colour
+                        // with the opaque red brake-light lens colour.
+                        let vertex_color = lens_light_vertex_color(&name, material_name, texture);
+                        append_primitive(
+                            &mut lens_groups[group_index].mesh,
+                            &primitive,
+                            &buffers,
+                            &images,
+                            car,
+                            None,
+                            vertex_color,
+                        )?;
+                    } else if is_lights_node(&name) {
+                        let texture_image = primitive_texture_image(&primitive);
+                        let group_index = light_groups
+                            .iter()
+                            .position(|group| group.image == texture_image);
+                        let group_index = match group_index {
+                            Some(index) => index,
+                            None => {
+                                light_groups.push(LightsGroup {
+                                    image: texture_image,
+                                    mesh: empty_mesh(),
+                                });
+                                light_groups.len() - 1
+                            }
+                        };
+                        // Keep the source-sampled vertex colours for renderer
+                        // light classification even when the mesh gets a real
+                        // light texture.
+                        append_primitive(
+                            &mut light_groups[group_index].mesh,
+                            &primitive,
+                            &buffers,
+                            &images,
+                            car,
+                            None,
+                            None,
                         )?;
                     } else {
                         let texture_image = primitive_texture_image(&primitive);
@@ -443,6 +690,17 @@ pub fn import_car_with_textures_scaled(
     } else {
         merge_bounds(Some(body_bounds), &bounds(&cabin))
     };
+    light_groups.retain(|group| !group.mesh.positions.is_empty() && !group.mesh.indices.is_empty());
+    light_groups.sort_by_key(|group| group.image.unwrap_or(usize::MAX));
+    lens_groups.retain(|group| !group.mesh.positions.is_empty() && !group.mesh.indices.is_empty());
+    lens_groups.sort_by_key(|group| group.image.unwrap_or(usize::MAX));
+    let body_bounds = light_groups
+        .iter()
+        .map(|group| &group.mesh)
+        .chain(lens_groups.iter().map(|group| &group.mesh))
+        .fold(body_bounds, |current, mesh| {
+            merge_bounds(Some(current), &bounds(mesh))
+        });
     let mut textures = Vec::new();
     let mut materials = Vec::new();
     let mut meshes = Vec::new();
@@ -606,6 +864,87 @@ pub fn import_car_with_textures_scaled(
         });
         meshes.push(mesh_ref("body_cabin", &cabin, cabin_material));
         mesh_buffers.push(cabin);
+    }
+    let mut light_texture_cache: HashMap<usize, u32> = HashMap::new();
+    for (index, group) in light_groups.into_iter().enumerate() {
+        let texture = match group.image {
+            Some(image_index) => {
+                let texture_index = if let Some(&existing) = light_texture_cache.get(&image_index) {
+                    existing
+                } else {
+                    let imported = import_texture(
+                        &images[image_index],
+                        512,
+                        &format!("lights_{index}"),
+                        &mut textures,
+                    )?;
+                    light_texture_cache.insert(image_index, imported);
+                    imported
+                };
+                Some(texture_index)
+            }
+            None => None,
+        };
+        let lights_material = materials.len() as u16;
+        materials.push(MaterialRef {
+            name: if index == 0 {
+                String::from("imported_lights")
+            } else {
+                format!("imported_lights_{}", index + 1)
+            },
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.6,
+            base_color_texture: texture,
+            outline: false,
+        });
+        let mesh_name = if index == 0 {
+            String::from("body_lights")
+        } else {
+            format!("body_lights_{}", index + 1)
+        };
+        meshes.push(mesh_ref(&mesh_name, &group.mesh, lights_material));
+        mesh_buffers.push(group.mesh);
+    }
+    for (index, group) in lens_groups.into_iter().enumerate() {
+        let texture = match group.image {
+            Some(image_index) => {
+                let texture_index = if let Some(&existing) = light_texture_cache.get(&image_index) {
+                    existing
+                } else {
+                    let imported = import_texture(
+                        &images[image_index],
+                        512,
+                        &format!("lens_{index}"),
+                        &mut textures,
+                    )?;
+                    light_texture_cache.insert(image_index, imported);
+                    imported
+                };
+                Some(texture_index)
+            }
+            None => None,
+        };
+        let lens_material = materials.len() as u16;
+        materials.push(MaterialRef {
+            name: if index == 0 {
+                String::from("imported_lens")
+            } else {
+                format!("imported_lens_{}", index + 1)
+            },
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.6,
+            base_color_texture: texture,
+            outline: false,
+        });
+        let mesh_name = if index == 0 {
+            String::from("body_lens")
+        } else {
+            format!("body_lens_{}", index + 1)
+        };
+        meshes.push(mesh_ref(&mesh_name, &group.mesh, lens_material));
+        mesh_buffers.push(group.mesh);
     }
 
     let visual = CarVisual {
@@ -1244,6 +1583,1115 @@ mod steering_wheel_tests {
     }
 
     #[test]
+    fn lens_and_non_lens_light_nodes_route_to_separate_meshes() {
+        assert!(is_lens_node("LOD_A_HEADLIGHT_LENS_LEFT_mm_lights"));
+        assert!(is_lens_node("LOD_A_TAILLIGHT_LENS_RIGHT_mm_lights"));
+        assert!(is_lens_node("LOD_A_TAILLIGHT_LENS_BOOT_mm_windows"));
+        assert!(is_lens_node("LOD_A_BRAKES_BOOT_mm_lights"));
+        assert!(is_brake_boot_node("LOD_A_BRAKES_BOOT_mm_lights"));
+        assert!(!is_lens_node("LOD_A_MIRROR_LENS_LEFT_mm_misc"));
+        assert!(!is_lens_node("LOD_A_MIRROR_GLASS_LEFT_mm_misc"));
+        assert!(is_lens_node("BODY_mm_lights"));
+        assert!(is_lens_node("LOD_A_BODY_mm_lights"));
+        assert!(is_body_lights_node("LOD_A_BODY_mm_lights"));
+        assert!(!is_body_lights_node("LOD_A_CHASSIS_mm_lights"));
+        assert!(!is_body_lights_node("LOD_A_BOOT_mm_lights"));
+
+        assert!(!is_lights_node("LOD_A_HEADLIGHT_LENS_LEFT_mm_lights"));
+        assert!(!is_lights_node("LOD_A_TAILLIGHT_LENS_RIGHT_mm_lights"));
+        assert!(!is_lights_node("LOD_A_BRAKES_BOOT_mm_lights"));
+        assert!(!is_lights_node("LOD_A_TAILLIGHT_LENS_BOOT_mm_windows"));
+        assert!(!is_lights_node("BODY_mm_lights"));
+        assert!(!is_lights_node("LOD_A_BODY_mm_lights"));
+        assert!(is_lights_node("LOD_A_CHASSIS_mm_lights"));
+        assert!(is_lights_node("LOD_A_BOOT_mm_lights"));
+        assert!(is_lights_node("LOD_A_REARBUMPER_mm_lights"));
+        assert!(is_lights_node("LOD_A_FRONTBUMPER_mm_lights"));
+        assert!(is_lights_node("LOD_A_MIRROR_LEFT_mm_lights"));
+        assert!(is_lights_node("LOD_A_HOOD_mm_lights"));
+        assert!(!is_lights_node("BRAKES_LEFT_mm_lights"));
+        assert!(!is_lights_node("BRAKES_RIGHT_mm_lights"));
+        assert!(is_lens_node("BRAKES_LEFT_mm_lights"));
+        assert!(is_lens_node("BRAKES_RIGHT_mm_lights"));
+        assert!(is_brake_side_node("BRAKES_LEFT_mm_lights"));
+        assert!(is_brake_side_node("BRAKES_RIGHT_mm_lights"));
+        assert!(is_brake_lens_node("BRAKES_LEFT_mm_lights"));
+        assert!(is_brake_lens_node("BRAKES_RIGHT_mm_lights"));
+        assert!(is_lights_node("SOMETHING_LIGHTS"));
+        assert!(!is_lights_node("LOD_A_BODY_mm_ext"));
+        assert!(!is_lights_node("LOD_A_WHEEL_mm_lights"));
+        assert!(!is_lights_node("LOD_A_GLASS_FRONT_mm_lights"));
+        assert!(!is_lights_node("LOD_A_INTERIOR_mm_lights"));
+        assert!(!is_lights_node("LOD_A_STEERING_WHEEL_mm_lights"));
+
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/cars/mercedes-190e-evo2/mercedes-190e-evo2.glb");
+        let visual = import_car(&path).expect("mercedes GLB import").visual;
+        let lights_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body_lights")
+            .expect("mercedes non-lens lights nodes must route to body_lights");
+        let lens_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body_lens")
+            .expect("mercedes lens nodes must route to body_lens");
+        let lights_material = &visual.materials[visual.meshes[lights_index].material as usize];
+        let lens_material = &visual.materials[visual.meshes[lens_index].material as usize];
+        assert_eq!(lights_material.name, "imported_lights");
+        assert_eq!(lens_material.name, "imported_lens");
+        assert_eq!(lens_material.base_color, [1.0, 1.0, 1.0, 1.0]);
+        assert!(!lens_material.outline);
+        let lights_texture = lights_material
+            .base_color_texture
+            .expect("Mercedes lights must bake its source atlas as a texture");
+        let lens_texture = lens_material
+            .base_color_texture
+            .expect("Mercedes lens must bake its source atlas as a texture");
+        assert_eq!(
+            lights_texture, lens_texture,
+            "lens and non-lens lights sharing a source atlas must share one texture ref"
+        );
+        assert!(
+            visual.textures.get(lens_texture as usize).is_some(),
+            "Mercedes lens material texture index must reference CarVisual.textures"
+        );
+
+        let lights = &visual.mesh_buffers[lights_index];
+        let lens = &visual.mesh_buffers[lens_index];
+        assert!(!lights.positions.is_empty());
+        assert!(!lens.positions.is_empty());
+        for mesh in [lights, lens] {
+            assert_eq!(mesh.positions.len(), mesh.colors.len());
+            assert_eq!(mesh.positions.len(), mesh.uvs.len());
+        }
+        let lens_colors = lens
+            .colors
+            .iter()
+            .filter(|color| {
+                color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8
+            })
+            .count();
+        assert!(
+            lens_colors > 0,
+            "body_lens must preserve the red-dominant lens vertex colours"
+        );
+        assert!(
+            lens.colors
+                .iter()
+                .any(|color| color[0] > 0.2 && color[1] > 0.1),
+            "body_lens must preserve brighter orange lens vertex colours, not flatten to white"
+        );
+
+        let body_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body")
+            .expect("body mesh");
+        assert_ne!(body_index, lights_index);
+        assert_ne!(body_index, lens_index);
+        let body = &visual.mesh_buffers[body_index];
+        let paint_vertices = body
+            .colors
+            .iter()
+            .filter(|color| {
+                color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8
+            })
+            .count();
+        assert!(
+            paint_vertices * 5 >= body.colors.len(),
+            "body paint vertices must remain separate and satisfy is_recolorable"
+        );
+    }
+
+    fn scene_nodes<'a>(scene: &'a gltf::Scene<'a>) -> Vec<gltf::Node<'a>> {
+        let mut nodes = Vec::new();
+        let mut stack = scene.nodes().collect::<Vec<_>>();
+        while let Some(node) = stack.pop() {
+            let children = node.children().collect::<Vec<_>>();
+            stack.extend(children);
+            nodes.push(node);
+        }
+        nodes
+    }
+
+    fn primitive_vertex_count(
+        primitive: &gltf::Primitive<'_>,
+        buffers: &[gltf::buffer::Data],
+    ) -> usize {
+        primitive
+            .reader(|buffer| Some(&buffers[buffer.index()].0))
+            .read_positions()
+            .map(|positions| positions.count())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn lens_nodes_classify_by_material_and_route_to_body_lens() {
+        assert!(is_lens_node("LOD_A_TAILLIGHT_LENS_BOOT_mm_windows"));
+        assert!(!is_lights_node("LOD_A_TAILLIGHT_LENS_BOOT_mm_windows"));
+        assert!(is_lens_node("LOD_A_BRAKES_BOOT_mm_lights"));
+        assert!(is_brake_boot_node("LOD_A_BRAKES_BOOT_mm_lights"));
+        assert!(!is_lights_node("LOD_A_BRAKES_BOOT_mm_lights"));
+        assert!(!is_lens_node("LOD_A_MIRROR_LENS_LEFT_mm_misc"));
+        assert!(!is_lens_node("LOD_A_GLASS_FRONT_mm_windows"));
+        assert!(!is_lens_node("LOD_A_MIRROR_GLASS_LEFT_mm_misc"));
+        assert!(!is_lights_node("LOD_A_GLASS_FRONT_mm_windows"));
+        assert!(!is_lights_node("LOD_A_MIRROR_GLASS_LEFT_mm_misc"));
+        assert!(is_lens_node("BODY_mm_lights"));
+        assert!(!is_lights_node("BODY_mm_lights"));
+        assert!(is_lights_node("LOD_A_HOOD_mm_lights"));
+        assert!(is_lights_node("LOD_A_CHASSIS_mm_lights"));
+        assert!(is_lights_node("LOD_A_BOOT_mm_lights"));
+        assert!(is_lights_node("LOD_A_FRONTBUMPER_mm_lights"));
+        assert!(is_lights_node("LOD_A_REARBUMPER_mm_lights"));
+        assert!(is_lights_node("LOD_A_MIRROR_LEFT_mm_lights"));
+
+        assert!(is_glass_lens_material(
+            Some("Vehicle_Exterior_mm_windows"),
+            false
+        ));
+        assert!(!is_glass_lens_material(
+            Some("Vehicle_Exterior_mm_windows"),
+            true
+        ));
+        assert!(!is_glass_lens_material(
+            Some("Vehicle_Exterior_mm_lights"),
+            false
+        ));
+        assert!(is_glass_split_primitive(
+            "LOD_A_HEADLIGHT_LENS_LEFT_mm_windows",
+            Some("Vehicle_Exterior_mm_windows"),
+            false
+        ));
+        assert!(
+            !is_glass_split_primitive(
+                "LOD_A_TAILLIGHT_LENS_BOOT_mm_windows",
+                Some("Vehicle_Exterior_mm_windows"),
+                true
+            ),
+            "boot-lid lens strip must route to body_lens, not body_glass"
+        );
+        assert_eq!(
+            lens_light_vertex_color(
+                "LOD_A_TAILLIGHT_LENS_BOOT_mm_windows",
+                Some("Vehicle_Exterior_mm_windows"),
+                true
+            ),
+            None
+        );
+        assert!(
+            !is_glass_split_primitive(
+                "LOD_A_TAILLIGHT_LENS_LEFT_mm_windows",
+                Some("Vehicle_Exterior_mm_windows"),
+                false
+            ),
+            "blank taillight lens covers must route to body_lens, not body_glass"
+        );
+        assert_eq!(
+            lens_light_vertex_color(
+                "LOD_A_TAILLIGHT_LENS_LEFT_mm_windows",
+                Some("Vehicle_Exterior_mm_windows"),
+                false
+            ),
+            Some(TAILLIGHT_LENS_LIGHT_COLOR)
+        );
+        assert_eq!(
+            lens_light_vertex_color(
+                "LOD_A_BRAKES_BOOT_mm_lights",
+                Some("Vehicle_Exterior_mm_lights"),
+                true
+            ),
+            Some(TAILLIGHT_LENS_LIGHT_COLOR)
+        );
+        assert_eq!(
+            lens_light_vertex_color(
+                "LOD_A_BRAKES_LEFT_mm_lights",
+                Some("Vehicle_Exterior_mm_lights"),
+                true
+            ),
+            Some(TAILLIGHT_LENS_LIGHT_COLOR)
+        );
+        assert_eq!(
+            lens_light_vertex_color(
+                "LOD_A_BRAKES_RIGHT_mm_lights",
+                Some("Vehicle_Exterior_mm_lights"),
+                true
+            ),
+            Some(TAILLIGHT_LENS_LIGHT_COLOR)
+        );
+        assert_eq!(
+            lens_light_vertex_color(
+                "LOD_A_HEADLIGHT_LENS_LEFT_mm_windows",
+                Some("Vehicle_Exterior_mm_windows"),
+                false
+            ),
+            None
+        );
+        assert!(!is_glass_split_primitive(
+            "LOD_A_HEADLIGHT_LENS_LEFT_mm_lights",
+            Some("Vehicle_Exterior_mm_lights"),
+            false
+        ));
+        assert!(!is_glass_split_primitive(
+            "LOD_A_MIRROR_GLASS_LEFT_mm_misc",
+            Some("Vehicle_Exterior_mm_windows"),
+            false
+        ));
+
+        for car in [
+            "mercedes-190e-evo2",
+            "shelby-gt500",
+            "honda-s2000-gt",
+            "renault-clio-cup",
+            "lotus-3-eleven",
+        ] {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../fixtures/cars/{car}/{car}.glb"));
+            let (document, buffers, _images) =
+                gltf::import(&path).expect("fixture GLB import for lens check");
+            let scene = document
+                .default_scene()
+                .or_else(|| document.scenes().next())
+                .expect("fixture scene");
+            let nodes = scene_nodes(&scene);
+            let mut expected_lights_vertices = 0usize;
+            let mut expected_lens_vertices = 0usize;
+            let mut expected_glass_vertices = 0usize;
+            for node in &nodes {
+                let name = node.name().unwrap_or("").to_string();
+                let upper = name.to_ascii_uppercase();
+                let Some(mesh) = node.mesh() else {
+                    continue;
+                };
+                if is_steering_wheel_node(&name)
+                    || upper.contains("WHEEL")
+                    || upper.contains("LOGO")
+                    || upper.contains("DASHBOARD")
+                    || is_cabin_node(&name)
+                    || mesh_has_wheel_material(&mesh)
+                    || is_wheel_assembly_part(&name)
+                {
+                    continue;
+                }
+                let lens_node = is_lens_node(&name);
+                for primitive in mesh.primitives() {
+                    let material = primitive.material();
+                    let material_name = material.name();
+                    let has_texture = has_base_color_texture(&material);
+                    let count = primitive_vertex_count(&primitive, &buffers);
+                    let lens_glass = is_glass_split_primitive(&name, material_name, has_texture);
+                    if lens_node {
+                        if is_brake_lens_node(&name) {
+                            if is_brake_boot_node(&name) {
+                                assert!(
+                                    material_name.is_some_and(|name| name.ends_with("_mm_lights")),
+                                    "{car} {name} high brake lamp must start on the lights material"
+                                );
+                            }
+                            assert!(
+                                !lens_glass,
+                                "{car} {name} brake lamp must route to body_lens"
+                            );
+                            assert_eq!(
+                                lens_light_vertex_color(&name, material_name, has_texture),
+                                Some(TAILLIGHT_LENS_LIGHT_COLOR),
+                                "{car} {name} brake lamp must override to opaque red"
+                            );
+                        } else if is_body_lights_node(&name) {
+                            assert!(
+                                has_texture,
+                                "{car} {name} must sample its textured lights atlas"
+                            );
+                            assert!(
+                                !lens_glass,
+                                "{car} {name} body lights must stay in body_lens"
+                            );
+                        } else if car == "renault-clio-cup" {
+                            assert!(
+                                material_name.is_some_and(|name| name.ends_with("_mm_windows")),
+                                "Clio lens must keep its car_windows material: {material_name:?}"
+                            );
+                            assert!(
+                                has_texture,
+                                "Clio lens must sample its textured car_windows colours"
+                            );
+                            assert!(!lens_glass, "Clio lens colours must stay in body_lens");
+                        } else if upper.contains("_MM_WINDOWS") {
+                            assert!(
+                                material_name.is_some_and(|name| name.ends_with("_mm_windows")),
+                                "{car} {name} must use the restored blank windows material"
+                            );
+                            assert!(
+                                !has_texture,
+                                "{car} {name} lens cover must not sample a lights texture"
+                            );
+                            if is_taillight_lens_node(&name) {
+                                assert!(
+                                    !lens_glass,
+                                    "{car} {name} blank taillight lens must route to body_lens"
+                                );
+                            } else {
+                                assert!(
+                                    lens_glass,
+                                    "{car} {name} clear lens cover must join body_glass"
+                                );
+                            }
+                        } else {
+                            assert!(
+                                has_texture,
+                                "{car} {name} lens must sample a source lights texture: {material_name:?}"
+                            );
+                            if car == "lotus-3-eleven" {
+                                assert!(
+                                    material_name.is_some_and(|name| name.ends_with("_mm_lights")),
+                                    "{car} {name} must sample the lights material: {material_name:?}"
+                                );
+                            }
+                            assert!(
+                                !lens_glass,
+                                "{car} {name} coloured lens must stay in body_lens"
+                            );
+                        }
+                    }
+                    if lens_glass {
+                        expected_glass_vertices += count;
+                    } else if lens_node {
+                        expected_lens_vertices += count;
+                    } else if is_lights_node(&name) {
+                        expected_lights_vertices += count;
+                    }
+                }
+            }
+            assert!(
+                expected_lens_vertices > 0,
+                "{car} has lens geometry routed to body_lens"
+            );
+
+            let visual = import_car(&path).expect("fixture import").visual;
+            let lens_indices = visual
+                .meshes
+                .iter()
+                .enumerate()
+                .filter(|(_, mesh)| mesh.name == "body_lens" || mesh.name.starts_with("body_lens_"))
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            let lights_indices = visual
+                .meshes
+                .iter()
+                .enumerate()
+                .filter(|(_, mesh)| {
+                    mesh.name == "body_lights" || mesh.name.starts_with("body_lights_")
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            let expected_lens_groups = if car == "renault-clio-cup" { 3 } else { 2 };
+            let expected_lights_groups = match car {
+                "shelby-gt500" => 0,
+                _ => 1,
+            };
+            assert_eq!(
+                lens_indices.len(),
+                expected_lens_groups,
+                "{car} lens texture groups"
+            );
+            assert_eq!(
+                lights_indices.len(),
+                expected_lights_groups,
+                "{car} non-lens lights texture groups"
+            );
+            let glass_index = visual
+                .meshes
+                .iter()
+                .position(|mesh| mesh.name == "body_glass")
+                .expect("body_glass mesh");
+            let total_lens_vertices: usize = lens_indices
+                .iter()
+                .map(|&index| visual.mesh_buffers[index].positions.len())
+                .sum();
+            let total_lights_vertices: usize = lights_indices
+                .iter()
+                .map(|&index| visual.mesh_buffers[index].positions.len())
+                .sum();
+            assert_eq!(
+                total_lens_vertices, expected_lens_vertices,
+                "{car} body_lens must contain exactly the lens nodes"
+            );
+            assert_eq!(
+                total_lights_vertices, expected_lights_vertices,
+                "{car} body_lights must contain exactly the non-lens lights nodes"
+            );
+            assert_eq!(
+                visual.mesh_buffers[glass_index].positions.len(),
+                expected_glass_vertices,
+                "{car} body_glass must contain windows and clear headlight lens covers"
+            );
+            for &index in lens_indices.iter().chain(lights_indices.iter()) {
+                let mesh = &visual.mesh_buffers[index];
+                assert_eq!(mesh.positions.len(), mesh.colors.len());
+                assert_eq!(mesh.positions.len(), mesh.uvs.len());
+            }
+
+            let lens_index = lens_indices[0];
+            let lens_material = &visual.materials[visual.meshes[lens_index].material as usize];
+            assert_eq!(lens_material.name, "imported_lens");
+            assert_eq!(lens_material.base_color, [1.0, 1.0, 1.0, 1.0]);
+            assert!(!lens_material.outline);
+
+            if car == "honda-s2000-gt" {
+                // BODY_mm_lights creates a textured lights-atlas lens group
+                // sorted before the untextured blank taillight/brake group.
+                let lens_texture = lens_material
+                    .base_color_texture
+                    .expect("S2000 BODY_mm_lights lens group must reference the lights atlas");
+                assert!(visual.textures.get(lens_texture as usize).is_some());
+                assert_eq!(visual.meshes[lens_indices[1]].name, "body_lens_2");
+                let red_lens_material =
+                    &visual.materials[visual.meshes[lens_indices[1]].material as usize];
+                assert_eq!(red_lens_material.name, "imported_lens_2");
+                assert!(
+                    red_lens_material.base_color_texture.is_none(),
+                    "S2000 blank taillight lens group must not sample the lights atlas"
+                );
+                assert!(
+                    visual.mesh_buffers[lens_indices[1]]
+                        .colors
+                        .iter()
+                        .all(|color| *color == TAILLIGHT_LENS_LIGHT_COLOR),
+                    "S2000 blank taillight lens must carry the opaque red light vertex colour"
+                );
+                let lights_index = lights_indices[0];
+                let lights_material =
+                    &visual.materials[visual.meshes[lights_index].material as usize];
+                assert_eq!(lights_material.name, "imported_lights");
+                assert!(!lights_material.outline);
+                assert_eq!(
+                    lights_material.base_color_texture,
+                    Some(lens_texture),
+                    "S2000 body lens and static lights share the lights atlas"
+                );
+            } else if car == "renault-clio-cup" {
+                let lens_texture = lens_material
+                    .base_color_texture
+                    .expect("Clio body_lens must reference the car_windows atlas");
+                assert!(visual.textures.get(lens_texture as usize).is_some());
+                let lights_index = lights_indices[0];
+                let lights_material =
+                    &visual.materials[visual.meshes[lights_index].material as usize];
+                assert_eq!(lights_material.name, "imported_lights");
+                assert!(!lights_material.outline);
+                let lights_texture = lights_material
+                    .base_color_texture
+                    .expect("Clio lights atlas must reference a texture");
+                assert!(visual.textures.get(lights_texture as usize).is_some());
+                assert_ne!(
+                    lens_texture, lights_texture,
+                    "Clio lens (car_windows) and non-lens lights atlases must be distinct"
+                );
+                let lens = &visual.mesh_buffers[lens_index];
+                assert!(
+                    lens.colors.iter().any(|color| {
+                        color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8
+                    }),
+                    "Clio body_lens must keep the red car_windows side-lens colours"
+                );
+                let is_brake = |color: &[f32; 3]| {
+                    color[0] > 0.015 && color[0] > color[1] * 1.35 && color[0] > color[2] * 1.35
+                };
+                let is_reverse = |color: &[f32; 3]| {
+                    if is_brake(color) {
+                        return false;
+                    }
+                    let max = color[0].max(color[1]).max(color[2]);
+                    let min = color[0].min(color[1]).min(color[2]);
+                    max - min < 0.12 && color[0] > 0.012
+                };
+                let boot_colors: Vec<[f32; 3]> = lens
+                    .positions
+                    .iter()
+                    .zip(lens.colors.iter())
+                    .filter(|(position, _)| {
+                        position[0].abs() >= 0.39
+                            && position[0].abs() <= 0.56
+                            && position[1] >= 0.845
+                            && position[1] <= 0.965
+                            && position[2] >= 1.82
+                            && position[2] <= 1.91
+                    })
+                    .map(|(_, color)| *color)
+                    .collect();
+                assert!(
+                    boot_colors.iter().any(is_brake),
+                    "Clio TAILLIGHT_LENS_BOOT strip must route into body_lens with red brake colours"
+                );
+                assert!(
+                    boot_colors.iter().any(is_reverse),
+                    "Clio TAILLIGHT_LENS_BOOT strip must route into body_lens with teal reverse colours"
+                );
+
+                // BODY_mm_lights joins a textured body_lens group on the
+                // lights atlas (body_lens_2), so its neutral-grey reverse and
+                // dark-red brake triangles split in the renderer.
+                let body_lights_lens_index = lens_indices[1];
+                assert_eq!(visual.meshes[body_lights_lens_index].name, "body_lens_2");
+                let body_lights_lens_material =
+                    &visual.materials[visual.meshes[body_lights_lens_index].material as usize];
+                assert_eq!(body_lights_lens_material.name, "imported_lens_2");
+                assert_eq!(
+                    body_lights_lens_material.base_color_texture,
+                    Some(lights_texture),
+                    "Clio BODY_mm_lights lens group must use the lights atlas"
+                );
+
+                // The high-mounted BRAKES_BOOT lamp is an untextured opaque red
+                // brake lens in body_lens_3.
+                let brake_index = lens_indices[2];
+                assert_eq!(visual.meshes[brake_index].name, "body_lens_3");
+                let brake_material =
+                    &visual.materials[visual.meshes[brake_index].material as usize];
+                assert_eq!(brake_material.name, "imported_lens_3");
+                assert!(brake_material.base_color_texture.is_none());
+                assert!(
+                    visual.mesh_buffers[brake_index]
+                        .colors
+                        .iter()
+                        .all(|color| *color == TAILLIGHT_LENS_LIGHT_COLOR),
+                    "Clio high brake lamp must carry the opaque red light vertex colour"
+                );
+            } else {
+                let lens_texture = lens_material
+                    .base_color_texture
+                    .expect("textured body_lens must reference a texture");
+                assert!(visual.textures.get(lens_texture as usize).is_some());
+                if car == "shelby-gt500" {
+                    assert!(
+                        lights_indices.is_empty(),
+                        "Shelby has no non-lens lights nodes after BODY_mm_lights routes to body_lens"
+                    );
+                } else {
+                    let lights_index = lights_indices[0];
+                    let lights_material =
+                        &visual.materials[visual.meshes[lights_index].material as usize];
+                    assert_eq!(lights_material.name, "imported_lights");
+                    assert!(!lights_material.outline);
+                    let lights_texture = lights_material
+                        .base_color_texture
+                        .expect("textured body_lights must reference a texture");
+                    assert!(visual.textures.get(lights_texture as usize).is_some());
+                    assert_eq!(
+                        lens_texture, lights_texture,
+                        "{car} lens and non-lens lights share one source atlas texture ref"
+                    );
+                }
+                assert!(
+                    visual.mesh_buffers[lens_index]
+                        .colors
+                        .iter()
+                        .any(|color| { color[0] > 0.2 && color[1] > 0.1 }),
+                    "{car} body_lens must preserve visible lens colours"
+                );
+
+                // Per-side BRAKES_LEFT/RIGHT lamps join the untextured opaque
+                // red brake lens group (body_lens_2).
+                let brake_index = lens_indices[1];
+                assert_eq!(visual.meshes[brake_index].name, "body_lens_2");
+                let brake_material =
+                    &visual.materials[visual.meshes[brake_index].material as usize];
+                assert_eq!(brake_material.name, "imported_lens_2");
+                assert!(brake_material.base_color_texture.is_none());
+                let brake = &visual.mesh_buffers[brake_index];
+                assert!(!brake.positions.is_empty());
+                assert!(
+                    brake
+                        .colors
+                        .iter()
+                        .all(|color| *color == TAILLIGHT_LENS_LIGHT_COLOR),
+                    "{car} side brake lamps must carry the opaque red light vertex colour"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn brakes_left_and_right_route_to_opaque_red_body_lens() {
+        assert!(is_brake_side_node("LOD_A_BRAKES_LEFT_mm_lights"));
+        assert!(is_brake_side_node("LOD_A_BRAKES_RIGHT_mm_lights"));
+        assert!(!is_brake_side_node("LOD_A_BRAKES_BOOT_mm_lights"));
+        assert!(!is_brake_side_node("LOD_A_BRAKE_CALIPER_REAR_LEFT_mm_misc"));
+        assert!(is_lens_node("LOD_A_BRAKES_LEFT_mm_lights"));
+        assert!(is_lens_node("LOD_A_BRAKES_RIGHT_mm_lights"));
+        assert!(!is_lights_node("LOD_A_BRAKES_LEFT_mm_lights"));
+        assert!(!is_lights_node("LOD_A_BRAKES_RIGHT_mm_lights"));
+
+        for car in [
+            "mercedes-190e-evo2",
+            "shelby-gt500",
+            "honda-s2000-gt",
+            "renault-clio-cup",
+            "lotus-3-eleven",
+        ] {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../fixtures/cars/{car}/{car}.glb"));
+            let (document, buffers, _images) =
+                gltf::import(&path).expect("fixture GLB import for side brake check");
+            let scene = document
+                .default_scene()
+                .or_else(|| document.scenes().next())
+                .expect("fixture scene");
+            let mut side_vertices = 0usize;
+            let mut left_vertices = 0usize;
+            let mut right_vertices = 0usize;
+            let mut expected_red_vertices = 0usize;
+            for node in scene_nodes(&scene) {
+                let name = node.name().unwrap_or("").to_string();
+                let upper = name.to_ascii_uppercase();
+                let Some(mesh) = node.mesh() else {
+                    continue;
+                };
+                if is_steering_wheel_node(&name)
+                    || upper.contains("WHEEL")
+                    || upper.contains("LOGO")
+                    || upper.contains("DASHBOARD")
+                    || is_cabin_node(&name)
+                    || mesh_has_wheel_material(&mesh)
+                    || is_wheel_assembly_part(&name)
+                {
+                    continue;
+                }
+                for primitive in mesh.primitives() {
+                    let material = primitive.material();
+                    let material_name = material.name();
+                    let has_texture = has_base_color_texture(&material);
+                    let count = primitive_vertex_count(&primitive, &buffers);
+                    if is_brake_side_node(&name) {
+                        assert!(
+                            !is_glass_split_primitive(&name, material_name, has_texture),
+                            "{car} {name} side brake lamp must not route to body_glass"
+                        );
+                        assert_eq!(
+                            lens_light_vertex_color(&name, material_name, has_texture),
+                            Some(TAILLIGHT_LENS_LIGHT_COLOR),
+                            "{car} {name} side brake lamp must override to opaque red"
+                        );
+                        side_vertices += count;
+                        if upper.contains("BRAKES_LEFT") {
+                            left_vertices += count;
+                        }
+                        if upper.contains("BRAKES_RIGHT") {
+                            right_vertices += count;
+                        }
+                    }
+                    if is_brake_lens_node(&name)
+                        || (is_taillight_lens_node(&name)
+                            && is_glass_lens_material(material_name, has_texture))
+                    {
+                        expected_red_vertices += count;
+                    }
+                }
+            }
+            assert!(
+                side_vertices > 0,
+                "{car} must have BRAKES_LEFT/RIGHT geometry"
+            );
+            assert!(
+                left_vertices > 0 && right_vertices > 0,
+                "{car} must have both BRAKES_LEFT and BRAKES_RIGHT geometry"
+            );
+
+            let visual = import_car(&path).expect("fixture import").visual;
+            let untextured_lens = visual
+                .meshes
+                .iter()
+                .enumerate()
+                .filter(|(index, mesh)| {
+                    (mesh.name == "body_lens" || mesh.name.starts_with("body_lens_"))
+                        && visual.materials[mesh.material as usize]
+                            .base_color_texture
+                            .is_none()
+                        && !visual.mesh_buffers[*index].positions.is_empty()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                untextured_lens.len(),
+                1,
+                "{car} brake lamps must share one untextured body_lens group"
+            );
+            let brake_index = untextured_lens[0].0;
+            let brake = &visual.mesh_buffers[brake_index];
+            assert!(
+                brake.positions.len() >= side_vertices,
+                "{car} untextured body_lens group must include side brake lamp vertices"
+            );
+            assert_eq!(
+                brake.positions.len(),
+                expected_red_vertices,
+                "{car} untextured body_lens group must hold exactly the red brake lens vertices"
+            );
+            assert!(
+                brake
+                    .colors
+                    .iter()
+                    .all(|color| *color == TAILLIGHT_LENS_LIGHT_COLOR),
+                "{car} side brake lamps must be opaque red in body_lens"
+            );
+        }
+    }
+
+    #[test]
+    fn glass_lens_covers_are_tinted_by_role_and_windows_stay_dark() {
+        fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+            a.iter()
+                .zip(b.iter())
+                .all(|(lhs, rhs)| (lhs - rhs).abs() < 1e-6)
+        }
+
+        for car in ["honda-s2000-gt", "lotus-3-eleven"] {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../fixtures/cars/{car}/{car}.glb"));
+            let (document, buffers, _images) =
+                gltf::import(&path).expect("fixture GLB import for lens tint check");
+            let scene = document
+                .default_scene()
+                .or_else(|| document.scenes().next())
+                .expect("fixture scene");
+            let mut expected_headlight = 0usize;
+            let mut expected_windows = 0usize;
+            for node in &scene_nodes(&scene) {
+                let name = node.name().unwrap_or("").to_string();
+                let upper = name.to_ascii_uppercase();
+                let Some(mesh) = node.mesh() else {
+                    continue;
+                };
+                if is_steering_wheel_node(&name)
+                    || upper.contains("WHEEL")
+                    || upper.contains("LOGO")
+                    || upper.contains("DASHBOARD")
+                    || is_cabin_node(&name)
+                    || mesh_has_wheel_material(&mesh)
+                    || is_wheel_assembly_part(&name)
+                {
+                    continue;
+                }
+                for primitive in mesh.primitives() {
+                    let material = primitive.material();
+                    let material_name = material.name();
+                    if !is_glass_split_primitive(
+                        &name,
+                        material_name,
+                        has_base_color_texture(&material),
+                    ) {
+                        continue;
+                    }
+                    let count = primitive_vertex_count(&primitive, &buffers);
+                    if is_lens_node(&name) {
+                        assert!(
+                            upper.contains("HEADLIGHT"),
+                            "{car} {name} blank taillight lens must not join body_glass"
+                        );
+                        expected_headlight += count;
+                    } else {
+                        expected_windows += count;
+                    }
+                }
+            }
+
+            let visual = import_car(&path).expect("fixture import").visual;
+            let glass_index = visual
+                .meshes
+                .iter()
+                .position(|mesh| mesh.name == "body_glass")
+                .expect("body_glass mesh");
+            let glass = &visual.mesh_buffers[glass_index];
+            let headlight = glass
+                .colors
+                .iter()
+                .filter(|color| close(**color, HEADLIGHT_LENS_GLASS_COLOR))
+                .count();
+            let windows = glass
+                .colors
+                .iter()
+                .filter(|color| close(**color, IMPORTED_GLASS_COLOR))
+                .count();
+
+            assert!(
+                expected_headlight > 0,
+                "{car} headlight lens covers must join body_glass"
+            );
+            assert!(
+                expected_windows > 0,
+                "{car} regular windows must join body_glass"
+            );
+            assert_eq!(
+                headlight, expected_headlight,
+                "{car} headlight lens glass vertices must use the light lens tint"
+            );
+            assert_eq!(
+                windows, expected_windows,
+                "{car} regular window glass must keep the standard dark glass colour"
+            );
+            assert_eq!(
+                headlight + windows,
+                glass.colors.len(),
+                "{car} body_glass vertex colours must be fully accounted for"
+            );
+            let material = &visual.materials[visual.meshes[glass_index].material as usize];
+            assert_eq!(material.name, "imported_glass");
+            assert_eq!(material.base_color[3], 0.32);
+        }
+    }
+
+    #[test]
+    fn blank_taillight_lens_routes_to_body_lens_red_and_headlight_stays_glass() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/cars/honda-s2000-gt/honda-s2000-gt.glb");
+        let (document, buffers, _images) =
+            gltf::import(&path).expect("s2000 GLB import for taillight routing");
+        let scene = document
+            .default_scene()
+            .or_else(|| document.scenes().next())
+            .expect("s2000 scene");
+        let mut expected_lens_vertices = 0usize;
+        let mut expected_headlight_vertices = 0usize;
+        for node in &scene_nodes(&scene) {
+            let name = node.name().unwrap_or("").to_string();
+            let upper = name.to_ascii_uppercase();
+            let Some(mesh) = node.mesh() else {
+                continue;
+            };
+            if is_steering_wheel_node(&name)
+                || upper.contains("WHEEL")
+                || upper.contains("LOGO")
+                || upper.contains("DASHBOARD")
+                || is_cabin_node(&name)
+                || mesh_has_wheel_material(&mesh)
+                || is_wheel_assembly_part(&name)
+            {
+                continue;
+            }
+            for primitive in mesh.primitives() {
+                let material = primitive.material();
+                let material_name = material.name();
+                let has_texture = has_base_color_texture(&material);
+                let blank_windows = is_glass_lens_material(material_name, has_texture);
+                let count = primitive_vertex_count(&primitive, &buffers);
+                if (is_taillight_lens_node(&name) && blank_windows) || is_brake_lens_node(&name) {
+                    assert!(
+                        !is_glass_split_primitive(&name, material_name, has_texture),
+                        "S2000 {name} red brake lens must not route to body_glass"
+                    );
+                    assert_eq!(
+                        lens_light_vertex_color(&name, material_name, has_texture),
+                        Some(TAILLIGHT_LENS_LIGHT_COLOR),
+                        "S2000 {name} must carry the opaque red light vertex colour"
+                    );
+                    expected_lens_vertices += count;
+                }
+                if is_lens_node(&name) && upper.contains("HEADLIGHT") && blank_windows {
+                    assert!(
+                        is_glass_split_primitive(&name, material_name, has_texture),
+                        "S2000 {name} headlight lens must stay in body_glass"
+                    );
+                    expected_headlight_vertices += count;
+                }
+            }
+        }
+        assert!(
+            expected_lens_vertices > 0,
+            "S2000 must have red taillight/brake lens geometry"
+        );
+        assert!(
+            expected_headlight_vertices > 0,
+            "S2000 must have blank headlight lens geometry"
+        );
+
+        let visual = import_car(&path).expect("s2000 import").visual;
+        let lens_index = visual
+            .meshes
+            .iter()
+            .enumerate()
+            .position(|(index, mesh)| {
+                (mesh.name == "body_lens" || mesh.name.starts_with("body_lens_"))
+                    && visual.materials[visual.meshes[index].material as usize]
+                        .base_color_texture
+                        .is_none()
+            })
+            .expect("S2000 blank taillight lens must create an untextured body_lens group");
+        assert_eq!(visual.meshes[lens_index].name, "body_lens_2");
+        let lens_material = &visual.materials[visual.meshes[lens_index].material as usize];
+        assert_eq!(lens_material.name, "imported_lens_2");
+        assert!(
+            lens_material.base_color_texture.is_none(),
+            "S2000 blank lens group must not sample the textured lights atlas"
+        );
+        let lens = &visual.mesh_buffers[lens_index];
+        assert_eq!(
+            lens.positions.len(),
+            expected_lens_vertices,
+            "S2000 untextured body_lens group must hold exactly the red taillight and brake lamp lens vertices"
+        );
+        assert!(
+            lens.colors
+                .iter()
+                .all(|color| *color == TAILLIGHT_LENS_LIGHT_COLOR),
+            "S2000 blank taillight lens must carry the opaque red light vertex colour"
+        );
+        let red_triangles = lens
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|triangle| {
+                triangle.iter().all(|&vertex| {
+                    let color = lens.colors[vertex as usize];
+                    color[0] > 0.12
+                        && color[0] > color[1] * 1.5
+                        && color[1] > color[2] * 1.1
+                        && color[1] < 0.35
+                })
+            })
+            .count();
+        assert!(
+            red_triangles > 0,
+            "S2000 taillight lens triangles must qualify for the brake-light split"
+        );
+
+        // BODY_mm_lights now joins a textured body_lens group on the lights
+        // atlas instead of the static body_lights mesh.
+        let body_lens_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body_lens")
+            .expect("S2000 textured body_lens lights-atlas group");
+        let body_lens_material =
+            &visual.materials[visual.meshes[body_lens_index].material as usize];
+        assert_eq!(body_lens_material.name, "imported_lens");
+        assert!(
+            body_lens_material.base_color_texture.is_some(),
+            "S2000 BODY_mm_lights body_lens group must keep its lights texture"
+        );
+        let atlas_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body_lights")
+            .expect("S2000 textured body_lights atlas");
+        assert!(
+            visual.materials[visual.meshes[atlas_index].material as usize]
+                .base_color_texture
+                .is_some(),
+            "S2000 textured body_lights atlas must keep its texture"
+        );
+
+        let glass_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body_glass")
+            .expect("s2000 body_glass mesh");
+        let glass = &visual.mesh_buffers[glass_index];
+        let glass_headlight = glass
+            .colors
+            .iter()
+            .filter(|&&color| color == HEADLIGHT_LENS_GLASS_COLOR)
+            .count();
+        assert_eq!(
+            glass_headlight, expected_headlight_vertices,
+            "S2000 headlight lens covers must stay in body_glass with the light tint"
+        );
+        assert!(
+            glass
+                .colors
+                .iter()
+                .all(|color| !(*color == TAILLIGHT_LENS_LIGHT_COLOR)),
+            "S2000 taillight lens must not remain tinted red in body_glass"
+        );
+    }
+
+    #[test]
+    fn textured_lights_and_lenses_preserve_uvs_and_source_vertex_colours() {
+        let s2000_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/cars/honda-s2000-gt/honda-s2000-gt.glb");
+        let s2000 = import_car(&s2000_path).expect("s2000 GLB import").visual;
+        let lights_index = s2000
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body_lights")
+            .expect("s2000 body_lights mesh");
+        let lights_material = &s2000.materials[s2000.meshes[lights_index].material as usize];
+        assert_eq!(lights_material.name, "imported_lights");
+        assert!(
+            lights_material.base_color_texture.is_some(),
+            "s2000 body_lights must reference a baked lights texture"
+        );
+        let lights = &s2000.mesh_buffers[lights_index];
+        assert_eq!(lights.positions.len(), lights.uvs.len());
+        assert!(
+            lights.uvs.iter().any(|uv| uv[0] != 0.0 || uv[1] != 0.0),
+            "s2000 body_lights must keep its source UVs"
+        );
+        assert!(
+            lights.colors.iter().any(|color| *color != [1.0, 1.0, 1.0]),
+            "textured body_lights buffers must keep sampled source colours"
+        );
+
+        let clio_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/cars/renault-clio-cup/renault-clio-cup.glb");
+        let clio = import_car(&clio_path).expect("clio GLB import").visual;
+        let mesh_index = |name: &str| {
+            clio.meshes
+                .iter()
+                .position(|mesh| mesh.name == name)
+                .unwrap_or_else(|| panic!("Clio {name} mesh"))
+        };
+        let lens_index = mesh_index("body_lens");
+        let body_lights_lens_index = mesh_index("body_lens_2");
+        let brake_index = mesh_index("body_lens_3");
+        let lights_index = mesh_index("body_lights");
+        let mut texture_indices = Vec::new();
+        for (expected_material, mesh_index) in [
+            ("imported_lights", lights_index),
+            ("imported_lens", lens_index),
+            ("imported_lens_2", body_lights_lens_index),
+        ] {
+            let material = &clio.materials[clio.meshes[mesh_index].material as usize];
+            assert_eq!(material.name, expected_material);
+            assert_eq!(material.base_color, [1.0, 1.0, 1.0, 1.0]);
+            assert!(!material.outline);
+            let texture = material
+                .base_color_texture
+                .expect("clio textured lights/lens group must reference its source texture");
+            texture_indices.push(texture);
+            let mesh = &clio.mesh_buffers[mesh_index];
+            assert_eq!(mesh.positions.len(), mesh.uvs.len());
+            assert!(
+                mesh.colors.iter().any(|color| *color != [1.0, 1.0, 1.0]),
+                "clio {} must keep sampled source vertex colours",
+                clio.meshes[mesh_index].name
+            );
+        }
+        assert_eq!(
+            texture_indices[0], texture_indices[2],
+            "Clio non-lens lights and BODY_mm_lights lens group share the lights atlas"
+        );
+        assert_ne!(
+            texture_indices[0], texture_indices[1],
+            "Clio car_windows and lights groups must reference distinct source textures"
+        );
+        let brake_material = &clio.materials[clio.meshes[brake_index].material as usize];
+        assert_eq!(brake_material.name, "imported_lens_3");
+        assert!(
+            brake_material.base_color_texture.is_none(),
+            "Clio high brake lamp must be untextured"
+        );
+        assert!(
+            clio.mesh_buffers[brake_index]
+                .colors
+                .iter()
+                .all(|color| *color == TAILLIGHT_LENS_LIGHT_COLOR),
+            "Clio high brake lamp must carry the opaque red light vertex colour"
+        );
+    }
+
+    #[test]
     fn source_steering_wheel_nodes_are_not_road_wheels() {
         assert!(is_steering_wheel_node("LOD_A_STEERING_WHEEL_mm_cab"));
         assert!(is_steering_wheel_node("steering_wheel"));
@@ -1385,6 +2833,137 @@ mod steering_wheel_tests {
         let mut flipped = Vec::new();
         push_triangle_indices(&mut flipped, &[0, 1, 2, 3, 4, 5], 10, true);
         assert_eq!(flipped, vec![10, 12, 11, 13, 15, 14]);
+    }
+
+    #[test]
+    fn body_mm_lights_geometry_routes_to_textured_lens_clusters() {
+        for car in [
+            "mercedes-190e-evo2",
+            "shelby-gt500",
+            "honda-s2000-gt",
+            "renault-clio-cup",
+            "lotus-3-eleven",
+        ] {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../fixtures/cars/{car}/{car}.glb"));
+            let (document, buffers, _images) =
+                gltf::import(&path).expect("fixture GLB import for BODY lights check");
+            let scene = document
+                .default_scene()
+                .or_else(|| document.scenes().next())
+                .expect("fixture scene");
+            let mut body_vertices = 0usize;
+            let mut body_node_found = false;
+            for node in scene_nodes(&scene) {
+                let name = node.name().unwrap_or("").to_string();
+                let Some(mesh) = node.mesh() else {
+                    continue;
+                };
+                if !is_body_lights_node(&name) {
+                    continue;
+                }
+                body_node_found = true;
+                assert!(
+                    is_lens_node(&name) && !is_lights_node(&name),
+                    "{car} {name} must route to body_lens, not body_lights"
+                );
+                for primitive in mesh.primitives() {
+                    let material = primitive.material();
+                    assert!(
+                        has_base_color_texture(&material),
+                        "{car} {name} must carry its source lights texture"
+                    );
+                    body_vertices += primitive_vertex_count(&primitive, &buffers);
+                }
+            }
+            assert!(body_node_found, "{car} must have a BODY_mm_lights node");
+            assert!(body_vertices > 0, "{car} must have BODY_mm_lights geometry");
+
+            let visual = import_car(&path).expect("fixture import").visual;
+            let body_lens_groups: Vec<usize> = visual
+                .meshes
+                .iter()
+                .enumerate()
+                .filter(|(index, mesh)| {
+                    (mesh.name == "body_lens" || mesh.name.starts_with("body_lens_"))
+                        && visual.materials[mesh.material as usize]
+                            .base_color_texture
+                            .is_some()
+                        && !visual.mesh_buffers[*index].positions.is_empty()
+                })
+                .map(|(index, _)| index)
+                .collect();
+            assert!(
+                !body_lens_groups.is_empty(),
+                "{car} must have a textured body_lens group for BODY_mm_lights"
+            );
+            let body_lens_vertices: usize = body_lens_groups
+                .iter()
+                .map(|&index| visual.mesh_buffers[index].positions.len())
+                .sum();
+            assert!(
+                body_lens_vertices >= body_vertices,
+                "{car} textured body_lens groups must include BODY_mm_lights geometry"
+            );
+        }
+
+        let clio_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/cars/renault-clio-cup/renault-clio-cup.glb");
+        let clio = import_car(&clio_path).expect("clio GLB import").visual;
+        let body_lens_index = clio
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body_lens_2")
+            .expect("Clio BODY_mm_lights body_lens_2 mesh");
+        let material = &clio.materials[clio.meshes[body_lens_index].material as usize];
+        assert_eq!(material.name, "imported_lens_2");
+        assert!(
+            material.base_color_texture.is_some(),
+            "Clio BODY_mm_lights mesh must be textured from the lights atlas"
+        );
+        let mesh = &clio.mesh_buffers[body_lens_index];
+        let cluster_count = |side: f32| {
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|triangle| {
+                    let center: [f32; 3] = std::array::from_fn(|axis| {
+                        triangle
+                            .iter()
+                            .map(|&vertex| mesh.positions[vertex as usize][axis])
+                            .sum::<f32>()
+                            / 3.0
+                    });
+                    center[0] * side > 0.55
+                        && center[0].abs() <= 0.80
+                        && center[1] >= 0.83
+                        && center[1] <= 1.0
+                        && center[2] >= 1.5
+                        && center[2] <= 1.9
+                })
+                .count()
+        };
+        let left = cluster_count(-1.0);
+        let right = cluster_count(1.0);
+        assert_eq!(left, 34, "Clio left cluster BODY_mm_lights triangles");
+        assert_eq!(right, 34, "Clio right cluster BODY_mm_lights triangles");
+        assert!(
+            mesh.colors.iter().any(|color| {
+                let max = color[0].max(color[1]).max(color[2]);
+                let min = color[0].min(color[1]).min(color[2]);
+                !(color[0] > 0.05 && color[0] > color[1] * 1.5 && color[0] > color[2] * 1.5)
+                    && max - min < 0.15
+                    && color[0] > 0.20
+            }),
+            "Clio BODY_mm_lights must include neutral-grey reverse-classifiable colours"
+        );
+        assert!(
+            mesh.colors.iter().any(|color| {
+                color[0] > 0.05 && color[0] > color[1] * 1.5 && color[0] > color[2] * 1.5
+            }),
+            "Clio BODY_mm_lights must include dark-red brake-classifiable colours"
+        );
     }
 
     #[test]

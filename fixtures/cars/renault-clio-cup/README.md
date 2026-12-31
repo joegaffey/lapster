@@ -6,15 +6,24 @@ front-wheel drive (`--drive-layout front`).
 
 ## Attribution
 
-- **Attribution / license:** pending (to be supplied by product owner). No
-  author, license, or credit claim is inferred from the source archive.
+- **Title:** 2013 Renault Clio Cup
+- **Author:** OUTPISTON
+- **Source:** https://sketchfab.com/3d-models/2013-renault-clio-cup-38f1a83283c141dca7eee8aa13e5a3f2
+- **License:** CC Attribution-NonCommercial-ShareAlike (CC BY-NC-SA)
+- **License URL:** https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Required credit line:
+
+> 2013 Renault Clio Cup by OUTPISTON, CC BY-NC-SA, via Sketchfab.
+
+CC BY-NC-SA is non-commercial: it does not imply commercial-use clearance.
+Renault, Clio, and Clio Cup are trademarks of their respective owners.
+Lapster does not imply manufacturer affiliation.
+
 - **Source archive:** untracked repo-root `car_models/2013-renault-clio-cup.zip`
   (sha256 `4ad5b034c17b761fcd355ab018d03dea39300a5f9596e887ca2490065d565a83`).
 - **Source GLB inside archive:** `source/2013 Renault Clio Cup.glb`
   (sha256 `017db1901c9b22231bf5627339dc9d3fd30d8f176f191ec2c72aef5ca254b60c`).
-
-Renault, Clio, and Clio Cup are trademarks of their respective owners.
-Lapster does not imply manufacturer affiliation.
 
 ## Files
 
@@ -44,14 +53,46 @@ Lapster does not imply manufacturer affiliation.
 - Category: `road`
 - Differential manifest hint: `0.60` (LSD)
 - Drivetrain layout: `front` (FWD)
-- SHA-256: `7a78e8203f9b8062f949945e2e76ea7681f3412585f718629122c6ec654ec373`
-- Byte size: 1,860,020 bytes.
+- SHA-256: `8af9c4572ffe47ecd8de486d7e12348bc626c4fb884edd5221870e91fb3e3591`
+- Byte size: 3,957,988 bytes.
 - Schema: 4
-- 33,895 vertices, 30,389 triangles, 5 materials, 0 textures, 8 draw calls.
-- Body, separate vertex-coloured `body_cabin` mesh (interior and `_CAB` door
-  trims, using the `imported_cabin` material), semi-transparent `body_glass`
-  mesh, four road wheels, and the shared `steering_wheel` mesh using the single
-  vertex-coloured `imported_steering_wheel` material.
+- 33,895 vertices, 30,389 triangles, 9 materials, 2 textures, 12 draw calls.
+- Body, separate `body_lights` mesh (static non-lens `_mm_lights` nodes on the
+  baked lights atlas), separate `body_lens`/`body_lens_2`/`body_lens_3` meshes
+  (textured `_mm_windows` lens cluster including the `TAILLIGHT_LENS_BOOT`
+  strip on the `car_windows` atlas, textured `BODY_mm_lights` main cluster
+  geometry on the baked lights atlas, plus untextured high-mounted
+  `BRAKES_BOOT_mm_lights` stop lamp and per-side `BRAKES_{LEFT,RIGHT}_mm_lights`
+  brake lamps), separate
+  vertex-coloured `body_cabin` mesh (interior and `_CAB` door trims, using the
+  `imported_cabin` material), semi-transparent `body_glass` mesh, four road
+  wheels, and the shared `steering_wheel` mesh using the single vertex-coloured
+  `imported_steering_wheel` material.
+- Side lens nodes (`TAILLIGHT_LENS_{LEFT,RIGHT}_mm_windows`,
+  `TAILLIGHT_LENS_BOOT_mm_windows`, `HEADLIGHT_LENS_*_mm_windows`) are split
+  into textured `body_lens`, keeping their `car_windows` material, atlas
+  texture, UVs, and red/teal lens vertex colours. The boot-lid
+  `TAILLIGHT_LENS_BOOT_mm_windows` strip is an inner rear light-cluster lens
+  strip (two pieces at x≈±0.4..0.6), so its red and teal colours route into
+  `body_lens` for the renderer's brake/reverse split instead of staying
+  static. `BODY_mm_lights` main lamp-cluster geometry (including the
+  side-cluster dark-grey strip and surrounding inner light parts, 34 triangles
+  per side in the rear cluster box, with neutral-grey reverse-classifiable and
+  dark-red brake-classifiable lights-atlas colours) is split into textured
+  `body_lens_2` on the baked lights atlas so the renderer's lens heuristics
+  split those reverse/brake triangles while non-rear geometry stays visible.
+  The high-mounted `BRAKES_BOOT_mm_lights` stop lamp and per-side
+  `BRAKES_{LEFT,RIGHT}_mm_lights` brake lamps are split into untextured
+  `body_lens_3` with opaque red vertex colours (`[0.45, 0.04, 0.02]`),
+  restoring the high brake light and lighting more of the rear cluster. Other
+  non-lens `_mm_lights` nodes (`BOOT_mm_lights`, `FRONTBUMPER_mm_lights`,
+  `REARBUMPER_mm_lights`, `MIRROR_*_mm_lights`) stay in `body_lights` on the
+  baked lights atlas.
+  Both atlases are baked as real textures (512 max) and sampled source vertex
+  colours are preserved, so brake/reverse splitting acts on the lens clusters
+  and brake lamps, and body paint recolouring cannot overwrite light colours.
+  The material-aware importer keeps the textured `_mm_windows` lens nodes out
+  of `body_glass`.
 - Window nodes (`LOD_A_GLASS_*_mm_windows`) are split into `body_glass` with
   the standard dark glass appearance. `LOD_A_GLASS_FRONT_mm_ext` uses the
   exterior paint material (`mm_ext`) and is a painted roof/windscreen header

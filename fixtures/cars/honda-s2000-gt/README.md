@@ -5,15 +5,24 @@ the road category and is paintable in the garage.
 
 ## Attribution
 
-- **Attribution / license:** pending (to be supplied by product owner). No
-  author, license, or credit claim is inferred from the source archive.
+- **Title:** 2009 Honda S2000 GT
+- **Author:** OUTPISTON
+- **Source:** https://sketchfab.com/3d-models/2009-honda-s2000-gt-9b2c0b49f2934741b19ccc48a4ec326e
+- **License:** CC Attribution-NonCommercial-ShareAlike (CC BY-NC-SA)
+- **License URL:** https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Required credit line:
+
+> 2009 Honda S2000 GT by OUTPISTON, CC BY-NC-SA, via Sketchfab.
+
+CC BY-NC-SA is non-commercial: it does not imply commercial-use clearance.
+Honda and S2000 are trademarks of their respective owners. Lapster does not
+imply manufacturer affiliation.
+
 - **Source archive:** untracked repo-root `car_models/2009-honda-s2000-gt.zip`
   (sha256 `f6005e2e9fe34fe676efa65b8bcb5993f5fd3609abcd301b96e1b5ed86ccdaad`).
 - **Source GLB inside archive:** `source/2009 Honda S2000 GT.glb`
   (sha256 `523dd81dd7e51b88e0780136d23d3689a18c5236fa42a862dc915378d130bdb8`).
-
-Honda and S2000 are trademarks of their respective owners. Lapster does not
-imply manufacturer affiliation.
 
 ## Files
 
@@ -40,19 +49,41 @@ imply manufacturer affiliation.
 - ID: `honda-s2000-gt`
 - Category: `road`
 - Differential manifest hint: `0.50` (LSD)
-- SHA-256: `03ae8163754008d57852953ec4a3da4da393ba0de95b3c7a429300b0e0888439`
-- Byte size: 2,599,540 bytes.
+- SHA-256: `4f440d66f825bdadeafbf75c330f6578075a964bc07c525c21e29ed1196aa6b5`
+- Byte size: 3,648,692 bytes.
 - Schema: 4
-- 46,333 vertices, 46,415 triangles, 5 materials, 0 textures, 8 draw calls.
-- Body, separate vertex-coloured `body_cabin` mesh (interior and `_CAB` door
-  trims, using the `imported_cabin` material), semi-transparent `body_glass`
-  mesh, four road wheels, and the shared `steering_wheel` mesh using the single
-  vertex-coloured `imported_steering_wheel` material.
-- Window nodes (`LOD_A_GLASS*_mm_windows`) are split into `body_glass` with the
-  standard dark glass appearance; `MIRROR_GLASS` nodes stay opaque body
-  geometry so they remain visible in cockpit view. Headlight and taillight
-  lenses use `_mm_windows` node names without `GLASS` and stay opaque body
-  geometry.
+- 46,333 vertices, 46,415 triangles, 8 materials, 1 texture, 11 draw calls.
+- Body, separate `body_lights` mesh (static non-lens `CHASSIS_mm_lights` and
+  `BOOT_mm_lights`, using the `imported_lights` material with the baked source
+  lights atlas and preserved UVs), separate `body_lens`/`body_lens_2` meshes
+  (textured `body_lens` for `BODY_mm_lights` main cluster geometry on the
+  lights atlas, plus untextured `body_lens_2` for blank taillight lens
+  covers, the high-mounted `BRAKES_BOOT` stop lamp, and per-side
+  `BRAKES_LEFT`/`BRAKES_RIGHT` brake lamps with opaque red vertex colours),
+  separate
+  vertex-coloured `body_cabin` mesh (interior and `_CAB` door trims, using the
+  `imported_cabin` material), semi-transparent `body_glass` mesh, four road
+  wheels, and the shared `steering_wheel` mesh using the single vertex-coloured
+  `imported_steering_wheel` material.
+- Non-lens lights nodes (`CHASSIS_mm_lights`, `BOOT_mm_lights`) are split
+  into `body_lights`. `BODY_mm_lights` main cluster geometry routes into
+  textured `body_lens` on the same lights atlas, so brake/reverse splitting
+  acts on it. The source lights atlas is baked as a real texture (512 max)
+  on both textured materials, while sampled source vertex colours are kept in
+  the mesh buffers so body paint recolouring cannot overwrite light surfaces.
+- Window nodes (`LOD_A_GLASS*_mm_windows`) and clear headlight lens covers
+  (`*_HEADLIGHT*_LENS*_mm_windows`, kept on the blank
+  `Vehicle_Exterior_mm_windows` source material with no base-colour texture)
+  are split into `body_glass`. Window glass keeps the standard dark glass
+  appearance, while headlight lens covers are clear/light-tinted. Blank
+  taillight lens covers (`LOD_A_TAILLIGHT_LENS_{LEFT,RIGHT}_mm_windows`), the
+  high-mounted `BRAKES_BOOT_mm_lights` stop lamp, and per-side
+  `BRAKES_{LEFT,RIGHT}_mm_lights` brake lamps are opaque red lamp lenses routed
+  to untextured `body_lens_2` with opaque red vertex colours (`[0.45, 0.04, 0.02]`),
+  so the renderer's brake/reverse split restores the tail, high, and side brake
+  lights; the textured `body_lens` group holds `BODY_mm_lights` on the lights
+  atlas and leaves the static `body_lights` atlas unchanged. `MIRROR_GLASS` nodes stay opaque body geometry so they remain
+  visible in cockpit view.
 - Source `LOD_A_STEERING_WHEEL_mm_cab` is skipped by the importer; the shared
   sports steering wheel is embedded instead.
 - Paintable: the `body` mesh is vertex-coloured with no base-colour texture,

@@ -15,30 +15,35 @@ safe to commit except where noted.
   rebuild steps.
 - `cars/mercedes-190e-evo2/`: 1990 Mercedes-Benz 190E 2.5-16 Evolution II road car by
   OUTPISTON (Sketchfab, CC BY-NC-SA non-commercial), with a road/sport setup, Car Calibration
-  export in `calibration.json`, and vertex-painted paintable body; see its README for
-  attribution, source shas, normalization, and rebuild steps.
-- `cars/shelby-gt500/`: 1967 Shelby GT500 road car with a road/sport setup, Car Calibration
-  export in `calibration.json`, and vertex-painted paintable body; separate source tyre/rotor
-  nodes merge into each wheel at import and negative-scale winding is handled by the importer.
-  Attribution/license pending (to be supplied by product owner); see its README for source
-  shas, normalization, and rebuild steps.
-- `cars/honda-s2000-gt/`: 2009 Honda S2000 GT road car with a road/sport setup, Car
-  Calibration export in `calibration.json`, and vertex-painted paintable body; wheel nodes
-  carry full rim/tyre/rotor assemblies and negative-scale left wheels are handled by the
-  importer. Attribution/license pending (to be supplied by product owner); see its README for
-  source shas, normalization, and rebuild steps.
-- `cars/renault-clio-cup/`: 2013 Renault Clio Cup road car (FWD) with a race-tuned setup,
-  Car Calibration export in `calibration.json`, vertex-painted paintable body, and embedded
-  shared steering wheel; the importer keeps the exterior-paint `LOD_A_GLASS_FRONT_mm_ext`
-  trim out of `body_glass` and handles negative-scale left wheels. Attribution/license
-  pending (to be supplied by product owner); see its README for source shas,
+  export in `calibration.json`, vertex-painted paintable body, and separate
+  `body_lights`/`body_lens` meshes sharing the source lights atlas texture plus
+  an untextured `body_lens_2` brake group for per-side `BRAKES_{LEFT,RIGHT}`
+  lamps; `BODY_mm_lights` main lamp-cluster geometry routes into the textured
+  `body_lens` on the lights atlas while `HOOD_mm_lights` stays static in
+  `body_lights`; see its README for attribution, source shas, normalization, and
+  rebuild steps.
+- `cars/shelby-gt500/`: 1967 Shelby GT500 road car by OUTPISTON (Sketchfab, CC BY-NC-SA
+  non-commercial), with a road/sport setup, Car Calibration export in `calibration.json`,
+  vertex-painted paintable body, separate `body_lens`/`body_lens_2` lamp meshes, and
+  merged source tyre/rotor wheels; see its README for attribution, source shas,
   normalization, and rebuild steps.
-- `cars/lotus-3-eleven/`: 2015 Lotus 3-Eleven road car with a road/sport setup, Car
-  Calibration export in `calibration.json`, and vertex-painted paintable body; the four
-  `LOD_A_ROTOR_*` corner nodes carry full rim/tyre/rotor assemblies with `_mm_wheel`
-  material, which the importer recognizes as four road wheels, and negative-scale left
-  wheels are handled by the importer. Attribution/license pending (to be supplied by
-  product owner); see its README for source shas, normalization, and rebuild steps.
+- `cars/honda-s2000-gt/`: 2009 Honda S2000 GT road car by OUTPISTON (Sketchfab, CC
+  BY-NC-SA non-commercial), with a road/sport setup, Car Calibration export in
+  `calibration.json`, vertex-painted paintable body, static `body_lights`, separate
+  `body_lens`/`body_lens_2` lamp meshes, clear headlight covers in `body_glass`, and
+  full wheel assemblies; see its README for attribution, source shas, normalization,
+  and rebuild steps.
+- `cars/renault-clio-cup/`: 2013 Renault Clio Cup road car (FWD) by OUTPISTON
+  (Sketchfab, CC BY-NC-SA non-commercial), with a race-tuned setup, Car Calibration
+  export in `calibration.json`, vertex-painted paintable body, static `body_lights`,
+  `body_lens`/`body_lens_2`/`body_lens_3` lamp meshes, and embedded shared steering
+  wheel; see its README for attribution, source shas, normalization, and rebuild steps.
+- `cars/lotus-3-eleven/`: 2015 Lotus 3-Eleven road car by OUTPISTON (Sketchfab, CC
+  BY-NC-SA non-commercial), with a road/sport setup, Car Calibration export in
+  `calibration.json`, vertex-painted paintable body, static `body_lights`, separate
+  `body_lens`/`body_lens_2` lamp meshes, clear headlight covers in `body_glass`, and
+  full wheel assemblies; see its README for attribution, source shas, normalization,
+  and rebuild steps.
 - `cars/sc-deckard-conejo/`: textured Speed Dreams demo car with Car Calibration export in
   `calibration.json`. Free Art License 1.3; see `docs/speed-dreams-pipeline.md` and its README
   for attribution and rebuild steps.

@@ -1,11 +1,33 @@
 # Project Progress
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 Current phase: **Additional road car imports (Shelby, S2000, Clio Cup, Lotus 3-Eleven)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Road car light fixes and attributions (2026-12-31)
+
+- Split source lights into `body_lights` (static textured non-lens lights)
+  and `body_lens` (textured and untextured lens meshes); renderer splits
+  `body_lens` brake/reverse triangles with relaxed lens-colour thresholds and
+  skips the legacy `body` rear-light heuristic when `body_lens` exists.
+- Routing fixed for all five OUTPISTON cars: `BODY_mm_lights` main clusters
+  and lens nodes go to textured `body_lens`; `BRAKES_BOOT` and per-side
+  `BRAKES_LEFT`/`BRAKES_RIGHT` route to opaque-red brake lens geometry; blank
+  S2000 taillight covers route to red `body_lens`; headlight lens covers stay
+  in `body_glass` with a light tint. Clio's `TAILLIGHT_LENS_BOOT` inner strips
+  are textured `body_lens` (not static), so reverse uses the full cluster and
+  boot chrome stays unlit.
+- Clio Cup rear lights confirmed good by product owner (reverse/brake cluster
+  and clasps); all five car packs re-baked and scoped tests pass.
+- Replaced pending attribution placeholders with verified OUTPISTON Sketchfab
+  CC BY-NC-SA 4.0 credits for Shelby GT500, Honda S2000 GT, Renault Clio Cup,
+  and Lotus 3-Eleven; footer and fixture READMEs updated.
+- Updated `web/track-ed-src` to `39b776d` (terrain-following walls + Armco/mesh
+  fence roadside structures, including the generated
+  `fixtures/projects/lapster-forest-spline.json` track fixture).
 
 ## Additional road car imports (2026-12-30)
 
@@ -14,7 +36,7 @@ and this file before continuing. Detailed history is archived in
   INTERIOR split, paintable normalization, wheel assembly variants, negative
   scale winding, calibration/isometric checks).
 - Imported four paintable road cars from `car_models/*.zip` with real-car-inspired
-  `setup.json` tunes and attribution recorded as pending:
+  `setup.json` tunes (attributions resolved 2026-12-31 as OUTPISTON, CC BY-NC-SA):
   - `shelby-gt500` (1760 kg, V8, RWD; TYRE/ROTOR merged into WHEEL corner nodes),
   - `honda-s2000-gt` (1250 kg, I4, RWD),
   - `renault-clio-cup` (1060 kg, I4, FWD via new `bake-glb --drive-layout front`),
@@ -33,7 +55,7 @@ and this file before continuing. Detailed history is archived in
   placement/scale). Removed the Shelby's original interior steering-wheel
   assembly from its fixture GLB so only the shared wheel remains. Source zips
   under `car_models/` stay untracked; attribution/license for the four new cars
-  remains pending from the product owner.
+  is recorded in each fixture README and the site footer.
 ## Mercedes 190E Evo II and rendering polish (2026-12-30)
 
 - Imported the 1990 Mercedes-Benz 190E 2.5-16 Evolution II as a paintable road car

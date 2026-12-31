@@ -1562,11 +1562,63 @@ pub(crate) fn build_car(
     let has_cockpit_gauges = cockpit_gauges && (synthetic_cockpit || has_interior);
     let vertex_recolorable = is_recolorable(&body_buffers, textured_body);
     let should_split_rear_lights = brake_lights || (!textured_body && vertex_recolorable);
-    let (brake_light_buffers, reverse_light_buffers) = if should_split_rear_lights {
-        split_rear_lights(&mut body_buffers, &body_mesh.bounds, textured_body)
-    } else {
-        (None, None)
-    };
+    let lights_indices: Vec<usize> = car_visual
+        .meshes
+        .iter()
+        .enumerate()
+        .filter(|(_, mesh)| mesh.name == "body_lights" || mesh.name.starts_with("body_lights_"))
+        .map(|(index, _)| index)
+        .collect();
+    let lens_indices: Vec<usize> = car_visual
+        .meshes
+        .iter()
+        .enumerate()
+        .filter(|(_, mesh)| mesh.name == "body_lens" || mesh.name.starts_with("body_lens_"))
+        .map(|(index, _)| index)
+        .collect();
+    // Dedicated body_lens meshes own brake/reverse splitting; the legacy body
+    // heuristic must not claim chrome or trim triangles from the painted body.
+    let (mut brake_light_buffers, mut reverse_light_buffers) =
+        if should_split_rear_lights && lens_indices.is_empty() {
+            split_rear_lights(&mut body_buffers, &body_mesh.bounds, textured_body, false)
+        } else {
+            (None, None)
+        };
+    let mut lights_meshes = Vec::with_capacity(lights_indices.len() + lens_indices.len());
+    for index in lights_indices {
+        let mut buffers = car_visual
+            .mesh_buffers
+            .get(index)
+            .ok_or_else(|| "car body_lights mesh has no buffers".to_string())?
+            .clone();
+        let textured_lights = car_visual
+            .materials
+            .get(car_visual.meshes[index].material as usize)
+            .is_some_and(|material| material.base_color_texture.is_some());
+        if textured_lights {
+            buffers.colors.fill([1.0, 1.0, 1.0]);
+        }
+        lights_meshes.push((index, buffers));
+    }
+    for index in lens_indices {
+        let mut buffers = car_visual
+            .mesh_buffers
+            .get(index)
+            .ok_or_else(|| "car body_lens mesh has no buffers".to_string())?
+            .clone();
+        let (lens_brake, lens_reverse) =
+            split_rear_lights(&mut buffers, &body_mesh.bounds, false, true);
+        brake_light_buffers = merge_light_buffers(brake_light_buffers, lens_brake);
+        reverse_light_buffers = merge_light_buffers(reverse_light_buffers, lens_reverse);
+        let textured_lens = car_visual
+            .materials
+            .get(car_visual.meshes[index].material as usize)
+            .is_some_and(|material| material.base_color_texture.is_some());
+        if textured_lens {
+            buffers.colors.fill([1.0, 1.0, 1.0]);
+        }
+        lights_meshes.push((index, buffers));
+    }
     let body_texture = car_texture(car_visual, body_mesh, car_texture_base)?;
     let mut original_body_texture = None;
     let mut painted_body_texture = None;
@@ -1615,10 +1667,22 @@ pub(crate) fn build_car(
         if is_cabin && !cockpit_gauges {
             continue;
         }
-        let buffers = car_visual
-            .mesh_buffers
-            .get(index)
-            .ok_or_else(|| format!("car mesh {} has no buffers", mesh.name))?;
+        let lights_buffers = lights_meshes
+            .iter()
+            .find(|(lights_index, _)| *lights_index == index)
+            .map(|(_, buffers)| buffers);
+        let is_lights = lights_buffers.is_some();
+        let buffers = if let Some(buffers) = lights_buffers {
+            if buffers.positions.is_empty() || buffers.indices.is_empty() {
+                continue;
+            }
+            buffers
+        } else {
+            car_visual
+                .mesh_buffers
+                .get(index)
+                .ok_or_else(|| format!("car mesh {} has no buffers", mesh.name))?
+        };
         let color = car_material_color(car_visual, mesh.material as usize);
         let mesh_index = push_car_mesh(
             scene,
@@ -1629,7 +1693,11 @@ pub(crate) fn build_car(
             body_model,
             CarMeshStyle {
                 texture: car_texture(car_visual, mesh, car_texture_base)?,
-                outline: car_outline(car_visual, mesh),
+                outline: if is_lights {
+                    false
+                } else {
+                    car_outline(car_visual, mesh)
+                },
                 alpha: car_material_alpha(car_visual, mesh.material as usize),
             },
         )?;
@@ -1648,7 +1716,7 @@ pub(crate) fn build_car(
             body_mesh,
             &buffers,
             body_model,
-            body_texture,
+            None,
         )?)
     } else {
         None
@@ -1661,7 +1729,7 @@ pub(crate) fn build_car(
             body_mesh,
             &buffers,
             body_model,
-            body_texture,
+            None,
         )?)
     } else {
         None
@@ -2642,12 +2710,26 @@ fn push_car_light_mesh(
     Ok(index)
 }
 
+fn is_lens_brake_color(color: &[f32; 3]) -> bool {
+    color[0] > 0.015 && color[0] > color[1] * 1.35 && color[0] > color[2] * 1.35
+}
+
+fn is_lens_reverse_color(color: &[f32; 3]) -> bool {
+    if is_lens_brake_color(color) {
+        return false;
+    }
+    let max = color[0].max(color[1]).max(color[2]);
+    let min = color[0].min(color[1]).min(color[2]);
+    max - min < 0.12 && color[0] > 0.012
+}
+
 fn split_rear_lights(
     buffers: &mut MeshBuffers,
     bounds: &Aabb,
     skip_plain_white: bool,
+    from_lens: bool,
 ) -> (Option<MeshBuffers>, Option<MeshBuffers>) {
-    let rear_start = bounds.max[2] - 0.35;
+    let rear_start = bounds.max[2] - if from_lens { 0.55 } else { 0.35 };
     let mut brake = new_light_buffers();
     let mut reverse = new_light_buffers();
     let mut body_indices = Vec::with_capacity(buffers.indices.len());
@@ -2661,6 +2743,30 @@ fn split_rear_lights(
         });
         if !rear {
             body_indices.extend_from_slice(triangle);
+            continue;
+        }
+        if from_lens {
+            let red_dominant = triangle.iter().any(|index| {
+                buffers
+                    .colors
+                    .get(*index as usize)
+                    .is_some_and(is_lens_brake_color)
+            });
+            if red_dominant {
+                push_light_triangle(&mut brake, buffers, triangle);
+                continue;
+            }
+            let reverse_lens = triangle.iter().any(|index| {
+                buffers
+                    .colors
+                    .get(*index as usize)
+                    .is_some_and(is_lens_reverse_color)
+            });
+            if reverse_lens {
+                push_light_triangle(&mut reverse, buffers, triangle);
+            } else {
+                body_indices.extend_from_slice(triangle);
+            }
             continue;
         }
         if skip_plain_white
@@ -2728,6 +2834,26 @@ fn split_rear_lights(
             Some(reverse)
         },
     )
+}
+
+fn merge_light_buffers(
+    base: Option<MeshBuffers>,
+    extra: Option<MeshBuffers>,
+) -> Option<MeshBuffers> {
+    match (base, extra) {
+        (Some(mut base), Some(extra)) => {
+            let base_vertices = base.positions.len() as u32;
+            base.positions.extend_from_slice(&extra.positions);
+            base.normals.extend_from_slice(&extra.normals);
+            base.uvs.extend_from_slice(&extra.uvs);
+            base.colors.extend_from_slice(&extra.colors);
+            base.indices
+                .extend(extra.indices.iter().map(|index| index + base_vertices));
+            Some(base)
+        }
+        (Some(base), None) => Some(base),
+        (None, extra) => extra,
+    }
 }
 
 fn new_light_buffers() -> MeshBuffers {
@@ -4312,5 +4438,900 @@ mod tests {
         assert!(bay.recolorable);
         assert!(bay.original_body.is_some());
         assert!(bay.original_body_texture.is_none());
+    }
+
+    #[test]
+    fn body_lens_split_into_brake_and_reverse_without_body_lens_triangles() {
+        let mut visual = test_car_visual();
+        add_lens_mesh(&mut visual);
+        let (scene, built) = build_test_car_scene(&visual);
+
+        let brake = &scene.meshes[built
+            .rig
+            .brake_light_mesh_index
+            .expect("body_lens red lens produces brake mesh")];
+        assert_eq!(brake.indices.len(), 3);
+        assert!(brake
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == RED_LENS_COLOR));
+
+        let reverse = &scene.meshes[built
+            .rig
+            .reverse_light_mesh_index
+            .expect("body_lens white lens produces reverse mesh")];
+        assert_eq!(reverse.indices.len(), 3);
+        assert!(reverse
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == WHITE_LENS_COLOR));
+
+        let lens_index = built
+            .rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "test_body_lens")
+            .expect("body_lens renders as an extra body mesh");
+        let lens = &scene.meshes[lens_index];
+        assert!(lens.outline.is_none());
+        assert_eq!(lens.model, scene.meshes[built.rig.body_mesh_index].model);
+        assert_eq!(lens.indices, vec![6, 7, 8], "only the front lens remains");
+        assert!(lens
+            .indices
+            .iter()
+            .all(|index| lens.vertices[*index as usize].color == FRONT_LENS_COLOR));
+    }
+
+    #[test]
+    fn body_lights_are_not_split_and_render_all_triangles() {
+        let mut visual = test_car_visual();
+        add_lights_mesh(&mut visual);
+        let (scene, built) = build_test_car_scene(&visual);
+
+        assert!(built.rig.brake_light_mesh_index.is_none());
+        assert!(built.rig.reverse_light_mesh_index.is_none());
+        let lights_index = built
+            .rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "test_body_lights")
+            .expect("body_lights renders as an extra body mesh");
+        let lights = &scene.meshes[lights_index];
+        assert!(lights.outline.is_none());
+        assert_eq!(lights.model, scene.meshes[built.rig.body_mesh_index].model);
+        assert_eq!(lights.indices, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let expected = [
+            RED_LENS_COLOR,
+            RED_LENS_COLOR,
+            RED_LENS_COLOR,
+            WHITE_LENS_COLOR,
+            WHITE_LENS_COLOR,
+            WHITE_LENS_COLOR,
+            FRONT_LENS_COLOR,
+            FRONT_LENS_COLOR,
+            FRONT_LENS_COLOR,
+        ];
+        assert!(lights
+            .vertices
+            .iter()
+            .zip(expected)
+            .all(|(vertex, color)| vertex.color == color));
+    }
+
+    #[test]
+    fn body_lens_present_leaves_body_rear_geometry_untouched() {
+        let mut visual = test_car_visual();
+        for color in &mut visual.mesh_buffers[0].colors[3..6] {
+            *color = [0.9, 0.3, 0.1];
+        }
+        add_lens_mesh(&mut visual);
+        let (scene, built) = build_test_car_scene(&visual);
+
+        let body_mesh = &scene.meshes[built.rig.body_mesh_index];
+        assert_eq!(
+            body_mesh.indices.len(),
+            12,
+            "body_lens keeps the legacy split from touching body rear geometry"
+        );
+
+        let brake = &scene.meshes[built
+            .rig
+            .brake_light_mesh_index
+            .expect("lens brake triangle splits")];
+        assert_eq!(brake.indices.len(), 3);
+        assert!(brake
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == RED_LENS_COLOR));
+
+        let reverse = &scene.meshes[built
+            .rig
+            .reverse_light_mesh_index
+            .expect("lens reverse triangle splits")];
+        assert_eq!(reverse.indices.len(), 3);
+        assert!(reverse
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == WHITE_LENS_COLOR));
+    }
+
+    #[test]
+    fn body_lens_suppresses_grey_body_trim_split_while_legacy_body_still_splits() {
+        const GREY_TRIM_COLOR: [f32; 3] = [0.5, 0.5, 0.5];
+        let mut visual = test_car_visual();
+        for color in &mut visual.mesh_buffers[0].colors[3..6] {
+            *color = GREY_TRIM_COLOR;
+        }
+
+        let mut with_lens = visual.clone();
+        add_lens_mesh(&mut with_lens);
+        let mut scene = empty_concrete_scene(Vec::new());
+        let built = build_car(
+            &mut scene,
+            &with_lens,
+            0,
+            Mat4::IDENTITY,
+            [0.1, 0.3, 0.8],
+            "test",
+            true,
+            true,
+            true,
+            false,
+            None,
+        )
+        .expect("paintable car with body_lens builds");
+        let body = &scene.meshes[built.body_mesh_index];
+        assert_eq!(
+            body.indices.len(),
+            12,
+            "grey rear body trim stays in the painted body mesh"
+        );
+        assert_eq!(
+            body.vertices
+                .iter()
+                .filter(|vertex| vertex.color == GREY_TRIM_COLOR)
+                .count(),
+            3,
+            "body trim keeps its grey colour"
+        );
+        let brake = &scene.meshes[built
+            .rig
+            .brake_light_mesh_index
+            .expect("body_lens red lens produces brake mesh")];
+        assert_eq!(brake.indices.len(), 3);
+        assert!(brake
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == RED_LENS_COLOR));
+        let reverse = &scene.meshes[built
+            .rig
+            .reverse_light_mesh_index
+            .expect("body_lens white lens produces reverse mesh")];
+        assert_eq!(reverse.indices.len(), 3);
+        assert!(reverse
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == WHITE_LENS_COLOR));
+
+        let mut scene = empty_concrete_scene(Vec::new());
+        let built = build_car(
+            &mut scene,
+            &visual,
+            0,
+            Mat4::IDENTITY,
+            [0.1, 0.3, 0.8],
+            "test",
+            true,
+            true,
+            true,
+            false,
+            None,
+        )
+        .expect("legacy car without body_lens builds");
+        let body = &scene.meshes[built.body_mesh_index];
+        assert_eq!(body.indices.len(), 9, "legacy body rear trim still splits");
+        let reverse = &scene.meshes[built
+            .rig
+            .reverse_light_mesh_index
+            .expect("legacy grey rear body trim splits to reverse")];
+        assert_eq!(reverse.indices.len(), 3);
+        assert!(reverse
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == GREY_TRIM_COLOR));
+        assert!(built.rig.brake_light_mesh_index.is_none());
+    }
+
+    #[test]
+    fn garage_body_lens_stays_unpainted_extra_body_mesh() {
+        let mut visual = test_car_visual();
+        add_lens_mesh(&mut visual);
+        let physics = test_car_physics();
+        let manifest = test_manifest("lens-car");
+        let car = GarageCar {
+            physics: &physics,
+            visual: &visual,
+            manifest: &manifest,
+        };
+        let ids = vec!["lens-bay".to_string()];
+        let slots = vec![Some(car)];
+        let build = build_concrete_garage(&ids, &slots, 0, &[true])
+            .expect("garage car with body_lens builds");
+        let scene = &build.scene;
+        let bay = &scene.garage_bays[0];
+        let rig = scene.car_rig.as_ref().expect("garage car rig");
+        let lens_index = rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "bay_0_body_lens")
+            .expect("body_lens is an extra body mesh in the garage");
+        assert_ne!(lens_index, bay.body_mesh_index);
+        let lens = &scene.meshes[lens_index];
+        assert!(lens.outline.is_none());
+        assert_eq!(lens.model, scene.meshes[bay.body_mesh_index].model);
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_brake_lights"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_reverse_lights"));
+
+        let before: Vec<[f32; 3]> = lens.vertices.iter().map(|vertex| vertex.color).collect();
+        assert!(lens
+            .indices
+            .iter()
+            .all(|index| lens.vertices[*index as usize].color == FRONT_LENS_COLOR));
+        let repainted = recolored_body_vertices(bay, 1).expect("body repaints");
+        assert!(repainted.iter().any(|vertex| vertex.color == BAY_COLORS[1]));
+        assert_eq!(
+            lens.vertices
+                .iter()
+                .map(|vertex| vertex.color)
+                .collect::<Vec<_>>(),
+            before,
+            "garage paint recolour leaves body_lens colours untouched"
+        );
+        assert!(lens
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color != BAY_COLORS[1]));
+    }
+
+    const RED_LENS_COLOR: [f32; 3] = [0.9, 0.2, 0.05];
+    const WHITE_LENS_COLOR: [f32; 3] = [0.85, 0.85, 0.85];
+    const FRONT_LENS_COLOR: [f32; 3] = [0.2, 0.3, 0.9];
+
+    fn lights_buffers() -> MeshBuffers {
+        MeshBuffers {
+            positions: vec![
+                [-0.7, 0.5, 1.9],
+                [-0.4, 0.5, 1.9],
+                [-0.55, 0.8, 1.9],
+                [0.7, 0.5, 1.9],
+                [0.95, 0.5, 1.9],
+                [0.82, 0.8, 1.9],
+                [-0.2, 0.3, -1.5],
+                [0.2, 0.3, -1.5],
+                [0.0, 0.6, -1.5],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 9],
+            uvs: vec![[0.0, 0.0]; 9],
+            colors: vec![
+                RED_LENS_COLOR,
+                RED_LENS_COLOR,
+                RED_LENS_COLOR,
+                WHITE_LENS_COLOR,
+                WHITE_LENS_COLOR,
+                WHITE_LENS_COLOR,
+                FRONT_LENS_COLOR,
+                FRONT_LENS_COLOR,
+                FRONT_LENS_COLOR,
+            ],
+            indices: vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+        }
+    }
+
+    fn add_lights_mesh(visual: &mut CarVisual) {
+        let material = add_lights_material(visual, None);
+        add_named_lights_mesh(visual, "body_lights", material);
+    }
+
+    fn add_lens_mesh(visual: &mut CarVisual) {
+        let material = add_lights_material(visual, None);
+        add_named_lights_mesh(visual, "body_lens", material);
+    }
+
+    fn add_lights_material(visual: &mut CarVisual, base_color_texture: Option<u32>) -> u16 {
+        let material = visual.materials.len() as u16;
+        visual.materials.push(sim_types::MaterialRef {
+            name: "imported_lights".to_string(),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.3,
+            base_color_texture,
+            outline: false,
+        });
+        material
+    }
+
+    fn add_named_lights_mesh(visual: &mut CarVisual, name: &str, material: u16) {
+        add_visual_mesh(visual, name, lights_buffers());
+        let index = visual.meshes.len() - 1;
+        visual.meshes[index].material = material;
+    }
+
+    #[test]
+    fn textured_body_lights_extra_mesh_uses_white_colours_and_preserves_texture() {
+        let mut visual = test_car_visual();
+        let texture = SceneTexture {
+            width: 1,
+            height: 1,
+            rgba8: vec![200, 40, 20, 255],
+            srgb: true,
+        };
+        visual.textures = vec![sim_types::TextureRef {
+            name: "lights".to_string(),
+            mime: "image/png".to_string(),
+            hash: [0; 32],
+            width: 1,
+            height: 1,
+            rgba8: texture.rgba8.clone(),
+        }];
+        let material = add_lights_material(&mut visual, Some(0));
+        add_named_lights_mesh(&mut visual, "body_lights", material);
+
+        let mut scene = empty_concrete_scene(vec![texture.clone()]);
+        let built = build_car(
+            &mut scene,
+            &visual,
+            0,
+            Mat4::IDENTITY,
+            [0.5, 0.2, 0.1],
+            "test",
+            false,
+            true,
+            true,
+            false,
+            None,
+        )
+        .expect("textured lights car builds");
+
+        let lights_index = built
+            .rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "test_body_lights")
+            .expect("textured body_lights is an extra body mesh");
+        let lights = &scene.meshes[lights_index];
+        assert_eq!(lights.texture, Some(0));
+        assert_eq!(scene.textures[0].rgba8, texture.rgba8);
+        assert!(lights.outline.is_none());
+        assert_eq!(lights.indices, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(
+            lights
+                .vertices
+                .iter()
+                .all(|vertex| vertex.color == [1.0, 1.0, 1.0]),
+            "textured lights use white vertex colours so the texture is not tinted"
+        );
+    }
+
+    #[test]
+    fn textured_body_lens_whitens_remaining_vertices_after_split_and_keeps_split_colours() {
+        let mut visual = test_car_visual();
+        let texture = SceneTexture {
+            width: 1,
+            height: 1,
+            rgba8: vec![200, 40, 20, 255],
+            srgb: true,
+        };
+        visual.textures = vec![sim_types::TextureRef {
+            name: "lens".to_string(),
+            mime: "image/png".to_string(),
+            hash: [0; 32],
+            width: 1,
+            height: 1,
+            rgba8: texture.rgba8.clone(),
+        }];
+        let material = add_lights_material(&mut visual, Some(0));
+        add_named_lights_mesh(&mut visual, "body_lens", material);
+
+        let mut scene = empty_concrete_scene(vec![texture.clone()]);
+        let built = build_car(
+            &mut scene,
+            &visual,
+            0,
+            Mat4::IDENTITY,
+            [0.5, 0.2, 0.1],
+            "test",
+            false,
+            true,
+            true,
+            false,
+            None,
+        )
+        .expect("textured lens car builds");
+
+        let brake = &scene.meshes[built
+            .rig
+            .brake_light_mesh_index
+            .expect("textured red lens splits to brake")];
+        assert_eq!(brake.indices.len(), 3);
+        assert_eq!(brake.texture, None, "brake light mesh stays untextured");
+        assert!(brake
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == RED_LENS_COLOR));
+
+        let reverse = &scene.meshes[built
+            .rig
+            .reverse_light_mesh_index
+            .expect("textured white lens splits to reverse")];
+        assert_eq!(reverse.indices.len(), 3);
+        assert_eq!(reverse.texture, None, "reverse light mesh stays untextured");
+        assert!(reverse
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == WHITE_LENS_COLOR));
+
+        let lens_index = built
+            .rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "test_body_lens")
+            .expect("remaining textured body_lens is an extra body mesh");
+        let lens = &scene.meshes[lens_index];
+        assert_eq!(lens.texture, Some(0));
+        assert_eq!(scene.textures[0].rgba8, texture.rgba8);
+        assert_eq!(lens.indices, vec![6, 7, 8], "only the front lens remains");
+        assert!(
+            lens.vertices
+                .iter()
+                .all(|vertex| vertex.color == [1.0, 1.0, 1.0]),
+            "textured remaining lens geometry uses white vertex colours"
+        );
+    }
+
+    #[test]
+    fn split_rear_lights_classifies_from_original_colours_before_whitening() {
+        let mut visual = test_car_visual();
+        let texture = SceneTexture {
+            width: 1,
+            height: 1,
+            rgba8: vec![10, 20, 30, 255],
+            srgb: true,
+        };
+        visual.textures = vec![sim_types::TextureRef {
+            name: "lights".to_string(),
+            mime: "image/png".to_string(),
+            hash: [0; 32],
+            width: 1,
+            height: 1,
+            rgba8: texture.rgba8.clone(),
+        }];
+        let material = add_lights_material(&mut visual, Some(0));
+        add_named_lights_mesh(&mut visual, "body_lens", material);
+
+        let mut scene = empty_concrete_scene(vec![texture]);
+        let built = build_car(
+            &mut scene,
+            &visual,
+            0,
+            Mat4::IDENTITY,
+            [0.5, 0.2, 0.1],
+            "test",
+            false,
+            true,
+            true,
+            false,
+            None,
+        )
+        .expect("textured lens car builds");
+
+        let brake = &scene.meshes[built
+            .rig
+            .brake_light_mesh_index
+            .expect("red lens is classified before whitening")];
+        assert_eq!(brake.indices.len(), 3);
+        assert_eq!(brake.texture, None);
+        assert!(brake
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == RED_LENS_COLOR));
+
+        let reverse = &scene.meshes[built
+            .rig
+            .reverse_light_mesh_index
+            .expect("white lens splits before whitening")];
+        assert_eq!(reverse.indices.len(), 3);
+        assert_eq!(reverse.texture, None);
+        assert!(reverse
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == WHITE_LENS_COLOR));
+    }
+
+    #[test]
+    fn multiple_body_lights_meshes_render_static() {
+        let mut visual = test_car_visual();
+        let first = add_lights_material(&mut visual, None);
+        add_named_lights_mesh(&mut visual, "body_lights", first);
+        let second = add_lights_material(&mut visual, None);
+        add_named_lights_mesh(&mut visual, "body_lights_2", second);
+
+        let (scene, built) = build_test_car_scene(&visual);
+        assert!(built.rig.brake_light_mesh_index.is_none());
+        assert!(built.rig.reverse_light_mesh_index.is_none());
+        for name in ["test_body_lights", "test_body_lights_2"] {
+            let lights_index = built
+                .rig
+                .extra_body_meshes
+                .iter()
+                .copied()
+                .find(|index| scene.meshes[*index].name == name)
+                .unwrap_or_else(|| panic!("{name} renders as an extra body mesh"));
+            let lights = &scene.meshes[lights_index];
+            assert!(lights.outline.is_none());
+            assert_eq!(lights.indices, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+            assert!(lights
+                .indices
+                .iter()
+                .any(|index| lights.vertices[*index as usize].color == RED_LENS_COLOR));
+            assert!(lights
+                .indices
+                .iter()
+                .any(|index| lights.vertices[*index as usize].color == WHITE_LENS_COLOR));
+        }
+    }
+
+    #[test]
+    fn multiple_body_lens_meshes_render_and_split() {
+        let mut visual = test_car_visual();
+        let first = add_lights_material(&mut visual, None);
+        add_named_lights_mesh(&mut visual, "body_lens", first);
+        let second = add_lights_material(&mut visual, None);
+        add_named_lights_mesh(&mut visual, "body_lens_2", second);
+
+        let (scene, built) = build_test_car_scene(&visual);
+        for name in ["test_body_lens", "test_body_lens_2"] {
+            let lens_index = built
+                .rig
+                .extra_body_meshes
+                .iter()
+                .copied()
+                .find(|index| scene.meshes[*index].name == name)
+                .unwrap_or_else(|| panic!("{name} renders as an extra body mesh"));
+            let lens = &scene.meshes[lens_index];
+            assert!(lens.outline.is_none());
+            assert_eq!(lens.indices, vec![6, 7, 8], "only the front lens remains");
+            assert!(lens
+                .indices
+                .iter()
+                .all(|index| lens.vertices[*index as usize].color == FRONT_LENS_COLOR));
+        }
+
+        let brake = &scene.meshes[built
+            .rig
+            .brake_light_mesh_index
+            .expect("both lens meshes produce brake triangles")];
+        assert_eq!(brake.indices.len(), 6);
+        let reverse = &scene.meshes[built
+            .rig
+            .reverse_light_mesh_index
+            .expect("both lens meshes produce reverse triangles")];
+        assert_eq!(reverse.indices.len(), 6);
+    }
+
+    #[test]
+    fn garage_multiple_body_lens_stay_out_of_body_paint() {
+        let mut visual = test_car_visual();
+        let first = add_lights_material(&mut visual, None);
+        add_named_lights_mesh(&mut visual, "body_lens", first);
+        let second = add_lights_material(&mut visual, None);
+        add_named_lights_mesh(&mut visual, "body_lens_2", second);
+        let physics = test_car_physics();
+        let manifest = test_manifest("multi-lens-car");
+        let car = GarageCar {
+            physics: &physics,
+            visual: &visual,
+            manifest: &manifest,
+        };
+        let ids = vec!["multi-lens-bay".to_string()];
+        let slots = vec![Some(car)];
+        let build = build_concrete_garage(&ids, &slots, 0, &[true])
+            .expect("garage car with multiple body_lens meshes builds");
+        let scene = &build.scene;
+        let bay = &scene.garage_bays[0];
+        let rig = scene.car_rig.as_ref().expect("garage car rig");
+        let lens_indices: Vec<usize> = ["bay_0_body_lens", "bay_0_body_lens_2"]
+            .iter()
+            .map(|name| {
+                let index = rig
+                    .extra_body_meshes
+                    .iter()
+                    .copied()
+                    .find(|index| scene.meshes[*index].name == *name)
+                    .unwrap_or_else(|| panic!("{name} is an extra body mesh in the garage"));
+                assert_ne!(index, bay.body_mesh_index);
+                index
+            })
+            .collect();
+        for &index in &lens_indices {
+            assert!(scene.meshes[index].outline.is_none());
+            assert_eq!(
+                scene.meshes[index].model,
+                scene.meshes[bay.body_mesh_index].model
+            );
+        }
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_brake_lights"));
+        assert!(scene
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "bay_0_reverse_lights"));
+
+        let before: Vec<Vec<[f32; 3]>> = lens_indices
+            .iter()
+            .map(|&index| {
+                scene.meshes[index]
+                    .vertices
+                    .iter()
+                    .map(|vertex| vertex.color)
+                    .collect()
+            })
+            .collect();
+        let repainted = recolored_body_vertices(bay, 1).expect("body repaints");
+        assert!(repainted.iter().any(|vertex| vertex.color == BAY_COLORS[1]));
+        for (&index, expected) in lens_indices.iter().zip(&before) {
+            let lens = &scene.meshes[index];
+            assert_eq!(
+                &lens
+                    .vertices
+                    .iter()
+                    .map(|vertex| vertex.color)
+                    .collect::<Vec<_>>(),
+                expected,
+                "garage paint recolour leaves {} colours untouched",
+                lens.name
+            );
+            assert!(lens
+                .vertices
+                .iter()
+                .all(|vertex| vertex.color != BAY_COLORS[1]));
+        }
+    }
+
+    const CLIO_RED_LENS_COLOR: [f32; 3] = [136.0 / 255.0, 0.0, 0.0];
+    const CLIO_GREY_LENS_COLOR: [f32; 3] = [170.0 / 255.0, 187.0 / 255.0, 187.0 / 255.0];
+
+    fn clio_lens_buffers() -> MeshBuffers {
+        MeshBuffers {
+            positions: vec![
+                [-0.7, 0.5, 1.57],
+                [-0.4, 0.5, 1.57],
+                [-0.55, 0.8, 1.57],
+                [0.7, 0.5, 1.58],
+                [0.95, 0.5, 1.58],
+                [0.82, 0.8, 1.58],
+                [-0.2, 0.3, -1.5],
+                [0.2, 0.3, -1.5],
+                [0.0, 0.6, -1.5],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 9],
+            uvs: vec![[0.0, 0.0]; 9],
+            colors: vec![
+                CLIO_RED_LENS_COLOR,
+                CLIO_RED_LENS_COLOR,
+                CLIO_RED_LENS_COLOR,
+                CLIO_GREY_LENS_COLOR,
+                CLIO_GREY_LENS_COLOR,
+                CLIO_GREY_LENS_COLOR,
+                FRONT_LENS_COLOR,
+                FRONT_LENS_COLOR,
+                FRONT_LENS_COLOR,
+            ],
+            indices: vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+        }
+    }
+
+    #[test]
+    fn clio_style_body_lens_splits_pure_red_and_light_grey_while_body_lights_stays_static() {
+        let mut visual = test_car_visual();
+        visual.meshes[0].bounds.max[2] = 2.037;
+        let lens_material = add_lights_material(&mut visual, None);
+        add_visual_mesh(&mut visual, "body_lens", clio_lens_buffers());
+        let lens_index = visual.meshes.len() - 1;
+        visual.meshes[lens_index].material = lens_material;
+        add_lights_mesh(&mut visual);
+
+        let (scene, built) = build_test_car_scene(&visual);
+
+        let brake = &scene.meshes[built
+            .rig
+            .brake_light_mesh_index
+            .expect("Clio pure red lens splits to brake")];
+        assert_eq!(brake.indices.len(), 3);
+        assert!(brake
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == CLIO_RED_LENS_COLOR));
+
+        let reverse = &scene.meshes[built
+            .rig
+            .reverse_light_mesh_index
+            .expect("Clio light teal/grey lens splits to reverse")];
+        assert_eq!(reverse.indices.len(), 3);
+        assert!(reverse
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == CLIO_GREY_LENS_COLOR));
+
+        let lens_extra = built
+            .rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "test_body_lens")
+            .expect("remaining body_lens renders as an extra body mesh");
+        assert_eq!(scene.meshes[lens_extra].indices, vec![6, 7, 8]);
+
+        let lights_extra = built
+            .rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "test_body_lights")
+            .expect("non-lens body_lights renders as an extra body mesh");
+        let lights = &scene.meshes[lights_extra];
+        assert_eq!(lights.indices, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(lights
+            .vertices
+            .iter()
+            .any(|vertex| vertex.color == RED_LENS_COLOR));
+        assert!(lights
+            .vertices
+            .iter()
+            .any(|vertex| vertex.color == WHITE_LENS_COLOR));
+    }
+
+    #[test]
+    fn lens_colour_thresholds_classify_dark_bands_without_body_split_regression() {
+        const DARK_GREY_BAND: [f32; 3] = [0.022, 0.024, 0.026];
+        const DARK_RED_SURROUND: [f32; 3] = [0.028, 0.018, 0.018];
+        const CLIO_PURE_RED_LINEAR: [f32; 3] = [0.058, 0.0, 0.0];
+        const BLACK: [f32; 3] = [0.005, 0.005, 0.005];
+        const BRIGHT_TEAL: [f32; 3] = [0.402, 0.497, 0.497];
+
+        assert!(is_lens_reverse_color(&DARK_GREY_BAND));
+        assert!(!is_lens_brake_color(&DARK_GREY_BAND));
+        assert!(is_lens_brake_color(&DARK_RED_SURROUND));
+        assert!(!is_lens_reverse_color(&DARK_RED_SURROUND));
+        assert!(is_lens_brake_color(&CLIO_PURE_RED_LINEAR));
+        assert!(!is_lens_brake_color(&BLACK));
+        assert!(!is_lens_reverse_color(&BLACK));
+        assert!(is_lens_reverse_color(&BRIGHT_TEAL));
+        assert!(!is_lens_brake_color(&BRIGHT_TEAL));
+
+        // Threshold edges.
+        assert!(!is_lens_brake_color(&[0.015, 0.0, 0.0]));
+        assert!(!is_lens_brake_color(&[0.02, 0.02 / 1.35, 0.0]));
+        assert!(is_lens_brake_color(&[0.02, 0.0, 0.0]));
+        assert!(!is_lens_reverse_color(&[0.012, 0.012, 0.012]));
+        assert!(is_lens_reverse_color(&[0.013, 0.013, 0.013]));
+        assert!(!is_lens_reverse_color(&[0.2, 0.08, 0.2]));
+        assert!(is_lens_reverse_color(&[0.2, 0.0801, 0.2]));
+    }
+
+    #[test]
+    fn honda_s2000_red_body_lens_splits_to_brake() {
+        let mut visual = test_car_visual();
+        let material = add_lights_material(&mut visual, None);
+        let buffers = MeshBuffers {
+            positions: vec![[-0.7, 0.5, 1.9], [-0.4, 0.5, 1.9], [-0.55, 0.8, 1.9]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0]; 3],
+            colors: vec![[136.0 / 255.0, 0.0, 0.0]; 3],
+            indices: vec![0, 1, 2],
+        };
+        add_visual_mesh(&mut visual, "body_lens", buffers);
+        let index = visual.meshes.len() - 1;
+        visual.meshes[index].material = material;
+
+        let (scene, built) = build_test_car_scene(&visual);
+        let brake = &scene.meshes[built
+            .rig
+            .brake_light_mesh_index
+            .expect("S2000 red body_lens splits to brake")];
+        assert_eq!(brake.indices.len(), 3);
+        assert!(brake
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == [136.0 / 255.0, 0.0, 0.0]));
+        assert!(built.rig.reverse_light_mesh_index.is_none());
+    }
+
+    #[test]
+    fn garage_textured_body_lens_keeps_texture_and_stays_out_of_body_paint() {
+        let mut visual = test_car_visual();
+        let texture = SceneTexture {
+            width: 1,
+            height: 1,
+            rgba8: vec![200, 40, 20, 255],
+            srgb: true,
+        };
+        visual.textures = vec![sim_types::TextureRef {
+            name: "lens".to_string(),
+            mime: "image/png".to_string(),
+            hash: [0; 32],
+            width: 1,
+            height: 1,
+            rgba8: texture.rgba8.clone(),
+        }];
+        let material = add_lights_material(&mut visual, Some(0));
+        add_named_lights_mesh(&mut visual, "body_lens", material);
+        let physics = test_car_physics();
+        let manifest = test_manifest("textured-lens-car");
+        let car = GarageCar {
+            physics: &physics,
+            visual: &visual,
+            manifest: &manifest,
+        };
+        let ids = vec!["textured-lens-bay".to_string()];
+        let slots = vec![Some(car)];
+        let build = build_concrete_garage(&ids, &slots, 0, &[true])
+            .expect("garage car with textured body_lens builds");
+        let scene = &build.scene;
+        let bay = &scene.garage_bays[0];
+        let rig = scene.car_rig.as_ref().expect("garage car rig");
+        let lens_index = rig
+            .extra_body_meshes
+            .iter()
+            .copied()
+            .find(|index| scene.meshes[*index].name == "bay_0_body_lens")
+            .expect("textured body_lens is an extra body mesh in the garage");
+        assert_ne!(lens_index, bay.body_mesh_index);
+        let lens = &scene.meshes[lens_index];
+        assert!(lens.outline.is_none());
+        assert!(lens.texture.is_some(), "remaining lens keeps its texture");
+        assert_eq!(lens.indices, vec![6, 7, 8], "only the front lens remains");
+        assert!(lens
+            .vertices
+            .iter()
+            .all(|vertex| vertex.color == [1.0, 1.0, 1.0]));
+        assert_eq!(lens.model, scene.meshes[bay.body_mesh_index].model);
+
+        let brake = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "bay_0_brake_lights")
+            .expect("bright red lens splits to brake in the garage");
+        assert_eq!(brake.texture, None);
+        let reverse = scene
+            .meshes
+            .iter()
+            .find(|mesh| mesh.name == "bay_0_reverse_lights")
+            .expect("white lens splits to reverse in the garage");
+        assert_eq!(reverse.texture, None);
+
+        let before: Vec<[f32; 3]> = lens.vertices.iter().map(|vertex| vertex.color).collect();
+        let repainted = recolored_body_vertices(bay, 1).expect("body repaints");
+        assert!(repainted.iter().any(|vertex| vertex.color == BAY_COLORS[1]));
+        assert_eq!(
+            lens.vertices
+                .iter()
+                .map(|vertex| vertex.color)
+                .collect::<Vec<_>>(),
+            before,
+            "garage paint recolour leaves textured body_lens colours untouched"
+        );
     }
 }
