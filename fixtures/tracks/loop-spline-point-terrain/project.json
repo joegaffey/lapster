@@ -411,6 +411,124 @@
               "length": 0.40330615550875326
             }
           ]
+        },
+        {
+          "id": "section-1:armco-left",
+          "side": "left",
+          "offset": 6.0,
+          "runs": [
+            {
+              "kind": "armco",
+              "start": 0.24,
+              "length": 0.09
+            },
+            {
+              "kind": "armco",
+              "start": 0.405,
+              "length": 0.18
+            },
+            {
+              "kind": "armco",
+              "start": 0.605,
+              "length": 0.23
+            },
+            {
+              "kind": "armco",
+              "start": 0.895,
+              "length": 0.09
+            }
+          ]
+        },
+        {
+          "id": "section-1:armco-right",
+          "side": "right",
+          "offset": 6.0,
+          "runs": [
+            {
+              "kind": "armco",
+              "start": 0.225,
+              "length": 0.12
+            },
+            {
+              "kind": "armco",
+              "start": 0.395,
+              "length": 0.2
+            },
+            {
+              "kind": "armco",
+              "start": 0.625,
+              "length": 0.225
+            },
+            {
+              "kind": "armco",
+              "start": 0.895,
+              "length": 0.102
+            }
+          ]
+        },
+        {
+          "id": "section-1:fence-left",
+          "side": "left",
+          "offset": 6.7,
+          "runs": [
+            {
+              "kind": "fence",
+              "start": 0.03,
+              "length": 0.205
+            },
+            {
+              "kind": "fence",
+              "start": 0.325,
+              "length": 0.08
+            },
+            {
+              "kind": "fence",
+              "start": 0.46,
+              "length": 0.05
+            },
+            {
+              "kind": "fence",
+              "start": 0.59,
+              "length": 0.03
+            },
+            {
+              "kind": "fence",
+              "start": 0.835,
+              "length": 0.065
+            }
+          ]
+        },
+        {
+          "id": "section-1:fence-right",
+          "side": "right",
+          "offset": 6.7,
+          "runs": [
+            {
+              "kind": "fence",
+              "start": 0.035,
+              "length": 0.19
+            },
+            {
+              "kind": "fence",
+              "start": 0.345,
+              "length": 0.05
+            },
+            {
+              "kind": "fence",
+              "start": 0.46,
+              "length": 0.065
+            },
+            {
+              "kind": "fence",
+              "start": 0.59,
+              "length": 0.035
+            },
+            {
+              "kind": "fence",
+              "start": 0.85,
+              "length": 0.045
+            }
+          ]
         }
       ]
     }

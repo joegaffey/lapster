@@ -2,16 +2,33 @@
 
 A closed spline-and-terrain track that carries a validated race layout. It
 exercises the GLB track importer with a larger visual/collision mesh, terrain,
-and a non-zero start/finish fraction.
+roadside barriers and fences, and a non-zero start/finish fraction.
 
 ## Source
 
-- `project.json` is the provided track-ed project (`track-ed/project@5`) named
-  "Loop Spline Point Terrain".
+- `project.json` matches the latest track-ed
+  `fixtures/projects/lapster-forest-spline.json` project
+  (`track-ed/project@5`) named "Loop Spline Point Terrain"
+  (SHA-256 `52bd1002487d5bc6502b24233581a099cea594e1151cc819cbd0fd0dddd2e842`).
 - `track.json` and `track.glb` were generated from that project by track-ed's
-  Lapster GLB exporter. They are generated inputs; edit the track-ed project and
-  re-export instead of hand-editing them.
-- `track.json` uses `sim-track-glb-v2` with a `race` block at version 1.
+  Lapster GLB exporter via the hosted Download button. They are generated
+  inputs; edit the track-ed project and re-export instead of hand-editing them.
+- `track.json` uses `sim-track-glb-v2` with a `race` block at version 2.
+- Latest export stats:
+  - `track.glb`: 26,030,940 bytes,
+    SHA-256 `2c391bbd34623dd720f411583bb38ea2a5a34cb6e962d0c84f551a63882d57d7`.
+  - `track.json`: 48,343 bytes,
+    SHA-256 `d7e6f45db1678f4e58ec1108ca727c1591888ebc1bb38ae2c38e49357dc5f8c8`.
+
+## Roadside barriers and fences
+
+The latest project adds 4 roadside rails to `section-1`:
+
+- `armco-left` and `armco-right`: offset 6.0 m, 4 armco runs each.
+- `fence-left` and `fence-right`: offset 6.7 m, 5 fence runs each.
+
+The exported GLB carries the corresponding `prop_armco_beam`,
+`prop_armco_post`, `prop_fence_frame`, and `prop_fence_mesh` props.
 
 ## Baked pack
 
@@ -25,6 +42,9 @@ cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/loop-spline-point-
 The compiler is deterministic: re-baking the same `track.json` and `track.glb`
 produces byte-identical output.
 
+Latest bake: 35,384,024 bytes,
+SHA-256 `0aae46ea7deefa957cac0d815d94e48b78af27de7bc0ceab7931d245d35f0ad0`.
+
 ## Smoothing
 
 The project uses `samplesPerSegment: 32` for a smoother visual road ribbon.
@@ -33,7 +53,8 @@ The project uses `samplesPerSegment: 32` for a smoother visual road ribbon.
 
 - Pack: kind `Track`, id `loop-spline-point-terrain`, with a `Race` chunk
   entrypoint.
-- Layout: `section-1`, closed, forward, 471 centreline points, half-width 5 m.
+- Layout: `section-1`, closed, forward, 471 centreline points, half-width 5 m,
+  length ~941.576 m.
 - Start/finish: section `section-1`, fraction ~0.12315, positioned at
   `layout.points[0]`.
 - Grid: 10 pole-first slots.

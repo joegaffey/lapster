@@ -34,6 +34,13 @@ and this file before continuing. Detailed history is archived in
   `physics-worker.ts`, no-cache self-unregistering `/web/sw.js` stub, repo-root
   static/fixtures; production remains esbuild/Pages). README documents it.
   Running on the dev server at `http://192.168.1.32:3004/`.
+- Updated the playable `fixtures/tracks/loop-spline-point-terrain/` track
+  fixture to the latest track-ed `lapster-forest-spline.json` project, which
+  adds `armco-left/right` and `fence-left/right` roadside rails (4 runs each
+  for Armco, 5 for fence). Re-exported `track.glb`/`track.json` via track-ed's
+  hosted Download button and re-baked `pack.sima` (35,384,024 bytes); Vite
+  drive render verified Armco/fence geometry visible along the start straight.
+  Fixture README records SHAs/stats; track-pack fixture tests pass.
 - Replaced pending attribution placeholders with verified OUTPISTON Sketchfab
   CC BY-NC-SA 4.0 credits for Shelby GT500, Honda S2000 GT, Renault Clio Cup,
   and Lotus 3-Eleven; footer and fixture READMEs updated.

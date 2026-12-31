@@ -16,6 +16,86 @@
       0.6306093089954237
     ]
   },
+  "visual": {
+    "glb": "track.glb",
+    "include": [
+      "surface_*",
+      "prop_*",
+      "racing_line"
+    ],
+    "exclude": [],
+    "scale": 1,
+    "yaw_degrees": 0,
+    "offset": [
+      0,
+      0,
+      0
+    ]
+  },
+  "collision": {
+    "include": [
+      "surface_*",
+      "col_*"
+    ],
+    "exclude": []
+  },
+  "surfaces": [
+    {
+      "id": 0,
+      "name": "asphalt",
+      "friction": 1,
+      "roughness": 0.02,
+      "materials": [
+        "asphalt"
+      ]
+    },
+    {
+      "id": 1,
+      "name": "dirt",
+      "friction": 0.7,
+      "roughness": 1,
+      "materials": [
+        "dirt"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "grass",
+      "friction": 0.35,
+      "roughness": 0.8,
+      "materials": [
+        "grass"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "kerb_red",
+      "friction": 0.9,
+      "roughness": 0.2,
+      "materials": [
+        "kerb_red"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "kerb_white",
+      "friction": 0.9,
+      "roughness": 0.2,
+      "materials": [
+        "kerb_white"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "wall",
+      "friction": 0.45,
+      "roughness": 0.65,
+      "materials": [
+        "wall"
+      ]
+    }
+  ],
+  "default_surface": 0,
   "start_grid": [
     {
       "name": "grid_0",
@@ -110,9 +190,9 @@
       ],
       "rotation_xyzw": [
         0,
-        -0.6184892020125938,
+        -0.6184892020125939,
         0,
-        0.7857932978804445
+        0.7857932978804444
       ]
     },
     {
@@ -124,9 +204,9 @@
       ],
       "rotation_xyzw": [
         0,
-        -0.6184892020125938,
+        -0.6184892020125939,
         0,
-        0.7857932978804445
+        0.7857932978804444
       ]
     },
     {
@@ -158,86 +238,6 @@
       ]
     }
   ],
-  "visual": {
-    "glb": "track.glb",
-    "include": [
-      "surface_*",
-      "prop_*",
-      "racing_line"
-    ],
-    "exclude": [],
-    "scale": 1,
-    "yaw_degrees": 0,
-    "offset": [
-      0,
-      0,
-      0
-    ]
-  },
-  "collision": {
-    "include": [
-      "surface_*",
-      "col_*"
-    ],
-    "exclude": []
-  },
-  "surfaces": [
-    {
-      "id": 0,
-      "name": "asphalt",
-      "friction": 1,
-      "roughness": 0.02,
-      "materials": [
-        "asphalt"
-      ]
-    },
-    {
-      "id": 1,
-      "name": "dirt",
-      "friction": 0.7,
-      "roughness": 1,
-      "materials": [
-        "dirt"
-      ]
-    },
-    {
-      "id": 2,
-      "name": "grass",
-      "friction": 0.35,
-      "roughness": 0.8,
-      "materials": [
-        "grass"
-      ]
-    },
-    {
-      "id": 3,
-      "name": "kerb_red",
-      "friction": 0.9,
-      "roughness": 0.2,
-      "materials": [
-        "kerb_red"
-      ]
-    },
-    {
-      "id": 4,
-      "name": "kerb_white",
-      "friction": 0.9,
-      "roughness": 0.2,
-      "materials": [
-        "kerb_white"
-      ]
-    },
-    {
-      "id": 5,
-      "name": "wall",
-      "friction": 0.45,
-      "roughness": 0.65,
-      "materials": [
-        "wall"
-      ]
-    }
-  ],
-  "default_surface": 0,
   "race": {
     "version": 2,
     "layout": {
