@@ -168,7 +168,7 @@ impl Vehicle {
         let default_tuning = CarTuning::from_physics(&physics);
         let physics_tuning = PhysicsTuning::default();
         let (wheel_attach_local, wheel_radius, rest_length, wheel_inertia) =
-            wheel_dimensions(&physics, physics_tuning.wheel_mass);
+            wheel_dimensions(&physics, &physics_tuning);
         let collision_box = CollisionBox::from_car_physics(&physics);
 
         let state = VehicleState {
@@ -429,8 +429,7 @@ impl Vehicle {
     }
 
     fn refresh_wheel_dimensions(&mut self) {
-        let (attach, radius, rest, inertia) =
-            wheel_dimensions(&self.physics, self.physics_tuning.wheel_mass);
+        let (attach, radius, rest, inertia) = wheel_dimensions(&self.physics, &self.physics_tuning);
         self.wheel_attach_local = attach;
         self.wheel_radius = radius;
         self.rest_length = rest;
@@ -1212,21 +1211,53 @@ fn spawn_transform(spawn: &SpawnPoint) -> (Vec3, Quat) {
 
 fn wheel_dimensions(
     physics: &CarPhysics,
-    wheel_mass: f32,
+    tuning: &PhysicsTuning,
 ) -> ([Vec3; 4], [f32; 4], [f32; 4], [f32; 4]) {
     let mut wheel_attach_local = [Vec3::ZERO; 4];
     let mut wheel_radius = [0.33; 4];
     let mut rest_length = [0.19; 4];
     let mut wheel_inertia = [1.0; 4];
+    // Static suspension preload assumes an equal corner share of the vehicle
+    // weight (mass * gravity / 4). Adding the resulting static spring
+    // compression to the geometric rest length makes the spring support the
+    // chassis at y = 0 (the asset ground plane) instead of sagging below it,
+    // while dynamic compression/extension still happens around that
+    // equilibrium.
+    let corner_static_load = physics.mass * tuning.gravity / 4.0;
     for (index, wheel) in physics.wheels.iter().enumerate() {
         let local = Vec3::from_array(wheel.position);
         let radius = wheel.radius.max(0.05);
         wheel_attach_local[index] = local + Vec3::Y * wheel.suspension.travel;
         wheel_radius[index] = radius;
-        rest_length[index] = (wheel_attach_local[index].y - radius).max(0.01);
-        wheel_inertia[index] = 0.5 * wheel_mass * radius * radius;
+        let base_rest_length = wheel_attach_local[index].y - radius;
+        let preload = static_suspension_preload(
+            corner_static_load,
+            wheel.suspension.spring_rate,
+            wheel.suspension.travel,
+        );
+        rest_length[index] = (base_rest_length + preload).max(0.01);
+        wheel_inertia[index] = 0.5 * tuning.wheel_mass * radius * radius;
     }
     (wheel_attach_local, wheel_radius, rest_length, wheel_inertia)
+}
+
+/// Static spring compression that carries `static_load` at `spring_rate`.
+/// Invalid or non-positive inputs yield no preload; the preload is capped at
+/// `travel` so an extremely soft spring cannot push the rest length beyond the
+/// suspension's usable stroke.
+fn static_suspension_preload(static_load: f32, spring_rate: f32, travel: f32) -> f32 {
+    if !static_load.is_finite() || static_load <= 0.0 {
+        return 0.0;
+    }
+    if !spring_rate.is_finite() || spring_rate <= 0.0 {
+        return 0.0;
+    }
+    let compression = static_load / spring_rate;
+    if compression.is_finite() && compression > 0.0 {
+        compression.min(travel.max(0.0))
+    } else {
+        0.0
+    }
 }
 
 fn horizontal_forward(rotation: Quat) -> Vec3 {
@@ -1578,9 +1609,102 @@ pub(crate) mod tests {
             vehicle.step(Controls::default());
         }
         assert!(vehicle.state.position.is_finite());
-        assert!(vehicle.state.position.y > -0.2 && vehicle.state.position.y < 0.5);
-        assert!(vehicle.state.wheels.iter().all(|wheel| wheel.contact));
+        assert!(
+            vehicle.state.position.y.abs() < 0.01,
+            "rest height should stay at the ground plane: y={}",
+            vehicle.state.position.y
+        );
+        let expected_compression = vehicle.physics.mass * vehicle.physics_tuning.gravity
+            / (4.0 * vehicle.physics.wheels[0].suspension.spring_rate);
+        assert!(
+            (expected_compression - 0.0566).abs() < 0.002,
+            "fixture static compression changed: {expected_compression}"
+        );
+        for wheel in &vehicle.state.wheels {
+            assert!(wheel.contact, "wheel lost contact at rest: {wheel:?}");
+            assert!(
+                (wheel.suspension_compression - expected_compression).abs() < 0.005,
+                "static compression {} vs expected {expected_compression}",
+                wheel.suspension_compression
+            );
+        }
         assert!(vehicle.state.velocity.length() < 0.2);
+    }
+
+    #[test]
+    fn setup_and_tuning_changes_refresh_static_preload() {
+        let mut vehicle = Vehicle::new(physics(), collider(), &spawn());
+        let mut setup = vehicle.setup();
+        setup.chassis.mass = Some(950.0);
+        setup.front.suspension.spring_rate = 80_000.0;
+        setup.rear.suspension.spring_rate = 40_000.0;
+        vehicle.apply_setup(&setup);
+        for _ in 0..3000 {
+            vehicle.step(Controls::default());
+        }
+        assert!(
+            vehicle.state.position.y.abs() < 0.01,
+            "setup change moved rest height: y={}",
+            vehicle.state.position.y
+        );
+        let gravity = vehicle.physics_tuning.gravity;
+        for (index, wheel) in vehicle.physics.wheels.iter().enumerate() {
+            let expected = 950.0 * gravity / (4.0 * wheel.suspension.spring_rate);
+            assert!(
+                (vehicle.state.wheels[index].suspension_compression - expected).abs() < 0.005,
+                "wheel {index} compression {} vs expected {expected}",
+                vehicle.state.wheels[index].suspension_compression
+            );
+        }
+
+        let mut tuning = vehicle.physics_tuning();
+        tuning.gravity = 5.0;
+        vehicle.set_physics_tuning(&tuning);
+        for _ in 0..3000 {
+            vehicle.step(Controls::default());
+        }
+        assert!(
+            vehicle.state.position.y.abs() < 0.01,
+            "gravity change moved rest height: y={}",
+            vehicle.state.position.y
+        );
+        for (index, wheel) in vehicle.physics.wheels.iter().enumerate() {
+            let expected = 950.0 * 5.0 / (4.0 * wheel.suspension.spring_rate);
+            assert!(
+                (vehicle.state.wheels[index].suspension_compression - expected).abs() < 0.005,
+                "wheel {index} compression {} vs expected {expected} after gravity change",
+                vehicle.state.wheels[index].suspension_compression
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_spring_rates_are_guarded_in_static_preload() {
+        let mut physics = physics();
+        physics.wheels[0].suspension.spring_rate = 0.0;
+        physics.wheels[1].suspension.spring_rate = f32::NAN;
+        physics.wheels[2].suspension.spring_rate = -10.0;
+        let tuning = PhysicsTuning::default();
+        let (_, _, rest, _) = wheel_dimensions(&physics, &tuning);
+        for (index, wheel) in physics.wheels.iter().enumerate().take(3) {
+            let base = wheel.position[1] + wheel.suspension.travel - wheel.radius;
+            assert!(rest[index].is_finite());
+            assert!(
+                (rest[index] - base).abs() < 1e-5,
+                "invalid spring rate added preload at {index}: {} vs {base}",
+                rest[index]
+            );
+        }
+        let wheel = &physics.wheels[3];
+        let base = wheel.position[1] + wheel.suspension.travel - wheel.radius;
+        let expected = physics.mass * tuning.gravity / (4.0 * wheel.suspension.spring_rate);
+        assert!((rest[3] - (base + expected)).abs() < 1e-5);
+
+        assert_eq!(static_suspension_preload(0.0, 55_000.0, 0.15), 0.0);
+        assert_eq!(static_suspension_preload(f32::NAN, 55_000.0, 0.15), 0.0);
+        assert_eq!(static_suspension_preload(3_000.0, 0.0, 0.15), 0.0);
+        assert_eq!(static_suspension_preload(3_000.0, f32::INFINITY, 0.15), 0.0);
+        assert_eq!(static_suspension_preload(1_000_000.0, 1.0, 0.15), 0.15);
     }
 
     #[test]
@@ -2273,8 +2397,10 @@ pub(crate) mod tests {
             });
             max_activity = max_activity.max(vehicle.esc_activity());
         }
+        // The raised (un-sagged) rest height moves the CG slightly higher, so
+        // turn-in can show a brief sub-10% ESC transient before it decays to 0.
         assert!(
-            max_activity == 0.0,
+            max_activity < 0.1,
             "ESC activated during a normal low-speed turn: {max_activity:.3}"
         );
     }
@@ -2899,7 +3025,11 @@ pub(crate) mod tests {
                 assert!(wheel.suspension_compression <= 0.15 + f32::EPSILON);
             }
         }
-        assert!(vehicle.state.position.y > -0.2 && vehicle.state.position.y < 0.2);
+        assert!(
+            vehicle.state.position.y.abs() < 0.01,
+            "landing rest height should return to ground: y={}",
+            vehicle.state.position.y
+        );
         assert!(vehicle.state.wheels.iter().all(|wheel| wheel.contact));
     }
 

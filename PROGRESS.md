@@ -34,16 +34,17 @@ and this file before continuing. Detailed history is archived in
   `physics-worker.ts`, no-cache self-unregistering `/web/sw.js` stub, repo-root
   static/fixtures; production remains esbuild/Pages). README documents it.
   Running on the dev server at `http://192.168.1.32:3004/`.
-- Fixed Drive cars appearing sunk into the road: the physics chassis
-  `state.position.y` drops by suspension compression at rest (up to ~0.12 m
-  for Shelby), and the visual rig previously followed it into the ground.
-  The whole visual rig (body, glass, lights, wheels, cabin/cockpit) is now
-  lifted in world Y by the average suspension compression across the four
-  wheels for local, remote, and style Drive paths, preserving authored
-  wheel-to-body alignment (no per-wheel offset or body clipping); particles
-  and collision overlays stay at physics coordinates. Zero compression is
-  unchanged. Verified on Vite (external/isometric + cockpit views); scoped
-  sim-render tests/clippy pass. Garage placement unchanged.
+- Root-fixed Drive cars sinking into the road: `sim-core` now adds per-wheel
+  static suspension preload (corner share `mass * gravity / 4` divided by
+  spring rate, capped at travel) to the suspension rest length in `Vehicle`
+  construction and setup/tuning refresh, so the chassis origin rests at the
+  asset ground plane (`position.y ≈ 0` on flat ground) while suspension still
+  moves dynamically around that equilibrium. Removed the previous renderer
+  whole-rig/average-compression compensation; Drive poses are drawn directly
+  from physics again with rigid authored wheel-to-body alignment and no wheel
+  arch clipping. Verified Vite rest heights (~0 for all road cars, 4 contacts)
+  and visual wheel seating; scoped sim-core/sim-render/sim-worker tests,
+  clippy, and fmt pass. Garage placement unchanged.
 - Updated the playable `fixtures/tracks/loop-spline-point-terrain/` track
   fixture to the latest track-ed `lapster-forest-spline.json` project, which
   adds `armco-left/right` and `fence-left/right` roadside rails (4 runs each
