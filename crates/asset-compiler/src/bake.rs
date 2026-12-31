@@ -3,8 +3,8 @@ use sha2::{Digest, Sha256};
 use sim_asset::{archive, sha256, write_pack, ChunkSpec};
 use sim_types::{
     Aabb, AssetKind, AssetManifest, AssetStats, CarCalibration, CarCategory, CarTuning, CarVisual,
-    ChunkKind, EntryPoints, MaterialRef, MeshBuffers, MeshRef, TextureRef, TrackCollision,
-    TrackVisual, WheelVisual, ENGINE_FRAME, ENGINE_UNITS, MAGIC, SCHEMA_VERSION,
+    ChunkKind, DriveLayout, EntryPoints, MaterialRef, MeshBuffers, MeshRef, TextureRef,
+    TrackCollision, TrackVisual, WheelVisual, ENGINE_FRAME, ENGINE_UNITS, MAGIC, SCHEMA_VERSION,
 };
 use std::fs;
 use std::path::Path;
@@ -220,6 +220,31 @@ pub fn bake_car_glb_with_calibration(
     )
 }
 
+/// Bake a GLB car with an explicit drivetrain layout.
+///
+/// `Front` drives the front wheels (FWD), `Rear` drives the rear wheels, and
+/// `All` drives all four wheels. The selected layout is applied to
+/// `CarPhysics.drivetrain.drive_layout` and each wheel's `driven` flag.
+pub fn bake_car_glb_with_drive_layout(
+    path: &Path,
+    use_textures: bool,
+    category: CarCategory,
+    drive_layout: DriveLayout,
+) -> Result<Vec<u8>> {
+    bake_car_glb_with_livery_scale_calibration_and_layout(
+        path,
+        use_textures,
+        None,
+        category,
+        None,
+        None,
+        None,
+        1.0,
+        None,
+        drive_layout,
+    )
+}
+
 /// Deepest GLB car bake entry point, combining every optional override.
 #[allow(clippy::too_many_arguments)]
 pub fn bake_car_glb_with_livery_scale_and_calibration(
@@ -232,6 +257,34 @@ pub fn bake_car_glb_with_livery_scale_and_calibration(
     livery: Option<&str>,
     scale: f32,
     calibration: Option<(&CarCalibration, &[u8])>,
+) -> Result<Vec<u8>> {
+    bake_car_glb_with_livery_scale_calibration_and_layout(
+        path,
+        use_textures,
+        physics_xml,
+        category,
+        tuning,
+        manifest_id,
+        livery,
+        scale,
+        calibration,
+        DriveLayout::Rear,
+    )
+}
+
+/// Deepest GLB car bake entry point, also applying the drivetrain layout.
+#[allow(clippy::too_many_arguments)]
+pub fn bake_car_glb_with_livery_scale_calibration_and_layout(
+    path: &Path,
+    use_textures: bool,
+    physics_xml: Option<&Path>,
+    category: CarCategory,
+    tuning: Option<&CarTuning>,
+    manifest_id: Option<&str>,
+    livery: Option<&str>,
+    scale: f32,
+    calibration: Option<(&CarCalibration, &[u8])>,
+    drive_layout: DriveLayout,
 ) -> Result<Vec<u8>> {
     if !scale.is_finite() || scale <= 0.0 {
         bail!("car scale must be a positive finite number, got {scale}");
@@ -257,6 +310,7 @@ pub fn bake_car_glb_with_livery_scale_and_calibration(
     if let Some(tuning) = &sanitized {
         tuning.apply_to(&mut imported.physics);
     }
+    apply_drive_layout(&mut imported.physics, drive_layout);
     if let Some(livery) = livery {
         crate::livery::apply_livery(&mut imported.visual, livery)?;
     }
@@ -292,41 +346,55 @@ pub fn bake_car_glb_with_livery_scale_and_calibration(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "imported-car".to_string());
-    let source_hash =
-        if sanitized.is_some() || livery.is_some() || scale != 1.0 || calibration.is_some() {
-            let mut hasher = Sha256::new();
-            hasher.update(&source_bytes);
-            if let Some(tuning) = &sanitized {
-                let setup_bytes = serde_json::to_vec(tuning)
-                    .context("failed to serialize car tuning for source hash")?;
-                hasher.update([0]);
-                hasher.update(setup_bytes);
-            }
-            if let Some(livery) = livery {
-                hasher.update([0]);
-                hasher.update(b"livery");
-                hasher.update([0]);
-                hasher.update(livery.as_bytes());
-            }
-            if scale != 1.0 {
-                hasher.update([0]);
-                hasher.update(b"scale");
-                hasher.update([0]);
-                hasher.update(scale.to_bits().to_le_bytes());
-            }
-            if let Some((_, calibration_bytes)) = calibration {
-                hasher.update([0]);
-                hasher.update(b"calibration");
-                hasher.update([0]);
-                hasher.update(calibration_bytes);
-            }
-            let digest = hasher.finalize();
-            let mut hash = [0u8; 32];
-            hash.copy_from_slice(&digest);
-            hash
-        } else {
-            sha256(&source_bytes)
-        };
+    let source_hash = if sanitized.is_some()
+        || livery.is_some()
+        || scale != 1.0
+        || calibration.is_some()
+        || drive_layout != DriveLayout::Rear
+    {
+        let mut hasher = Sha256::new();
+        hasher.update(&source_bytes);
+        if let Some(tuning) = &sanitized {
+            let setup_bytes = serde_json::to_vec(tuning)
+                .context("failed to serialize car tuning for source hash")?;
+            hasher.update([0]);
+            hasher.update(setup_bytes);
+        }
+        if let Some(livery) = livery {
+            hasher.update([0]);
+            hasher.update(b"livery");
+            hasher.update([0]);
+            hasher.update(livery.as_bytes());
+        }
+        if scale != 1.0 {
+            hasher.update([0]);
+            hasher.update(b"scale");
+            hasher.update([0]);
+            hasher.update(scale.to_bits().to_le_bytes());
+        }
+        if let Some((_, calibration_bytes)) = calibration {
+            hasher.update([0]);
+            hasher.update(b"calibration");
+            hasher.update([0]);
+            hasher.update(calibration_bytes);
+        }
+        if drive_layout != DriveLayout::Rear {
+            hasher.update([0]);
+            hasher.update(b"drive-layout");
+            hasher.update([0]);
+            hasher.update([match drive_layout {
+                DriveLayout::Front => 1u8,
+                DriveLayout::Rear => 2u8,
+                DriveLayout::All => 3u8,
+            }]);
+        }
+        let digest = hasher.finalize();
+        let mut hash = [0u8; 32];
+        hash.copy_from_slice(&digest);
+        hash
+    } else {
+        sha256(&source_bytes)
+    };
     let manifest = AssetManifest {
         magic: MAGIC,
         schema_version: SCHEMA_VERSION,
@@ -356,6 +424,18 @@ pub fn bake_car_glb_with_livery_scale_and_calibration(
     };
 
     Ok(write_pack(manifest, chunks)?)
+}
+
+/// Set the drivetrain layout and keep every wheel's `driven` flag consistent.
+fn apply_drive_layout(physics: &mut sim_types::CarPhysics, drive_layout: DriveLayout) {
+    physics.drivetrain.drive_layout = drive_layout;
+    for wheel in &mut physics.wheels {
+        wheel.driven = match drive_layout {
+            DriveLayout::Front => wheel.is_front,
+            DriveLayout::Rear => !wheel.is_front,
+            DriveLayout::All => true,
+        };
+    }
 }
 
 /// Rewrite only the manifest category, preserving every chunk verbatim.

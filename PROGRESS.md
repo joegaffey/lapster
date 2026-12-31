@@ -1,11 +1,65 @@
 # Project Progress
 
 Last updated: 2026-12-30
-Current phase: **Steering wheel placement in workshop, cockpit, and VR (feat/steering-wheel-calibration)**
+Current phase: **Additional road car imports (Shelby, S2000, Clio Cup, Lotus 3-Eleven)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Additional road car imports (2026-12-30)
+
+- Recorded Merc/GP67 import learnings in `.agents/skills/import-car/SKILL.md`
+  (LOD_A node naming, STEERING_WHEEL skip, standard glass/MIRROR_GLASS, CAB/
+  INTERIOR split, paintable normalization, wheel assembly variants, negative
+  scale winding, calibration/isometric checks).
+- Imported four paintable road cars from `car_models/*.zip` with real-car-inspired
+  `setup.json` tunes and attribution recorded as pending:
+  - `shelby-gt500` (1760 kg, V8, RWD; TYRE/ROTOR merged into WHEEL corner nodes),
+  - `honda-s2000-gt` (1250 kg, I4, RWD),
+  - `renault-clio-cup` (1060 kg, I4, FWD via new `bake-glb --drive-layout front`),
+  - `lotus-3-eleven` (900 kg, V6, RWD; corner ROTOR nodes holding full wheel
+    assemblies recognized as road wheels).
+- GLB importer: flips triangle winding for negative-determinant transforms,
+  merges Shelby's separate TYRE/ROTOR nodes into WHEEL corners, recognizes
+  wheel assemblies carrying `_mm_wheel` material, keeps `mm_ext` glass-named
+  painted trim out of `body_glass`.
+- Web: catalog entries after existing road cars (paintable red default), V6
+  cylinder mapping/fallback audio profile, audio mappings using existing
+  recorded samples, per-car physics browser specs; `index.html` mirrors the
+  four cars. Web node tests 210 pass; scoped asset/render tests pass.
+- Car Calibration exports baked for Clio Cup, Shelby GT500, Honda S2000 GT, and
+  Lotus 3-Eleven (cameras, dial offsets, collision boxes, steering-wheel
+  placement/scale). Removed the Shelby's original interior steering-wheel
+  assembly from its fixture GLB so only the shared wheel remains. Source zips
+  under `car_models/` stay untracked; attribution/license for the four new cars
+  remains pending from the product owner.
+## Mercedes 190E Evo II and rendering polish (2026-12-30)
+
+- Imported the 1990 Mercedes-Benz 190E 2.5-16 Evolution II as a paintable road car
+  (`fixtures/cars/mercedes-190e-evo2/`): real-scale GLB from the OUTPISTON Sketchfab
+  model (CC BY-NC-SA, attribution recorded), normalized vertex-paint body, wheel
+  tyre/rotor geometry merged into wheels, sport road setup (1340 kg, 2.5L I4,
+  5-speed, LSD), catalog/audio entry (inline-4 sample), physics spec, and
+  calibration export (`calibration.json`).
+- GLB importer: skips source `STEERING_WHEEL` nodes (not a fifth road wheel; shared
+  wheel used), maps bright/non-standard source glass to the standard dark glass
+  colour, routes `MIRROR_GLASS` to opaque body geometry, and splits `_CAB`/`INTERIOR`
+  nodes into a `body_cabin` mesh hidden outside local cockpit/XR views.
+- Fixed Mercedes isometric window flicker: glass/interior z-fighting resolved with
+  per-mode camera near planes (isometric 2.0 m, chase/orbit 0.25 m, cockpit/bonnet
+  0.1 m; far 5000) via `Camera::view_proj_with_near` and renderer depth-range state.
+- Toned down toon shading globally: outline width reduced from 0.04 to 0.01, toon
+  ramp softened with smoothstep bands + continuous diffuse blend (wheels/grass/
+  foliage unchanged).
+- `body_cabin` interior meshes follow the car in local/remote/style updates and are
+  hidden outside local cockpit/XR; Mercedes suppresses the synthetic dashboard
+  bulkhead/cowl while keeping all dial geometry.
+- Tuned and baked Car Calibration exports for RX7, RX7 drift, Skort, Deckard, and
+  GP67 cars (Cavallo, Guthrie, Kuiper, Mango, Murasama); Speed Dreams build script
+  accepts an optional calibration file.
+- Verification: cargo fmt/clippy/workspace tests/wasm; web node tests 204; full
+  viewer (known local SwiftShader screenshot diffs); WebGL2 fallback; Drive XR.
 
 ## Steering wheel placement calibration (2026-12-30)
 

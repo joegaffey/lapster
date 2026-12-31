@@ -179,3 +179,89 @@ Web worker paths unless noted:
 - **Local screenshots:** local Playwright can render blank captures under
   SwiftShader flags; CI skips screenshot assertions (`!process.env.CI`), so
   distinguish that from functional test failures.
+
+## Learnings from the Mercedes 190E Evo II and GP67 imports (Dec 2026)
+
+These apply to the Blender `LOD_A_*` / `*_mm_*` Sketchfab-style car exports
+(`mm_ext`, `mm_cab`, `mm_misc`, `mm_windows`, `mm_lights`, `mm_badges`,
+`mm_chassis`, `mm_wheel`, `mm_tyre`, `mm_rotor`). Test each new model for all
+of them instead of assuming.
+
+### Source model shape
+
+- Nodes are usually flat roots with baked transforms; mesh data can be in
+  source axes rotated by a quaternion on each node. The importer applies its
+  own 180° yaw; verify wheel front/rear and left/right after baking.
+- Left-side wheels often carry a **negative X scale** (`[-s, s, s]`). Check
+  wheel geometry winding/normals and rendered wheel faces; the importer should
+  handle negative-determinant transforms consistently.
+- **Wheel assemblies vary by model:**
+  - Mercedes: `LOD_A_WHEEL` mesh already held the wheel; the fixture merged
+    `TYRE` + `ROTOR` primitives into each `WHEEL` node (calipers stay static).
+  - Shelby GT500-style: separate `LOD_A_WHEEL`, `LOD_A_TYRE`, `LOD_A_ROTOR`
+    nodes at each corner sharing transforms; merge tyre+rotor into the wheel
+    node before bake or the tyres/rotors bake into static body geometry.
+  - Lotus 3-Eleven-style: the four corner nodes are named `LOD_A_ROTOR_*` but
+    hold the full wheel + tyre + rotor + misc assembly; the importer will find
+    no `WHEEL` nodes unless the fixture renames/merges them to `WHEEL_*`.
+    Check every corner node's mesh materials, not just its name.
+  - A model with no tyre/wheel geometry at all should be rejected; do not add
+    a car without four road wheels.
+- `LOD_A_STEERING_WHEEL_mm_cab` (or any `STEERING` + `WHEEL` node) is skipped:
+  it is not a road wheel, and the shared sports steering wheel is baked into
+  every car. The importer's `is_steering_wheel_node` handles this.
+- `LOD_A_GLASS_*` / `LOD_A_MIRROR_GLASS_*` nodes:
+  - window `GLASS` nodes split into the semi-transparent `body_glass` mesh;
+  - `MIRROR_GLASS` nodes stay opaque body geometry (so they are visible in
+    cockpit view; the glass mesh fades to `cockpit_glass_alpha`);
+  - bright/non-standard source glass materials are baked with the standard
+    dark glass vertex colour (`IMPORTED_GLASS_COLOR`);
+  - beware names such as `GLASS_FRONT_mm_ext` (non-window glass-looking parts)
+    and headlight lenses (`*_mm_windows` without `GLASS`); verify they look
+    right in exterior/cockpit/isometric views.
+- `LOD_A_CAB` / `LOD_A_INTERIOR_mm_cab` / `DOOR_*_mm_cab` nodes bake into the
+  separate `body_cabin` mesh. The renderer shows `body_cabin` only in the
+  local car's cockpit/XR view, hides it in garage/exterior/remote views, and
+  must transform it with the car in every update path (local flat, XR, remote,
+  style). Cars with `body_cabin` suppress the synthetic dashboard cowl but
+  keep synthetic dials/needles/covers/gear and the steering wheel.
+- Source glass normals on these exports can point inward; they do not affect
+  depth/flicker with `cull_mode: None` (do not chase normal flips as a flicker
+  fix).
+- Do not add geometry offsets to hide z-fighting; the real fix for isometric
+  glass flicker was per-mode camera depth precision (Drive sets isometric
+  near plane 2.0 m; chase/orbit 0.25 m; cockpit/bonnet 0.1 m; far 5000). Depth
+  bias on the transparent pipeline was ineffective and was reverted.
+
+### Paintable fixtures
+
+- For a paintable vertex-colour body, normalize the exterior paint material:
+  remove its `baseColorTexture` and set `baseColorFactor` to the red paint
+  `[0.42, 0.015, 0.015, 1.0]` (matching the Skort/Mercedes convention), then
+  bake without `--textures`. The garage then treats the body as recolorable.
+- Without this the GLB importer samples the source texture into vertex colours,
+  producing a factory-livery, non-recolorable body.
+
+### Per-car calibration and checks
+
+- Bake a `calibration.json` from the Car Calibration tool for cockpit/bonnet
+  cameras, dash offsets, collision box, and steering-wheel placement; keep the
+  rebuild command in the fixture README passing `--calibration`.
+- Check every new road/GP67 car in:
+  - **inspect/validate**: category, mass, wheelbase, four wheels with sensible
+    radii/positions/driven flags, `body_glass`, `body_cabin`, `steering_wheel`;
+  - **garage**: exterior-only cabin hidden, steering wheel visible, paint
+    picker works, no missing body parts;
+  - **drive chase/bonnet/isometric**: wheels spin/steer, glass does not
+    flicker (especially isometric), mirrors/glass/lights look right;
+  - **cockpit**: dials + dial geometry visible, `body_cabin` follows the car,
+    steering wheel rotates correctly (~850° lock-to-lock), mirror glass
+    visible, synthetic cowl absent when `body_cabin` exists;
+  - **web**: catalog order (keep first car per category), audio mapping,
+    physics spec, bay counts/AI roster tests.
+- Record model attribution/licence/source URL in the fixture README and
+  `index.html`; if the model is non-commercial (e.g. CC BY-NC-SA) call that out
+  and do not imply commercial clearance.
+- If one model fails (e.g. missing road-wheel geometry), keep it out of the
+  catalog, record why in the README/PROGRESS, and continue with the remaining
+  models.

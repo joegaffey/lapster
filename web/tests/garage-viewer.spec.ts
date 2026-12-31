@@ -48,7 +48,7 @@ test("garage viewer defaults to the concrete scene", async ({ page }) => {
   expect(state.car).toContain("mass1270 kg");
   expect(state.car).toContain("wheelbase2.45 m");
   expect(state.car).toContain("track width1.73 / 1.73");
-  expect(state.car).toContain("steering wheelno");
+  expect(state.car).toContain("steering wheelyes");
 
   for (const wheel of ["FL front", "FR front", "RL rear drive", "RR rear drive"]) {
     expect(state.wheels).toContain(wheel);
@@ -67,6 +67,11 @@ test("garage viewer defaults to the concrete scene", async ({ page }) => {
     "mazda-rx7",
     "sc-deckard-conejo",
     "skort",
+    "mercedes-190e-evo2",
+    "shelby-gt500",
+    "honda-s2000-gt",
+    "renault-clio-cup",
+    "lotus-3-eleven",
   ]);
   expect(state.debug.car.id).toBe("mazda-rx7");
   expect(pageErrors).toEqual([]);

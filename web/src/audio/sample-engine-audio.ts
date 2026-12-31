@@ -89,6 +89,31 @@ const CAR_MAPPINGS: Record<string, SampleMapping> = {
     rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
     gain: 0.28, loadGain: 0.35,
   },
+  "mercedes-190e-evo2": {
+    rpmLow: 900, rpmHigh: 7500,
+    rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
+    gain: 0.28, loadGain: 0.35,
+  },
+  "shelby-gt500": {
+    rpmLow: 750, rpmHigh: 6000,
+    rateLow: 0.35, rateHigh: 1.1, curve: 2.2,
+    gain: 0.28, loadGain: 0.35,
+  },
+  "honda-s2000-gt": {
+    rpmLow: 900, rpmHigh: 8300,
+    rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
+    gain: 0.28, loadGain: 0.35,
+  },
+  "renault-clio-cup": {
+    rpmLow: 1000, rpmHigh: 8000,
+    rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
+    gain: 0.28, loadGain: 0.35,
+  },
+  "lotus-3-eleven": {
+    rpmLow: 1000, rpmHigh: 7500,
+    rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
+    gain: 0.28, loadGain: 0.35,
+  },
   "67gp-cavallo-123": {
     rpmLow: 1000, rpmHigh: 10000,
     rateLow: 0.5, rateHigh: 2, curve: 2.05,
@@ -148,6 +173,13 @@ const SAMPLE_DEFS: Record<string, SampleDef> = {
     rateMin: 0.75,
     rateMax: 1.45,
   },
+  v6: {
+    recorded: "speed-dreams/v8-ears68.wav",
+    fallback: "fallback/v8cross.wav",
+    refRpm: 3000,
+    rateMin: 0.75,
+    rateMax: 1.45,
+  },
   v12: {
     recorded: "speed-dreams/v12_smooth.wav",
     fallback: "fallback/v12.wav",
@@ -167,6 +199,26 @@ const CAR_DEFS: Record<string, CarDef> = {
     rateMin: 0.35,
     rateMax: 1.05,
   },
+  "mercedes-190e-evo2": {
+    recorded: "speed-dreams/cars/formulaford.wav",
+    refRpm: 3800,
+    rateMin: 0.35,
+    rateMax: 1.05,
+  },
+  "shelby-gt500": { recorded: "speed-dreams/v8-ears68.wav" },
+  "honda-s2000-gt": {
+    recorded: "speed-dreams/cars/formulaford.wav",
+    refRpm: 3800,
+    rateMin: 0.35,
+    rateMax: 1.05,
+  },
+  "renault-clio-cup": {
+    recorded: "speed-dreams/cars/formulaford.wav",
+    refRpm: 3800,
+    rateMin: 0.35,
+    rateMax: 1.05,
+  },
+  "lotus-3-eleven": { recorded: "speed-dreams/v8-ears68.wav" },
   "mazda-rx7": { recorded: "speed-dreams/rotary2.wav" },
   "mazda-rx7-drift": { recorded: "speed-dreams/rotary2.wav" },
   "67gp-cavallo-123": { recorded: "speed-dreams/cars/f123bis.wav" },

@@ -328,16 +328,14 @@ fn fs_shadow_card(input: ShadowCardOut) {
 }
 
 fn toon_ramp(ndl: f32) -> f32 {
-    if ndl > 0.72 {
-        return 1.0;
-    }
-    if ndl > 0.42 {
-        return 0.78;
-    }
-    if ndl > 0.18 {
-        return 0.56;
-    }
-    return 0.40;
+    // Soften the old hard four-band ramp with smooth transitions and blend in
+    // some continuous diffuse for less cel-shaded contrast.
+    let stepped =
+        0.44
+        + smoothstep(0.14, 0.26, ndl) * 0.14
+        + smoothstep(0.38, 0.50, ndl) * 0.20
+        + smoothstep(0.68, 0.80, ndl) * 0.22;
+    return mix(stepped, 0.45 + 0.55 * ndl, 0.28);
 }
 
 fn sample_baked_shadow(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -720,7 +718,7 @@ fn vs_outline(input: OutlineIn) -> OutlineOut {
     let world = model.transform * vec4<f32>(input.position, 1.0);
     let world_normal = normalize((model.transform * vec4<f32>(input.normal, 0.0)).xyz);
     let distance = length(camera.camera_pos.xyz - world.xyz);
-    let width = 0.04 * clamp(distance / 12.0, 0.65, 2.5);
+    let width = 0.01 * clamp(distance / 12.0, 0.65, 2.5);
     var output: OutlineOut;
     output.clip_position =
         camera.view_proj * vec4<f32>(world.xyz + world_normal * width, 1.0);

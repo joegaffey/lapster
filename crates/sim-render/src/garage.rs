@@ -1552,10 +1552,11 @@ pub(crate) fn build_car(
         .meshes
         .iter()
         .any(|mesh| mesh.name == "body_interior");
-    // A source `body_dashboard` suppresses only the generated cowl; the
-    // synthetic dials/covers/needles/gear remain so gauges still work. Cars
-    // without a source dashboard keep the full synthetic cockpit fallback.
+    // A source `body_dashboard` or a real `body_cabin` interior suppresses only
+    // the generated cowl; the synthetic dials/covers/needles/gear remain so
+    // gauges still work. Cars with neither keep the synthetic cockpit fallback.
     let has_source_dashboard = mesh_index_by_name(car_visual, "body_dashboard").is_some();
+    let has_cabin = mesh_index_by_name(car_visual, "body_cabin").is_some();
     let synthetic_cockpit = cockpit_gauges && brake_lights && !has_interior;
     let cockpit_dials = select_cockpit_dials(open_wheel, has_interior);
     let has_cockpit_gauges = cockpit_gauges && (synthetic_cockpit || has_interior);
@@ -1605,8 +1606,13 @@ pub(crate) fn build_car(
     add_box_lines(&mut scene.lines, &body_bounds, [0.25, 0.75, 1.0]);
 
     let mut extra_body_meshes = Vec::new();
+    let mut cabin_meshes = Vec::new();
     for (index, mesh) in car_visual.meshes.iter().enumerate() {
         if index == body_index || mesh.name == "body_glass" || !mesh.name.starts_with("body_") {
+            continue;
+        }
+        let is_cabin = mesh.name == "body_cabin";
+        if is_cabin && !cockpit_gauges {
             continue;
         }
         let buffers = car_visual
@@ -1627,7 +1633,11 @@ pub(crate) fn build_car(
                 alpha: car_material_alpha(car_visual, mesh.material as usize),
             },
         )?;
-        extra_body_meshes.push(mesh_index);
+        if is_cabin {
+            cabin_meshes.push(mesh_index);
+        } else {
+            extra_body_meshes.push(mesh_index);
+        }
     }
 
     let brake_light_mesh_index = if let Some(buffers) = brake_light_buffers {
@@ -1683,51 +1693,52 @@ pub(crate) fn build_car(
         None
     };
 
-    let dashboard_mesh_index = if synthetic_cockpit && !open_wheel && !has_source_dashboard {
-        let dashboard = mesh_index_by_name(car_visual, "body_glass")
-            .and_then(|index| car_visual.mesh_buffers.get(index))
-            .and_then(cockpit_cowl_buffers);
-        if let Some(buffers) = dashboard {
-            let mut min = [f32::INFINITY; 3];
-            let mut max = [f32::NEG_INFINITY; 3];
-            for position in &buffers.positions {
-                for axis in 0..3 {
-                    min[axis] = min[axis].min(position[axis]);
-                    max[axis] = max[axis].max(position[axis]);
+    let dashboard_mesh_index =
+        if synthetic_cockpit && !open_wheel && !has_source_dashboard && !has_cabin {
+            let dashboard = mesh_index_by_name(car_visual, "body_glass")
+                .and_then(|index| car_visual.mesh_buffers.get(index))
+                .and_then(cockpit_cowl_buffers);
+            if let Some(buffers) = dashboard {
+                let mut min = [f32::INFINITY; 3];
+                let mut max = [f32::NEG_INFINITY; 3];
+                for position in &buffers.positions {
+                    for axis in 0..3 {
+                        min[axis] = min[axis].min(position[axis]);
+                        max[axis] = max[axis].max(position[axis]);
+                    }
                 }
+                let mesh_ref = MeshRef {
+                    name: "dashboard".to_string(),
+                    vertex_offset: 0,
+                    vertex_count: buffers.positions.len() as u32,
+                    index_offset: 0,
+                    index_count: buffers.indices.len() as u32,
+                    material: 0,
+                    bounds: Aabb { min, max },
+                    lod: 0,
+                };
+                let index = push_car_mesh(
+                    scene,
+                    format!("{}_dashboard", prefix).as_str(),
+                    &mesh_ref,
+                    &buffers,
+                    [0.0, 0.0, 0.0],
+                    body_model,
+                    CarMeshStyle {
+                        texture: None,
+                        outline: false,
+                        alpha: 1.0,
+                    },
+                )?;
+                scene.meshes[index].casts_static_shadow = false;
+                scene.meshes[index].casts_dynamic_shadow = false;
+                Some(index)
+            } else {
+                None
             }
-            let mesh_ref = MeshRef {
-                name: "dashboard".to_string(),
-                vertex_offset: 0,
-                vertex_count: buffers.positions.len() as u32,
-                index_offset: 0,
-                index_count: buffers.indices.len() as u32,
-                material: 0,
-                bounds: Aabb { min, max },
-                lod: 0,
-            };
-            let index = push_car_mesh(
-                scene,
-                format!("{}_dashboard", prefix).as_str(),
-                &mesh_ref,
-                &buffers,
-                [0.0, 0.0, 0.0],
-                body_model,
-                CarMeshStyle {
-                    texture: None,
-                    outline: false,
-                    alpha: 1.0,
-                },
-            )?;
-            scene.meshes[index].casts_static_shadow = false;
-            scene.meshes[index].casts_dynamic_shadow = false;
-            Some(index)
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
 
     let mut cockpit_covers = Vec::new();
     if has_cockpit_gauges {
@@ -1976,6 +1987,7 @@ pub(crate) fn build_car(
         body_mesh_index,
         body_local,
         extra_body_meshes,
+        cabin_meshes,
         glass_mesh_index,
         brake_light_mesh_index,
         reverse_light_mesh_index,
@@ -3017,6 +3029,27 @@ mod tests {
     }
 
     #[test]
+    fn body_cabin_suppresses_synthetic_dashboard_but_keeps_dials_and_wheel() {
+        let mut visual = test_car_visual_with_steering_wheel();
+        visual.steering_wheel = Some(test_node([-0.35, 0.82, -0.18]));
+        add_visual_mesh(&mut visual, "body_glass", glass_buffers());
+        add_visual_mesh(&mut visual, "body_cabin", dashboard_buffers());
+        let (scene, built) = build_test_car_scene(&visual);
+
+        assert!(built.rig.dashboard_mesh_index.is_none());
+        assert!(scene
+            .meshes
+            .iter()
+            .all(|mesh| mesh.name != "test_dashboard"));
+        assert!(built.rig.speedometer_face_mesh_index.is_some());
+        assert!(built.rig.rpm_face_mesh_index.is_some());
+        assert!(!built.rig.cockpit_needles.is_empty());
+        assert!(!built.rig.cockpit_covers.is_empty());
+        assert!(!built.rig.gear_segments.is_empty());
+        assert!(built.rig.steering_mesh_index.is_some());
+    }
+
+    #[test]
     fn car_without_source_dashboard_keeps_synthetic_cockpit() {
         let mut visual = test_car_visual();
         add_visual_mesh(&mut visual, "body_glass", glass_buffers());
@@ -3433,6 +3466,7 @@ mod tests {
         add_visual_mesh(&mut visual, "body_glass", glass_buffers());
         add_visual_mesh(&mut visual, "body_interior", dashboard_buffers());
         add_visual_mesh(&mut visual, "body_dashboard", dashboard_buffers());
+        add_visual_mesh(&mut visual, "body_cabin", dashboard_buffers());
         visual
     }
 
@@ -3449,7 +3483,7 @@ mod tests {
                 "exterior garage mesh {} must not be a synthetic dashboard",
                 mesh.name
             );
-            for forbidden in ["dial_cover", "face_", "needle", "gear_"] {
+            for forbidden in ["body_cabin", "dial_cover", "face_", "needle", "gear_"] {
                 assert!(
                     !mesh.name.contains(forbidden),
                     "exterior garage mesh {} must not contain {forbidden}",
@@ -3502,6 +3536,7 @@ mod tests {
         assert!(rig.cockpit_covers.is_empty());
         assert!(rig.cockpit_needles.is_empty());
         assert!(rig.gear_segments.is_empty());
+        assert!(rig.cabin_meshes.is_empty());
 
         let mut physics = test_car_physics();
         physics.mass = 700.0;
@@ -3559,6 +3594,13 @@ mod tests {
             .meshes
             .iter()
             .any(|mesh| mesh.name == "drive_body_dashboard"));
+        let cabin_index = scene
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "drive_body_cabin")
+            .expect("drive build keeps body_cabin");
+        assert_eq!(built.rig.cabin_meshes, vec![cabin_index]);
+        assert!(!built.rig.extra_body_meshes.contains(&cabin_index));
         assert!(built.rig.rpm_face_mesh_index.is_some());
         assert!(!built.rig.cockpit_covers.is_empty());
         assert!(!built.rig.cockpit_needles.is_empty());

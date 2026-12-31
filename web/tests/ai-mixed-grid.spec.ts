@@ -52,7 +52,16 @@ test("road race mixes the other road car with the player", async ({ page }) => {
   expect(state.error).toBeUndefined();
   expect(state.slots).toHaveLength(2);
   expect(state.slots[0]).toBe(state.car);
-  const roadCars = ["mazda-rx7", "sc-deckard-conejo", "skort"];
+  const roadCars = [
+    "mazda-rx7",
+    "sc-deckard-conejo",
+    "skort",
+    "mercedes-190e-evo2",
+    "shelby-gt500",
+    "honda-s2000-gt",
+    "renault-clio-cup",
+    "lotus-3-eleven",
+  ];
   expect(roadCars).toContain(state.slots[0]);
   expect(roadCars).toContain(state.slots[1]);
   expect(state.slots[1]).not.toBe(state.slots[0]);

@@ -5,7 +5,7 @@ use asset_compiler::bake::{
 use glam::{Quat, Vec3};
 use sim_asset::{sha256, Pack, PackError};
 use sim_types::{
-    AssetKind, CarCalibration, CarCategory, CarTuning, ChunkKind, PACK_FORMAT_VERSION,
+    AssetKind, CarCalibration, CarCategory, CarTuning, ChunkKind, DriveLayout, PACK_FORMAT_VERSION,
     PACK_HEADER_SIZE, RACE_DATA_VERSION,
 };
 use std::path::PathBuf;
@@ -777,6 +777,11 @@ fn checked_in_car_fixtures_include_steering_wheels() {
         "fixtures/cars/minimal/pack.sima",
         "fixtures/cars/mazda-rx7/mazda-rx7.sima",
         "fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima",
+        "fixtures/cars/mercedes-190e-evo2/mercedes-190e-evo2.sima",
+        "fixtures/cars/shelby-gt500/shelby-gt500.sima",
+        "fixtures/cars/honda-s2000-gt/honda-s2000-gt.sima",
+        "fixtures/cars/renault-clio-cup/renault-clio-cup.sima",
+        "fixtures/cars/lotus-3-eleven/lotus-3-eleven.sima",
         "fixtures/cars/skort/skort.sima",
         "fixtures/cars/sc-deckard-conejo/sc-deckard-conejo.sima",
         "fixtures/cars/67gp-cavallo-123/67gp-cavallo-123.sima",
@@ -862,6 +867,465 @@ fn checked_in_car_fixtures_include_steering_wheels() {
             );
         }
     }
+}
+
+#[test]
+fn glb_import_skips_source_steering_wheel_node() {
+    let input = fixture_dir("fixtures/cars/mercedes-190e-evo2/mercedes-190e-evo2.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("GLB car bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("GLB car pack failed validation");
+    let visual = pack.car_visual_owned().expect("GLB car visual");
+    assert_eq!(
+        visual.wheels.len(),
+        4,
+        "LOD_A_STEERING_WHEEL_mm_cab must not be treated as a road wheel"
+    );
+    assert_eq!(
+        visual
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.name == "steering_wheel")
+            .count(),
+        1,
+        "only the shared steering wheel mesh should be embedded"
+    );
+}
+
+#[test]
+fn non_standard_source_glass_maps_to_standard_glass() {
+    let input = fixture_dir("fixtures/cars/mercedes-190e-evo2/mercedes-190e-evo2.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("GLB car bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("GLB car pack failed validation");
+    let visual = pack.car_visual_owned().expect("GLB car visual");
+    let glass_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_glass")
+        .expect("body_glass mesh");
+    let material = &visual.materials[visual.meshes[glass_index].material as usize];
+    assert_eq!(material.name, "imported_glass");
+    assert_eq!(material.base_color, [0.035, 0.045, 0.055, 0.32]);
+    let glass = &visual.mesh_buffers[glass_index];
+    assert!(!glass.colors.is_empty());
+    for color in &glass.colors {
+        for (actual, expected) in color.iter().zip([0.035, 0.045, 0.055]) {
+            assert!(
+                (actual - expected).abs() < 1e-5,
+                "expected standard glass color {expected}, got {actual}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mercedes_190e_fixture_is_paintable_and_complete() {
+    let path = fixture_dir("fixtures/cars/mercedes-190e-evo2/mercedes-190e-evo2.sima");
+    let bytes = std::fs::read(&path).expect("mercedes fixture pack");
+    let pack = Pack::from_bytes(&bytes).expect("mercedes pack failed validation");
+    let manifest = pack.manifest();
+    assert_eq!(manifest.id, "mercedes-190e-evo2");
+    assert_eq!(manifest.category, Some(CarCategory::Road));
+    assert_eq!(manifest.differential, Some(0.25));
+
+    let physics = pack.car_physics_owned().expect("mercedes physics");
+    assert_eq!(physics.mass, 1340.0);
+    assert!((physics.wheelbase - 2.674).abs() < 0.01);
+    assert!((physics.track_width[0] - 1.450).abs() < 0.01);
+    assert_eq!(physics.wheels.len(), 4);
+    assert!(physics.wheels[0].is_front && physics.wheels[1].is_front);
+    assert!(physics.wheels[2].driven && physics.wheels[3].driven);
+    assert_eq!(physics.drivetrain.gear_ratios.len(), 5);
+    assert_eq!(physics.engine.redline_rpm, 7500.0);
+
+    let visual = pack.car_visual_owned().expect("mercedes visual");
+    assert_eq!(visual.wheels.len(), 4);
+    assert!(visual.meshes.iter().any(|mesh| mesh.name == "body_glass"));
+    assert!(visual
+        .meshes
+        .iter()
+        .any(|mesh| mesh.name == "steering_wheel"));
+    assert!(visual.steering_wheel.is_some());
+
+    let cabin_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_cabin")
+        .expect("mercedes cabin mesh");
+    assert!(
+        !visual.mesh_buffers[cabin_index].positions.is_empty(),
+        "body_cabin should contain interior/cab geometry"
+    );
+    assert_eq!(
+        visual.materials[visual.meshes[cabin_index].material as usize].name,
+        "imported_cabin"
+    );
+
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .expect("mercedes body mesh");
+    let body = &visual.mesh_buffers[body_index];
+    assert!(
+        visual.materials[visual.meshes[body_index].material as usize]
+            .base_color_texture
+            .is_none(),
+        "paintable body must be vertex-coloured, not textured"
+    );
+    let paint_vertices = body
+        .colors
+        .iter()
+        .filter(|color| color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8)
+        .count();
+    assert!(
+        paint_vertices * 5 >= body.colors.len(),
+        "mercedes body must satisfy the renderer is_recolorable threshold \
+         (found {paint_vertices} of {} paint vertices)",
+        body.colors.len()
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assert_fixture_paintable_and_complete(
+    relative: &str,
+    id: &str,
+    mass: f32,
+    wheelbase: f32,
+    gear_count: usize,
+    redline: f32,
+    differential: f32,
+    min_wheel_radius: f32,
+) {
+    let path = fixture_dir(relative);
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{relative}: {error}"));
+    let pack = Pack::from_bytes(&bytes).unwrap_or_else(|error| panic!("{relative}: {error}"));
+    let manifest = pack.manifest();
+    assert_eq!(manifest.id, id);
+    assert_eq!(manifest.category, Some(CarCategory::Road));
+    assert_eq!(manifest.differential, Some(differential));
+
+    let physics = pack.car_physics_owned().expect("physics");
+    assert_eq!(physics.mass, mass);
+    assert!((physics.wheelbase - wheelbase).abs() < 0.01);
+    assert_eq!(physics.wheels.len(), 4);
+    assert!(physics.wheels[0].is_front && physics.wheels[1].is_front);
+    assert!(physics.wheels[2].driven && physics.wheels[3].driven);
+    assert_eq!(physics.drivetrain.gear_ratios.len(), gear_count);
+    assert_eq!(physics.engine.redline_rpm, redline);
+    for wheel in &physics.wheels[0..2] {
+        assert!(!wheel.driven);
+    }
+    for wheel in &physics.wheels[0..4] {
+        assert!(
+            wheel.radius >= min_wheel_radius,
+            "{relative} wheel radius {} should include tyre geometry",
+            wheel.radius
+        );
+        assert!(wheel.position[1] > 0.0);
+    }
+
+    let visual = pack.car_visual_owned().expect("visual");
+    assert_eq!(visual.wheels.len(), 4);
+    assert!(visual
+        .wheels
+        .iter()
+        .all(|wheel| wheel.radius >= min_wheel_radius));
+    assert!(visual.meshes.iter().any(|mesh| mesh.name == "body_glass"));
+    assert!(visual
+        .meshes
+        .iter()
+        .any(|mesh| mesh.name == "steering_wheel"));
+    assert!(visual.steering_wheel.is_some());
+
+    let cabin_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_cabin")
+        .unwrap_or_else(|| panic!("{relative} cabin mesh"));
+    assert!(!visual.mesh_buffers[cabin_index].positions.is_empty());
+    assert_eq!(
+        visual.materials[visual.meshes[cabin_index].material as usize].name,
+        "imported_cabin"
+    );
+
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .unwrap_or_else(|| panic!("{relative} body mesh"));
+    assert!(
+        visual.materials[visual.meshes[body_index].material as usize]
+            .base_color_texture
+            .is_none(),
+        "{relative} paintable body must be vertex-coloured, not textured"
+    );
+    let body = &visual.mesh_buffers[body_index];
+    let paint_vertices = body
+        .colors
+        .iter()
+        .filter(|color| color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8)
+        .count();
+    assert!(
+        paint_vertices * 5 >= body.colors.len(),
+        "{relative} body must satisfy renderer is_recolorable threshold \
+         (found {paint_vertices} of {} paint vertices)",
+        body.colors.len()
+    );
+}
+
+#[test]
+fn shelby_gt500_fixture_is_paintable_and_complete() {
+    assert_fixture_paintable_and_complete(
+        "fixtures/cars/shelby-gt500/shelby-gt500.sima",
+        "shelby-gt500",
+        1760.0,
+        2.7428257,
+        4,
+        6000.0,
+        0.35,
+        0.25,
+    );
+}
+
+#[test]
+fn honda_s2000_gt_fixture_is_paintable_and_complete() {
+    assert_fixture_paintable_and_complete(
+        "fixtures/cars/honda-s2000-gt/honda-s2000-gt.sima",
+        "honda-s2000-gt",
+        1250.0,
+        2.408302,
+        6,
+        8300.0,
+        0.50,
+        0.25,
+    );
+}
+
+#[test]
+fn lotus_3_eleven_fixture_is_paintable_and_complete() {
+    assert_fixture_paintable_and_complete(
+        "fixtures/cars/lotus-3-eleven/lotus-3-eleven.sima",
+        "lotus-3-eleven",
+        900.0,
+        2.4151456,
+        6,
+        7500.0,
+        0.35,
+        0.30,
+    );
+}
+
+#[test]
+fn renault_clio_cup_fixture_is_fwd_paintable_and_complete() {
+    let path = fixture_dir("fixtures/cars/renault-clio-cup/renault-clio-cup.sima");
+    let bytes = std::fs::read(&path).expect("clio fixture pack");
+    let pack = Pack::from_bytes(&bytes).expect("clio pack failed validation");
+    let manifest = pack.manifest();
+    assert_eq!(manifest.id, "renault-clio-cup");
+    assert_eq!(manifest.category, Some(CarCategory::Road));
+    assert_eq!(manifest.differential, Some(0.60));
+
+    let physics = pack.car_physics_owned().expect("clio physics");
+    assert_eq!(physics.mass, 1060.0);
+    assert_eq!(physics.drivetrain.drive_layout, DriveLayout::Front);
+    assert!((physics.wheelbase - 2.5954936).abs() < 0.01);
+    assert!((physics.track_width[0] - 1.6917146).abs() < 0.01);
+    assert!((physics.track_width[1] - 1.6917146).abs() < 0.01);
+    assert_eq!(physics.wheels.len(), 4);
+    assert!(physics.wheels[0].is_front && physics.wheels[1].is_front);
+    assert!(!physics.wheels[2].is_front && !physics.wheels[3].is_front);
+    assert!(physics.wheels[0].driven && physics.wheels[1].driven);
+    assert!(!physics.wheels[2].driven && !physics.wheels[3].driven);
+    assert_eq!(physics.drivetrain.gear_ratios.len(), 6);
+    assert_eq!(physics.engine.redline_rpm, 8000.0);
+    for wheel in &physics.wheels {
+        assert!(
+            wheel.radius >= 0.30,
+            "clio wheel radius {} should include tyre geometry",
+            wheel.radius
+        );
+        assert!(wheel.position[1] > 0.0);
+    }
+    assert!(physics.wheels[0].position[0] < 0.0 && physics.wheels[1].position[0] > 0.0);
+    assert!(physics.wheels[2].position[0] < 0.0 && physics.wheels[3].position[0] > 0.0);
+    assert!(physics.wheels[0].position[2] < 0.0 && physics.wheels[2].position[2] > 0.0);
+
+    let visual = pack.car_visual_owned().expect("clio visual");
+    assert_eq!(visual.wheels.len(), 4);
+    assert!(visual.wheels.iter().all(|wheel| wheel.radius >= 0.30));
+    assert!(visual.meshes.iter().any(|mesh| mesh.name == "body_glass"));
+    assert!(visual
+        .meshes
+        .iter()
+        .any(|mesh| mesh.name == "steering_wheel"));
+    assert!(visual.steering_wheel.is_some());
+
+    let cabin_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_cabin")
+        .expect("clio cabin mesh");
+    assert!(!visual.mesh_buffers[cabin_index].positions.is_empty());
+    assert_eq!(
+        visual.materials[visual.meshes[cabin_index].material as usize].name,
+        "imported_cabin"
+    );
+
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .expect("clio body mesh");
+    assert!(
+        visual.materials[visual.meshes[body_index].material as usize]
+            .base_color_texture
+            .is_none(),
+        "clio paintable body must be vertex-coloured, not textured"
+    );
+    let body = &visual.mesh_buffers[body_index];
+    let paint_vertices = body
+        .colors
+        .iter()
+        .filter(|color| color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8)
+        .count();
+    assert!(
+        paint_vertices * 5 >= body.colors.len(),
+        "clio body must satisfy renderer is_recolorable threshold \
+         (found {paint_vertices} of {} paint vertices)",
+        body.colors.len()
+    );
+}
+
+#[test]
+fn glb_import_recognizes_rotor_nodes_with_wheel_material_as_wheels() {
+    let input = fixture_dir("fixtures/cars/lotus-3-eleven/lotus-3-eleven.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("lotus GLB bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("lotus pack failed validation");
+    let visual = pack.car_visual_owned().expect("lotus visual");
+    assert_eq!(visual.wheels.len(), 4);
+    for wheel in &visual.wheels {
+        assert!(
+            wheel.radius >= 0.30,
+            "lotus wheel {} radius {} should include the full corner assembly",
+            wheel.name,
+            wheel.radius
+        );
+    }
+    for name in ["wheel_FL", "wheel_FR", "wheel_RL", "wheel_RR"] {
+        assert!(
+            visual.meshes.iter().any(|mesh| mesh.name == name),
+            "lotus should emit {name}"
+        );
+    }
+    let physics = pack.car_physics_owned().expect("lotus physics");
+    assert_eq!(physics.drivetrain.drive_layout, DriveLayout::Rear);
+    assert!(physics.wheels[0].position[0] < 0.0);
+    assert!(physics.wheels[1].position[0] > 0.0);
+    assert!(physics.wheels[0].position[2] < 0.0);
+    assert!(physics.wheels[2].position[2] > 0.0);
+}
+
+#[test]
+fn glb_import_keeps_exterior_paint_glass_node_out_of_body_glass() {
+    let input = fixture_dir("fixtures/cars/renault-clio-cup/renault-clio-cup.glb");
+    let bytes = bake_car_glb(&input, CarCategory::Road).expect("clio GLB bake failed");
+    let pack = Pack::from_bytes(&bytes).expect("clio pack failed validation");
+    let visual = pack.car_visual_owned().expect("clio visual");
+    let glass_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_glass")
+        .expect("clio body_glass mesh");
+    let glass = &visual.mesh_buffers[glass_index];
+    let max_y = glass
+        .positions
+        .iter()
+        .map(|position| position[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_y < 1.35,
+        "clio GLASS_FRONT_mm_ext (painted roof trim, y up to 1.361) must not enter body_glass; glass max y was {max_y}"
+    );
+}
+
+#[test]
+fn glb_drive_layout_cli_sets_drivetrain_and_driven_flags() {
+    let input = fixture_dir("fixtures/cars/mazda-rx7/mazda-rx7.glb");
+    let dir = temp_test_dir("glb-drive-layout");
+    let plain_bytes = bake_car_glb(&input, CarCategory::Road).expect("plain GLB bake failed");
+    let plain_pack = Pack::from_bytes(&plain_bytes).expect("plain pack failed validation");
+    let plain_hash = plain_pack.manifest().source_hash;
+    let plain_physics = plain_pack.car_physics_owned().expect("plain physics");
+    assert_eq!(plain_physics.drivetrain.drive_layout, DriveLayout::Rear);
+
+    for (name, layout, front_driven, rear_driven) in [
+        ("front", DriveLayout::Front, true, false),
+        ("rear", DriveLayout::Rear, false, true),
+        ("all", DriveLayout::All, true, true),
+    ] {
+        let out_path = dir.join(format!("{name}.sima"));
+        let output = run_asset_compiler(&[
+            "bake-glb".as_ref(),
+            input.as_os_str(),
+            out_path.as_os_str(),
+            "--category".as_ref(),
+            "road".as_ref(),
+            "--drive-layout".as_ref(),
+            name.as_ref(),
+        ]);
+        assert!(
+            output.status.success(),
+            "drive layout {name} bake failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = std::fs::read(&out_path).expect("layout pack");
+        let pack = Pack::from_bytes(&bytes).expect("layout pack failed validation");
+        let physics = pack.car_physics_owned().expect("layout physics");
+        assert_eq!(physics.drivetrain.drive_layout, layout);
+        for wheel in &physics.wheels {
+            let expected = if wheel.is_front {
+                front_driven
+            } else {
+                rear_driven
+            };
+            assert_eq!(
+                wheel.driven, expected,
+                "{name} layout wheel {} driven flag",
+                wheel.name
+            );
+        }
+        if layout == DriveLayout::Rear {
+            assert_eq!(
+                pack.manifest().source_hash,
+                plain_hash,
+                "default rear layout must preserve the plain source hash"
+            );
+        } else {
+            assert_ne!(
+                pack.manifest().source_hash,
+                plain_hash,
+                "{name} layout must change source_hash"
+            );
+        }
+    }
+
+    let invalid_path = dir.join("invalid.sima");
+    let invalid = run_asset_compiler(&[
+        "bake-glb".as_ref(),
+        input.as_os_str(),
+        invalid_path.as_os_str(),
+        "--category".as_ref(),
+        "road".as_ref(),
+        "--drive-layout".as_ref(),
+        "awd".as_ref(),
+    ]);
+    assert!(!invalid.status.success());
+    let stderr = String::from_utf8_lossy(&invalid.stderr);
+    assert!(
+        stderr.contains("drive layout"),
+        "unexpected invalid layout error: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn run_asset_compiler(args: &[&std::ffi::OsStr]) -> std::process::Output {

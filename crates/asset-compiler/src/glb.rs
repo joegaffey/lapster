@@ -15,6 +15,21 @@ use sim_types::{
 use crate::mesh::{bounds, merge_bounds};
 
 const BODY_PAINT: [f32; 3] = [0.42, 0.015, 0.015];
+const IMPORTED_GLASS_COLOR: [f32; 3] = [0.035, 0.045, 0.055];
+
+/// Non-standard glass source materials (bright, textured, or transmission
+/// windows such as Mercedes `Material.005`) are baked with the standard dark
+/// glass vertex colour; already-dark source glass keeps its existing colours.
+fn standard_glass_vertex_color(material: &gltf::Material<'_>) -> Option<[f32; 3]> {
+    let pbr = material.pbr_metallic_roughness();
+    let base = pbr.base_color_factor();
+    let brightest = base[0].max(base[1]).max(base[2]);
+    if brightest > 0.35 || pbr.base_color_texture().is_some() {
+        Some(IMPORTED_GLASS_COLOR)
+    } else {
+        None
+    }
+}
 
 pub struct ImportedCar {
     pub physics: CarPhysics,
@@ -29,10 +44,99 @@ struct WheelImport {
     center: Vec3,
 }
 
+struct WheelPart {
+    source_name: String,
+    mesh: MeshBuffers,
+    center: Vec3,
+}
+
 struct BodyGroup {
     key: (u32, u32),
     image: Option<usize>,
     mesh: MeshBuffers,
+}
+
+fn is_wheel_assembly_part(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    !upper.contains("WHEEL")
+        && !is_steering_wheel_node(name)
+        && (upper.contains("TYRE") || upper.contains("ROTOR"))
+}
+
+/// Some Blender exports (e.g. the Lotus 3-Eleven) store a full rim + tyre +
+/// rotor corner assembly on a node named `ROTOR`, but the mesh still carries
+/// the `_mm_wheel` material. Recognize such a node as a road wheel.
+fn mesh_has_wheel_material(mesh: &gltf::Mesh<'_>) -> bool {
+    mesh.primitives().any(|primitive| {
+        primitive.material().name().is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with("_mm_wheel") || lower == "wheel"
+        })
+    })
+}
+
+fn append_mesh(output: &mut MeshBuffers, input: &MeshBuffers) {
+    let base = output.positions.len() as u32;
+    output.positions.extend_from_slice(&input.positions);
+    output.normals.extend_from_slice(&input.normals);
+    output.uvs.extend_from_slice(&input.uvs);
+    output.colors.extend_from_slice(&input.colors);
+    output
+        .indices
+        .extend(input.indices.iter().map(|index| base + index));
+}
+
+/// Nodes split into `body_glass`. Side-mirror glass is opaque body geometry and
+/// stays out of the semi-transparent windscreen mesh; Skort's `glass_mirror`
+/// (a symmetric window copy) is still glass.
+fn is_glass_split_node(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.contains("GLASS") && !upper.contains("MIRROR_GLASS")
+}
+
+/// Exterior paint materials (e.g. `Vehicle_Exterior_mm_ext`) are body
+/// geometry even when a node name contains `GLASS`; the Clio's
+/// `LOD_A_GLASS_FRONT_mm_ext` is a painted roof/windscreen trim strip, not
+/// window glass.
+fn is_exterior_paint_material_name(name: Option<&str>) -> bool {
+    name.is_some_and(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower == "ext" || lower.ends_with("_ext")
+    })
+}
+
+/// Decide per primitive whether it belongs to the semi-transparent
+/// `body_glass` mesh. Mirror glass stays opaque body geometry, and a
+/// `GLASS_*` node using exterior paint material stays in the body.
+fn is_glass_split_primitive(node_name: &str, material_name: Option<&str>) -> bool {
+    let upper = node_name.to_ascii_uppercase();
+    if upper.contains("MIRROR_GLASS") {
+        return false;
+    }
+    let glass_node = upper.contains("GLASS");
+    if glass_node && !is_exterior_paint_material_name(material_name) {
+        return true;
+    }
+    material_name == Some("Glass")
+}
+
+/// Non-glass, non-wheel cabin/interior nodes (including `_CAB` door trims) are
+/// split into a separate `body_cabin` mesh so the renderer can hide interiors
+/// outside cockpit views. Steering-wheel nodes stay skipped.
+fn is_cabin_node(name: &str) -> bool {
+    if is_steering_wheel_node(name) {
+        return false;
+    }
+    let upper = name.to_ascii_uppercase();
+    if is_glass_split_node(name) || upper.contains("MIRROR_GLASS") {
+        return false;
+    }
+    upper.contains("INTERIOR") || upper.contains("_CAB")
+}
+
+fn is_steering_wheel_node(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.contains("STEERING") && upper.contains("WHEEL")
 }
 
 pub fn import_car(path: &Path) -> Result<ImportedCar> {
@@ -71,7 +175,9 @@ pub fn import_car_with_textures_scaled(
     let mut body_groups: Vec<BodyGroup> = Vec::new();
     let mut glass = empty_mesh();
     let mut dashboard = empty_mesh();
+    let mut cabin = empty_mesh();
     let mut wheels = Vec::new();
+    let mut wheel_parts = Vec::new();
     let mut warnings = Vec::new();
     let mut removed_logos = 0;
     let mut wheel_texture_image = None;
@@ -90,9 +196,15 @@ pub fn import_car_with_textures_scaled(
         };
         let name = node.name().unwrap_or("").to_string();
         let upper = name.to_ascii_uppercase();
+        if is_steering_wheel_node(&name) {
+            // The shared sports steering wheel is embedded by the bake; skip
+            // any source steering-wheel assembly so it is not mistaken for a
+            // fifth road wheel or merged into the body.
+            continue;
+        }
 
         if let Some(mesh) = node.mesh() {
-            if upper.contains("WHEEL") {
+            if upper.contains("WHEEL") || mesh_has_wheel_material(&mesh) {
                 let center = wheel_center(car, &mesh, &buffers)?;
                 let mut wheel_mesh = empty_mesh();
                 for primitive in mesh.primitives() {
@@ -119,6 +231,38 @@ pub fn import_car_with_textures_scaled(
                     mesh: wheel_mesh,
                     center,
                 });
+            } else if is_wheel_assembly_part(&name) {
+                // Models such as the Shelby GT500 export the rim, tyre, and
+                // brake rotor as separate corner nodes sharing one transform.
+                // Merge tyre/rotor geometry into the matching wheel below so
+                // the wheel radius and rotation include them; calipers remain
+                // static body geometry.
+                let center = wheel_center(car, &mesh, &buffers)?;
+                let mut part_mesh = empty_mesh();
+                for primitive in mesh.primitives() {
+                    let texture_image = primitive_texture_image(&primitive);
+                    if use_textures && wheel_texture_image.is_none() {
+                        wheel_texture_image = texture_image;
+                    }
+                    append_primitive(
+                        &mut part_mesh,
+                        &primitive,
+                        &buffers,
+                        &images,
+                        car,
+                        Some(center),
+                        if use_textures && texture_image.is_some() {
+                            Some([1.0, 1.0, 1.0])
+                        } else {
+                            None
+                        },
+                    )?;
+                }
+                wheel_parts.push(WheelPart {
+                    source_name: name,
+                    mesh: part_mesh,
+                    center,
+                });
             } else if upper.contains("LOGO") {
                 removed_logos += 1;
             } else if upper.contains("DASHBOARD") {
@@ -133,13 +277,23 @@ pub fn import_car_with_textures_scaled(
                         None,
                     )?;
                 }
+            } else if is_cabin_node(&name) {
+                for primitive in mesh.primitives() {
+                    append_primitive(&mut cabin, &primitive, &buffers, &images, car, None, None)?;
+                }
             } else {
-                let glass_node = upper.contains("GLASS");
                 for primitive in mesh.primitives() {
                     let material = primitive.material();
-                    if glass_node || material.name() == Some("Glass") {
+                    if is_glass_split_primitive(&name, material.name()) {
+                        let glass_color = standard_glass_vertex_color(&material);
                         append_primitive(
-                            &mut glass, &primitive, &buffers, &images, car, None, None,
+                            &mut glass,
+                            &primitive,
+                            &buffers,
+                            &images,
+                            car,
+                            None,
+                            glass_color,
                         )?;
                     } else {
                         let texture_image = primitive_texture_image(&primitive);
@@ -200,6 +354,39 @@ pub fn import_car_with_textures_scaled(
         );
     }
 
+    let match_tolerance = 0.25 * scale.max(1.0);
+    for part in wheel_parts {
+        let nearest = wheels
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                a.center
+                    .distance_squared(part.center)
+                    .total_cmp(&b.center.distance_squared(part.center))
+            })
+            .map(|(index, wheel)| (index, wheel.center.distance(part.center)));
+        if let Some((index, _)) = nearest.filter(|(_, distance)| *distance <= match_tolerance) {
+            append_mesh(&mut wheels[index].mesh, &part.mesh);
+        } else {
+            warnings.push(format!(
+                "unmatched wheel assembly part {} kept as body geometry",
+                part.source_name
+            ));
+            let mut translated = part.mesh;
+            for position in &mut translated.positions {
+                for (axis, offset) in position.iter_mut().zip(part.center.to_array()) {
+                    *axis += offset;
+                }
+            }
+            let key = (u32::MAX, body_groups.len() as u32);
+            body_groups.push(BodyGroup {
+                key,
+                image: None,
+                mesh: translated,
+            });
+        }
+    }
+
     wheels.sort_by(|a, b| {
         let a_front = a.center.z < 0.0;
         let a_left = a.center.x < 0.0;
@@ -250,6 +437,11 @@ pub fn import_car_with_textures_scaled(
         body_bounds
     } else {
         merge_bounds(Some(body_bounds), &bounds(&dashboard))
+    };
+    let body_bounds = if cabin.positions.is_empty() {
+        body_bounds
+    } else {
+        merge_bounds(Some(body_bounds), &bounds(&cabin))
     };
     let mut textures = Vec::new();
     let mut materials = Vec::new();
@@ -364,6 +556,7 @@ pub fn import_car_with_textures_scaled(
         meshes.push(mesh_ref("body_dashboard", &dashboard, dashboard_material));
         mesh_buffers.push(dashboard);
     }
+    let has_cabin = !cabin.positions.is_empty() && !cabin.indices.is_empty();
 
     let wheels: [WheelVisual; 4] = wheel_visuals
         .try_into()
@@ -400,6 +593,19 @@ pub fn import_car_with_textures_scaled(
             base_color_texture: None,
             outline: false,
         });
+    }
+    if has_cabin {
+        let cabin_material = materials.len() as u16;
+        materials.push(MaterialRef {
+            name: String::from("imported_cabin"),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.8,
+            base_color_texture: None,
+            outline: false,
+        });
+        meshes.push(mesh_ref("body_cabin", &cabin, cabin_material));
+        mesh_buffers.push(cabin);
     }
 
     let visual = CarVisual {
@@ -780,6 +986,7 @@ pub(crate) fn append_primitive(
     let normal_matrix = Mat3::from_mat4(matrix).inverse().transpose();
     let base = output.positions.len() as u32;
     let offset = center.unwrap_or(Vec3::ZERO);
+    let flip_winding = winding_flip_for_matrix(matrix);
 
     for (index, position) in positions.iter().enumerate() {
         let world = matrix.transform_point3(Vec3::from_array(*position)) - offset;
@@ -792,10 +999,27 @@ pub(crate) fn append_primitive(
             vertex_color.unwrap_or_else(|| material_color(&primitive.material(), images, uv)),
         );
     }
-    output
-        .indices
-        .extend(indices.into_iter().map(|index| base + index));
+    push_triangle_indices(&mut output.indices, &indices, base, flip_winding);
     Ok(())
+}
+
+/// A negative-determinant (mirrored) node matrix reverses the geometric winding
+/// of every triangle. Flip it back so faces agree with the transformed normals.
+fn winding_flip_for_matrix(matrix: Mat4) -> bool {
+    matrix.determinant() < 0.0
+}
+
+fn push_triangle_indices(output: &mut Vec<u32>, indices: &[u32], base: u32, flip: bool) {
+    for triangle in indices.as_chunks::<3>().0 {
+        output.push(base + triangle[0]);
+        if flip {
+            output.push(base + triangle[2]);
+            output.push(base + triangle[1]);
+        } else {
+            output.push(base + triangle[1]);
+            output.push(base + triangle[2]);
+        }
+    }
 }
 
 fn material_color(
@@ -1020,6 +1244,39 @@ mod steering_wheel_tests {
     }
 
     #[test]
+    fn source_steering_wheel_nodes_are_not_road_wheels() {
+        assert!(is_steering_wheel_node("LOD_A_STEERING_WHEEL_mm_cab"));
+        assert!(is_steering_wheel_node("steering_wheel"));
+        assert!(!is_steering_wheel_node("FL_WHEEL"));
+        assert!(!is_steering_wheel_node("LOD_A_WHEEL_mm_wheel"));
+        assert!(!is_steering_wheel_node("STEERING_COLUMN"));
+    }
+
+    #[test]
+    fn cabin_nodes_route_to_body_cabin_and_skip_steering() {
+        assert!(is_cabin_node("LOD_A_INTERIOR_mm_cab"));
+        assert!(is_cabin_node("LOD_A_DOOR_LEFT_mm_cab"));
+        assert!(is_cabin_node("LOD_A_DOOR_RIGHT_mm_cab"));
+        assert!(is_cabin_node("INTERIOR_trim"));
+        assert!(!is_cabin_node("LOD_A_STEERING_WHEEL_mm_cab"));
+        assert!(!is_cabin_node("LOD_A_BODY_mm_ext"));
+        assert!(!is_cabin_node("LOD_A_GLASS_FRONT_mm_windows"));
+        assert!(!is_cabin_node("glass_mirror"));
+    }
+
+    #[test]
+    fn mirror_glass_stays_out_of_windscreen_glass_split() {
+        assert!(!is_glass_split_node("LOD_A_MIRROR_GLASS_RIGHT_mm_misc"));
+        assert!(!is_glass_split_node("LOD_A_MIRROR_GLASS_LEFT_mm_misc"));
+        assert!(is_glass_split_node("LOD_A_GLASS_FRONT_mm_windows"));
+        assert!(is_glass_split_node("LOD_A_GLASS_LEFT_mm_windows"));
+        assert!(
+            is_glass_split_node("glass_mirror"),
+            "Skort's symmetric glass_mirror window copy must remain glass"
+        );
+    }
+
+    #[test]
     fn fallback_eye_prefers_calibration_then_open_wheel_then_interior_then_default() {
         let calibration = CarCalibration {
             cockpit_camera: Some(sim_types::CameraShotCalibration {
@@ -1097,5 +1354,60 @@ mod steering_wheel_tests {
             assert!(placement.translation[axis] >= tight.min[axis]);
             assert!(placement.translation[axis] <= tight.max[axis]);
         }
+    }
+
+    #[test]
+    fn wheel_assembly_parts_are_tyres_and_rotors_not_wheels() {
+        assert!(is_wheel_assembly_part("LOD_A_TYRE_mm_tyre.003"));
+        assert!(is_wheel_assembly_part("LOD_A_ROTOR_mm_rotor.002"));
+        assert!(!is_wheel_assembly_part("LOD_A_WHEEL_mm_wheel"));
+        assert!(!is_wheel_assembly_part(
+            "LOD_A_BRAKE_CALIPER_FRONT_LEFT_mm_misc"
+        ));
+        assert!(!is_wheel_assembly_part("LOD_A_STEERING_WHEEL_mm_cab"));
+    }
+
+    #[test]
+    fn negative_determinant_flips_triangle_winding() {
+        assert!(!winding_flip_for_matrix(Mat4::IDENTITY));
+        assert!(!winding_flip_for_matrix(Mat4::from_scale(Vec3::new(
+            1.0, 2.0, 3.0
+        ))));
+        assert!(winding_flip_for_matrix(Mat4::from_scale(Vec3::new(
+            -1.0, 1.0, 1.0
+        ))));
+        assert!(winding_flip_for_matrix(Mat4::from_scale(Vec3::splat(-1.0))));
+
+        let mut kept = Vec::new();
+        push_triangle_indices(&mut kept, &[0, 1, 2, 3, 4, 5], 10, false);
+        assert_eq!(kept, vec![10, 11, 12, 13, 14, 15]);
+
+        let mut flipped = Vec::new();
+        push_triangle_indices(&mut flipped, &[0, 1, 2, 3, 4, 5], 10, true);
+        assert_eq!(flipped, vec![10, 12, 11, 13, 15, 14]);
+    }
+
+    #[test]
+    fn negative_scale_winding_agrees_with_transformed_normals() {
+        let matrix = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+        let a = Vec3::new(0.0, 0.0, 0.0);
+        let b = Vec3::new(1.0, 0.0, 0.0);
+        let c = Vec3::new(0.0, 1.0, 0.0);
+        let normal = (b - a).cross(c - a);
+        let normal_matrix = Mat3::from_mat4(matrix).inverse().transpose();
+        let transformed_normal = (normal_matrix * normal).normalize();
+        let wa = matrix.transform_point3(a);
+        let wb = matrix.transform_point3(b);
+        let wc = matrix.transform_point3(c);
+        let source_winding = (wb - wa).cross(wc - wa).normalize();
+        assert!(
+            (source_winding + transformed_normal).length() < 1e-5,
+            "reflection reverses winding relative to transformed normals"
+        );
+        let flipped_winding = (wc - wa).cross(wb - wa).normalize();
+        assert!(
+            (flipped_winding - transformed_normal).length() < 1e-5,
+            "swapped triangle winding matches transformed normals"
+        );
     }
 }

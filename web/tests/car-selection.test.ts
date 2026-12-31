@@ -92,7 +92,16 @@ test("category persists and defaults to road", () => {
 test("catalog filters by category in CAR_OPTIONS order", () => {
   assert.deepEqual(
     carsInCategory("road").map((car) => car.id),
-    ["mazda-rx7", "sc-deckard-conejo", "skort"],
+    [
+      "mazda-rx7",
+      "sc-deckard-conejo",
+      "skort",
+      "mercedes-190e-evo2",
+      "shelby-gt500",
+      "honda-s2000-gt",
+      "renault-clio-cup",
+      "lotus-3-eleven",
+    ],
   );
   assert.deepEqual(
     carsInCategory("drift").map((car) => car.id),
@@ -134,6 +143,28 @@ test("drift RX-7 is paintable with the orange default", () => {
 
   const stock = findCarInCategory("mazda-rx7", "road");
   assert.equal(stock?.paintable, undefined);
+
+  const mercedes = findCarInCategory("mercedes-190e-evo2", "road");
+  assert.equal(mercedes?.name, "Mercedes-Benz 190E 2.5-16 Evolution II");
+  assert.equal(mercedes?.paintable, true);
+  assert.equal(mercedes?.defaultPaint, 0);
+});
+
+test("new road cars are paintable with engine profiles", () => {
+  const expected = [
+    ["shelby-gt500", "1967 Shelby GT500", "v8cross"],
+    ["honda-s2000-gt", "2009 Honda S2000 GT", "i4"],
+    ["renault-clio-cup", "2013 Renault Clio Cup", "i4"],
+    ["lotus-3-eleven", "2015 Lotus 3-Eleven", "v6"],
+  ] as const;
+  for (const [id, name, engine] of expected) {
+    const car = findCarInCategory(id, "road");
+    assert.equal(car?.name, name);
+    assert.equal(car?.engine, engine);
+    assert.equal(car?.category, "road");
+    assert.equal(car?.paintable, true);
+    assert.equal(car?.defaultPaint, 0);
+  }
 });
 
 test("stored car from another category falls back to the category first car", () => {
@@ -168,7 +199,8 @@ test("bay normalisation uses the filtered category count", () => {
   assert.equal(normalizeBay(-1, 2), 1);
   assert.equal(normalizeBay(5, 6), 5);
   assert.equal(normalizeBay(7, 0), 7 % 10);
-  assert.equal(normalizeBay(10), 0);
+  assert.equal(normalizeBay(15), 0);
+  assert.equal(normalizeBay(14), 14);
 
   assert.equal(bayFromQuery("?bay=2", 2), 1);
   assert.equal(bayFromQuery("?bay=3", 2), 0);

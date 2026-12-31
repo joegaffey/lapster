@@ -400,6 +400,10 @@ impl RendererSet {
         fan_out!(self, set_camera, camera);
     }
 
+    pub fn set_depth_range(&mut self, near: f32, far: f32) {
+        fan_out!(self, set_depth_range, near, far);
+    }
+
     pub fn set_particles(&mut self, instances: &[ParticleInstance]) {
         fan_out!(self, set_particles, instances);
     }

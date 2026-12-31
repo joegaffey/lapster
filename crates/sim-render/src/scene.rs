@@ -224,6 +224,8 @@ pub struct CarRig {
     pub body_mesh_index: usize,
     pub body_local: Mat4,
     pub extra_body_meshes: Vec<usize>,
+    /// `body_cabin` interior mesh indices; shown only in local cockpit/XR.
+    pub cabin_meshes: Vec<usize>,
     pub glass_mesh_index: Option<usize>,
     pub brake_light_mesh_index: Option<usize>,
     pub reverse_light_mesh_index: Option<usize>,

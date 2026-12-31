@@ -1357,6 +1357,20 @@ fn cockpit_interior_visible(mode: CameraMode) -> bool {
     mode == CameraMode::Cockpit
 }
 
+/// Far plane for Drive projections; near planes vary by camera mode so distant
+/// (isometric) glass keeps enough depth precision.
+const DRIVE_DEPTH_FAR: f32 = 5000.0;
+
+/// Mode-specific near plane for the Drive camera. Isometric sits ~31 m out and
+/// benefits from a 2 m near plane; close cockpit/bonnet shots keep 0.1 m.
+fn camera_depth_near(mode: CameraMode) -> f32 {
+    match mode {
+        CameraMode::Isometric => 2.0,
+        CameraMode::Chase | CameraMode::Orbit => 0.25,
+        _ => 0.1,
+    }
+}
+
 /// Steering wheel rotation per unit of road-wheel steer angle (~720-850°
 /// lock-to-lock at a typical max steer angle).
 const STEERING_WHEEL_RATIO: f32 = 12.0;
@@ -1397,12 +1411,18 @@ fn set_rig_cockpit_visible(renderer: &mut impl MeshSink, rig: &CarRig, visible: 
     if let Some(index) = rig.steering_mesh_index {
         renderer.set_mesh_visible(index, visible);
     }
+    for index in &rig.cabin_meshes {
+        renderer.set_mesh_visible(*index, visible);
+    }
 }
 
 fn set_rig_exterior_visible(renderer: &mut impl MeshSink, rig: &CarRig, visible: bool) {
     renderer.set_mesh_visible(rig.body_mesh_index, visible);
     for index in &rig.extra_body_meshes {
         renderer.set_mesh_visible(*index, visible);
+    }
+    for index in &rig.cabin_meshes {
+        renderer.set_mesh_visible(*index, false);
     }
     if let Some(index) = rig.glass_mesh_index {
         renderer.set_mesh_visible(index, visible);
@@ -1455,6 +1475,9 @@ fn set_rig_ghost(renderer: &mut impl MeshSink, rig: &CarRig, ghost: bool) {
     for index in &rig.extra_body_meshes {
         renderer.set_mesh_alpha(*index, alpha);
     }
+    for index in &rig.cabin_meshes {
+        renderer.set_mesh_alpha(*index, alpha);
+    }
     if let Some(index) = rig.glass_mesh_index {
         renderer.set_mesh_alpha(index, alpha);
     }
@@ -1472,6 +1495,19 @@ fn set_rig_ghost(renderer: &mut impl MeshSink, rig: &CarRig, ghost: bool) {
     }
 }
 
+/// Move the car body and all body-group meshes (including `body_cabin`) with
+/// the car.
+fn set_rig_body_model(renderer: &mut impl MeshSink, rig: &CarRig, car_world: Mat4) {
+    let model = car_world * rig.body_local;
+    renderer.set_mesh_model(rig.body_mesh_index, model);
+    for index in &rig.extra_body_meshes {
+        renderer.set_mesh_model(*index, model);
+    }
+    for index in &rig.cabin_meshes {
+        renderer.set_mesh_model(*index, model);
+    }
+}
+
 fn update_remote_rig(
     renderer: &mut impl MeshSink,
     rig: &CarRig,
@@ -1480,10 +1516,7 @@ fn update_remote_rig(
     _cockpit: bool,
 ) {
     let car_world = Mat4::from_rotation_translation(state.rotation, state.position);
-    renderer.set_mesh_model(rig.body_mesh_index, car_world * rig.body_local);
-    for index in &rig.extra_body_meshes {
-        renderer.set_mesh_model(*index, car_world * rig.body_local);
-    }
+    set_rig_body_model(renderer, rig, car_world);
     if let Some(index) = rig.glass_mesh_index {
         renderer.set_mesh_model(index, car_world * rig.body_local);
     }
@@ -1566,10 +1599,7 @@ fn update_style_car_rig(
     cockpit: bool,
 ) {
     let car_world = Mat4::from_rotation_translation(rotation, position);
-    renderer.set_mesh_model(rig.body_mesh_index, car_world * rig.body_local);
-    for index in &rig.extra_body_meshes {
-        renderer.set_mesh_model(*index, car_world * rig.body_local);
-    }
+    set_rig_body_model(renderer, rig, car_world);
     if let Some(index) = rig.glass_mesh_index {
         renderer.set_mesh_model(index, car_world * rig.body_local);
     }
@@ -3464,6 +3494,9 @@ impl DriveViewer {
         if let Some(index) = self.rigs[self.local_slot].steering_mesh_index {
             self.renderers.set_mesh_visible(index, visible);
         }
+        for index in &self.rigs[self.local_slot].cabin_meshes {
+            self.renderers.set_mesh_visible(*index, visible);
+        }
     }
 
     fn apply_cockpit_glass_alpha(&mut self) {
@@ -3729,6 +3762,10 @@ impl DriveViewer {
         for index in &self.rigs[self.local_slot].extra_body_meshes {
             self.renderers.set_mesh_visible(*index, visible);
         }
+        let cabin_visible = visible && cockpit_interior_visible(self.camera_mode);
+        for index in &self.rigs[self.local_slot].cabin_meshes {
+            self.renderers.set_mesh_visible(*index, cabin_visible);
+        }
         if let Some(index) = self.rigs[self.local_slot].glass_mesh_index {
             self.renderers.set_mesh_visible(index, visible);
         }
@@ -3989,14 +4026,7 @@ impl DriveViewer {
             (focus, self.tuning.shadows.drive_extent)
         };
         self.renderers.set_shadow_focus(focus.to_array(), extent);
-        self.renderers.set_mesh_model(
-            self.rigs[self.local_slot].body_mesh_index,
-            car_world * self.rigs[self.local_slot].body_local,
-        );
-        for index in &self.rigs[self.local_slot].extra_body_meshes {
-            self.renderers
-                .set_mesh_model(*index, car_world * self.rigs[self.local_slot].body_local);
-        }
+        set_rig_body_model(&mut self.renderers, &self.rigs[self.local_slot], car_world);
         if let Some(index) = self.rigs[self.local_slot].dashboard_mesh_index {
             self.renderers.set_mesh_model(
                 index,
@@ -4191,6 +4221,8 @@ impl DriveViewer {
 
     fn update_camera(&mut self, dt: Option<f32>) {
         let (position, rotation) = self.camera_pose();
+        self.renderers
+            .set_depth_range(camera_depth_near(self.camera_mode), DRIVE_DEPTH_FAR);
         if self.camera_mode == CameraMode::Bonnet {
             let shot = &self.tuning.camera.bonnet;
             let eye = position + rotation * Vec3::from_array(shot.eye);
@@ -5553,6 +5585,7 @@ mod tests {
             body_mesh_index: 0,
             body_local: Mat4::IDENTITY,
             extra_body_meshes: vec![1],
+            cabin_meshes: Vec::new(),
             glass_mesh_index: Some(2),
             brake_light_mesh_index: Some(3),
             reverse_light_mesh_index: Some(4),
@@ -5677,6 +5710,81 @@ mod tests {
         );
         let written = sink.model.get(&7).copied().expect("steering model written");
         assert_eq!(written, expected);
+    }
+
+    #[test]
+    fn body_cabin_models_follow_the_car_in_local_remote_and_style_updates() {
+        let mut rig = sample_ghost_rig();
+        rig.body_local = Mat4::from_translation(Vec3::new(0.1, 0.2, 0.3));
+        rig.cabin_meshes = vec![8];
+        let position = Vec3::new(4.0, 0.5, -3.0);
+        let rotation = Quat::from_rotation_y(0.4);
+        let car_world = Mat4::from_rotation_translation(rotation, position);
+        let expected = car_world * rig.body_local;
+        let state = VehicleState {
+            position,
+            rotation,
+            velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            wheels: [WheelState::default(); 4],
+            engine_rpm: 0.0,
+            gear: 1,
+            steering_rack_torque: 0.0,
+            tick: 0,
+        };
+
+        // Local update_visuals path shares this body-model helper.
+        let mut local = RecordingSink::default();
+        set_rig_body_model(&mut local, &rig, car_world);
+        assert_eq!(local.model.get(&8).copied(), Some(expected));
+        assert_eq!(local.model.get(&8), local.model.get(&0));
+
+        let mut remote = RecordingSink::default();
+        update_remote_rig(&mut remote, &rig, &state, 0.0, false);
+        assert_eq!(remote.model.get(&8).copied(), Some(expected));
+        assert_eq!(remote.model.get(&8), remote.model.get(&0));
+
+        let mut style = RecordingSink::default();
+        update_style_car_rig(&mut style, &rig, position, rotation, &state, 0.0, true);
+        assert_eq!(style.model.get(&8).copied(), Some(expected));
+        assert_eq!(style.model.get(&8), style.model.get(&0));
+    }
+
+    #[test]
+    fn body_cabin_shows_only_in_local_cockpit_and_hides_for_exterior_and_remotes() {
+        let mut rig = sample_ghost_rig();
+        rig.cabin_meshes = vec![8];
+
+        for mode in [
+            CameraMode::Chase,
+            CameraMode::Bonnet,
+            CameraMode::Isometric,
+            CameraMode::Orbit,
+        ] {
+            let mut sink = RecordingSink::default();
+            set_rig_cockpit_visible(&mut sink, &rig, cockpit_interior_visible(mode));
+            assert_eq!(
+                sink.visible.get(&8),
+                Some(&false),
+                "local cabin must hide in {mode:?}"
+            );
+        }
+
+        let mut local_cockpit = RecordingSink::default();
+        set_rig_cockpit_visible(
+            &mut local_cockpit,
+            &rig,
+            cockpit_interior_visible(CameraMode::Cockpit),
+        );
+        assert_eq!(local_cockpit.visible.get(&8), Some(&true));
+
+        // Remote/exterior rigs always keep the cabin hidden, whether shown or
+        // hidden as an exterior car.
+        for visible in [true, false] {
+            let mut remote = RecordingSink::default();
+            set_rig_exterior_visible(&mut remote, &rig, visible);
+            assert_eq!(remote.visible.get(&8), Some(&false));
+        }
     }
 
     #[test]
@@ -5975,6 +6083,16 @@ mod tests {
         assert_eq!(CameraMode::Bonnet.as_str(), "bonnet");
         assert_eq!(CameraMode::Cockpit.as_str(), "cockpit");
         assert_eq!(CameraMode::Isometric.as_str(), "isometric");
+    }
+
+    #[test]
+    fn drive_camera_depth_near_is_selected_per_mode() {
+        assert_eq!(camera_depth_near(CameraMode::Isometric), 2.0);
+        assert_eq!(camera_depth_near(CameraMode::Chase), 0.25);
+        assert_eq!(camera_depth_near(CameraMode::Orbit), 0.25);
+        assert_eq!(camera_depth_near(CameraMode::Bonnet), 0.1);
+        assert_eq!(camera_depth_near(CameraMode::Cockpit), 0.1);
+        assert_eq!(DRIVE_DEPTH_FAR, 5000.0);
     }
 
     #[test]

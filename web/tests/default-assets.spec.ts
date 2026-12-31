@@ -65,6 +65,11 @@ test("default demos use skidpad and the rx7 without url params", async ({ page }
     "mazda-rx7",
     "sc-deckard-conejo",
     "skort",
+    "mercedes-190e-evo2",
+    "shelby-gt500",
+    "honda-s2000-gt",
+    "renault-clio-cup",
+    "lotus-3-eleven",
   ]);
   expect(await page.evaluate(() => localStorage.getItem("lapster.category.v1"))).toBe(
     "road",

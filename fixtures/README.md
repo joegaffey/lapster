@@ -13,6 +13,32 @@ safe to commit except where noted.
   `cars/mazda-rx7/drift-setup.json` and the stock RX-7 calibration copied into
   `calibration.json`. No GLB is duplicated. CC BY 3.0; see its README for attribution and
   rebuild steps.
+- `cars/mercedes-190e-evo2/`: 1990 Mercedes-Benz 190E 2.5-16 Evolution II road car by
+  OUTPISTON (Sketchfab, CC BY-NC-SA non-commercial), with a road/sport setup, Car Calibration
+  export in `calibration.json`, and vertex-painted paintable body; see its README for
+  attribution, source shas, normalization, and rebuild steps.
+- `cars/shelby-gt500/`: 1967 Shelby GT500 road car with a road/sport setup, Car Calibration
+  export in `calibration.json`, and vertex-painted paintable body; separate source tyre/rotor
+  nodes merge into each wheel at import and negative-scale winding is handled by the importer.
+  Attribution/license pending (to be supplied by product owner); see its README for source
+  shas, normalization, and rebuild steps.
+- `cars/honda-s2000-gt/`: 2009 Honda S2000 GT road car with a road/sport setup, Car
+  Calibration export in `calibration.json`, and vertex-painted paintable body; wheel nodes
+  carry full rim/tyre/rotor assemblies and negative-scale left wheels are handled by the
+  importer. Attribution/license pending (to be supplied by product owner); see its README for
+  source shas, normalization, and rebuild steps.
+- `cars/renault-clio-cup/`: 2013 Renault Clio Cup road car (FWD) with a race-tuned setup,
+  Car Calibration export in `calibration.json`, vertex-painted paintable body, and embedded
+  shared steering wheel; the importer keeps the exterior-paint `LOD_A_GLASS_FRONT_mm_ext`
+  trim out of `body_glass` and handles negative-scale left wheels. Attribution/license
+  pending (to be supplied by product owner); see its README for source shas,
+  normalization, and rebuild steps.
+- `cars/lotus-3-eleven/`: 2015 Lotus 3-Eleven road car with a road/sport setup, Car
+  Calibration export in `calibration.json`, and vertex-painted paintable body; the four
+  `LOD_A_ROTOR_*` corner nodes carry full rim/tyre/rotor assemblies with `_mm_wheel`
+  material, which the importer recognizes as four road wheels, and negative-scale left
+  wheels are handled by the importer. Attribution/license pending (to be supplied by
+  product owner); see its README for source shas, normalization, and rebuild steps.
 - `cars/sc-deckard-conejo/`: textured Speed Dreams demo car with Car Calibration export in
   `calibration.json`. Free Art License 1.3; see `docs/speed-dreams-pipeline.md` and its README
   for attribution and rebuild steps.
@@ -79,6 +105,32 @@ cargo run -p asset-compiler -- bake-glb fixtures/cars/mazda-rx7/mazda-rx7.glb \
 cargo run -p asset-compiler -- bake-glb fixtures/cars/skort/skort.glb \
   fixtures/cars/skort/skort.sima --id skort --setup fixtures/cars/skort/setup.json \
   --category road --scale 3.6 --calibration fixtures/cars/skort/calibration.json
+cargo run -p asset-compiler -- bake-glb \
+  fixtures/cars/mercedes-190e-evo2/mercedes-190e-evo2.glb \
+  fixtures/cars/mercedes-190e-evo2/mercedes-190e-evo2.sima \
+  --id mercedes-190e-evo2 --setup fixtures/cars/mercedes-190e-evo2/setup.json \
+  --category road --calibration fixtures/cars/mercedes-190e-evo2/calibration.json
+cargo run -p asset-compiler -- bake-glb \
+  fixtures/cars/shelby-gt500/shelby-gt500.glb \
+  fixtures/cars/shelby-gt500/shelby-gt500.sima \
+  --id shelby-gt500 --setup fixtures/cars/shelby-gt500/setup.json \
+  --category road --calibration fixtures/cars/shelby-gt500/calibration.json
+cargo run -p asset-compiler -- bake-glb \
+  fixtures/cars/honda-s2000-gt/honda-s2000-gt.glb \
+  fixtures/cars/honda-s2000-gt/honda-s2000-gt.sima \
+  --id honda-s2000-gt --setup fixtures/cars/honda-s2000-gt/setup.json \
+  --category road --calibration fixtures/cars/honda-s2000-gt/calibration.json
+cargo run -p asset-compiler -- bake-glb \
+  fixtures/cars/renault-clio-cup/renault-clio-cup.glb \
+  fixtures/cars/renault-clio-cup/renault-clio-cup.sima \
+  --id renault-clio-cup --setup fixtures/cars/renault-clio-cup/setup.json \
+  --category road --drive-layout front \
+  --calibration fixtures/cars/renault-clio-cup/calibration.json
+cargo run -p asset-compiler -- bake-glb \
+  fixtures/cars/lotus-3-eleven/lotus-3-eleven.glb \
+  fixtures/cars/lotus-3-eleven/lotus-3-eleven.sima \
+  --id lotus-3-eleven --setup fixtures/cars/lotus-3-eleven/setup.json \
+  --category road --calibration fixtures/cars/lotus-3-eleven/calibration.json
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/drift-sketchfab
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/race-loop
 tools/speed-dreams/build-car.sh fixtures/sources/cars/sc-deckard-conejo \

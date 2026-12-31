@@ -460,6 +460,7 @@ mod tests {
             body_mesh_index: 0,
             body_local: Mat4::IDENTITY,
             extra_body_meshes: Vec::new(),
+            cabin_meshes: Vec::new(),
             glass_mesh_index: None,
             brake_light_mesh_index: None,
             reverse_light_mesh_index: None,

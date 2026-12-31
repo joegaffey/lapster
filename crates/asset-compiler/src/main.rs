@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use asset_compiler::bake;
-use sim_types::{CarCalibration, CarCategory, CarTuning};
+use sim_types::{CarCalibration, CarCategory, CarTuning, DriveLayout};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -37,6 +37,7 @@ fn run() -> Result<()> {
                 args.livery.as_deref(),
                 args.scale,
                 args.calibration.as_deref(),
+                args.drive_layout,
             )?;
         }
         [command, dir] if command == "bake-glb-track" => {
@@ -194,6 +195,15 @@ fn parse_category(value: &str) -> Result<CarCategory> {
     }
 }
 
+fn parse_drive_layout(value: &str) -> Result<DriveLayout> {
+    match value {
+        "front" => Ok(DriveLayout::Front),
+        "rear" => Ok(DriveLayout::Rear),
+        "all" => Ok(DriveLayout::All),
+        other => bail!("invalid drive layout {other}; expected front, rear, or all"),
+    }
+}
+
 fn parse_setup(path: &Path) -> Result<CarTuning> {
     let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     let value: serde_json::Value = serde_json::from_slice(&bytes)
@@ -267,6 +277,7 @@ struct GlbArgs {
     livery: Option<String>,
     scale: f32,
     calibration: Option<PathBuf>,
+    drive_layout: DriveLayout,
 }
 
 fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
@@ -280,6 +291,7 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
     let mut livery = None;
     let mut scale = 1.0;
     let mut calibration = None;
+    let mut drive_layout = DriveLayout::Rear;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -319,6 +331,11 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
                 let value = args.get(index).context("--calibration requires a path")?;
                 calibration = Some(PathBuf::from(value));
             }
+            "--drive-layout" => {
+                index += 1;
+                let value = args.get(index).context("--drive-layout requires a value")?;
+                drive_layout = parse_drive_layout(value)?;
+            }
             flag if flag.starts_with("--") => bail!("unknown bake-glb option {flag}"),
             value if input.is_none() => input = Some(PathBuf::from(value)),
             value if out.is_none() => out = Some(PathBuf::from(value)),
@@ -337,6 +354,7 @@ fn parse_glb_args(args: &[String]) -> Result<GlbArgs> {
         livery,
         scale,
         calibration,
+        drive_layout,
     })
 }
 
@@ -359,10 +377,11 @@ fn bake_glb(
     livery: Option<&str>,
     scale: f32,
     calibration_path: Option<&Path>,
+    drive_layout: DriveLayout,
 ) -> Result<()> {
     let tuning = setup.map(parse_setup).transpose()?;
     let calibration = calibration_path.map(parse_calibration).transpose()?;
-    let bytes = bake::bake_car_glb_with_livery_scale_and_calibration(
+    let bytes = bake::bake_car_glb_with_livery_scale_calibration_and_layout(
         input,
         textures,
         physics_xml,
@@ -374,6 +393,7 @@ fn bake_glb(
         calibration
             .as_ref()
             .map(|(calibration, bytes)| (calibration, bytes.as_slice())),
+        drive_layout,
     )?;
     let output = out
         .map(Path::to_path_buf)
@@ -404,6 +424,6 @@ fn read_pack(path: &str) -> Result<Vec<u8>> {
 
 fn usage() {
     eprintln!(
-        "usage:\n  asset-compiler bake <car|track> <dir> [out]\n  asset-compiler bake-glb <car.glb> [out] --category <road|gp67|drift> [--id <manifest-id>] [--setup <file>] [--livery <drift>] [--scale <factor>] [--calibration <file>] [--textures] [--physics-xml <file>]\n  asset-compiler bake-glb-track <dir> [out]\n  asset-compiler bake-ac-track <dir> [out] [--scale <factor>] [--texture-overrides <file>]\n  asset-compiler set-category <pack> <road|gp67|drift> [out]\n  asset-compiler inspect <pack>\n  asset-compiler validate <pack>"
+        "usage:\n  asset-compiler bake <car|track> <dir> [out]\n  asset-compiler bake-glb <car.glb> [out] --category <road|gp67|drift> [--id <manifest-id>] [--setup <file>] [--livery <drift>] [--scale <factor>] [--calibration <file>] [--drive-layout <front|rear|all>] [--textures] [--physics-xml <file>]\n  asset-compiler bake-glb-track <dir> [out]\n  asset-compiler bake-ac-track <dir> [out] [--scale <factor>] [--texture-overrides <file>]\n  asset-compiler set-category <pack> <road|gp67|drift> [out]\n  asset-compiler inspect <pack>\n  asset-compiler validate <pack>"
     );
 }

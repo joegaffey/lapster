@@ -7,7 +7,7 @@ use glam::{Mat4, Quat, Vec3, Vec4};
 use wasm_bindgen::JsValue;
 use wgpu::util::DeviceExt;
 
-use crate::camera::Camera;
+use crate::camera::{sanitize_depth_range, Camera, DEFAULT_DEPTH_FAR, DEFAULT_DEPTH_NEAR};
 use crate::grass::{
     GrassChunkKey, GrassField, GrassInstance, GRASS_CHUNK_RADIUS, GRASS_CLUMPS_PER_FRAME,
     GRASS_DISTANCE_DEFAULT, GRASS_DISTANCE_MAX, GRASS_DISTANCE_MIN,
@@ -473,6 +473,9 @@ pub struct Renderer {
     /// it off for a cleaner presentation.
     outline_enabled: bool,
     camera: Camera,
+    /// Near/far planes used for the camera projection and CPU frustum culling.
+    depth_near: f32,
+    depth_far: f32,
     backend: String,
     surface_format: String,
 }
@@ -675,6 +678,8 @@ impl Renderer {
 
         let camera_uniform = camera_uniform(
             &scene.camera,
+            DEFAULT_DEPTH_NEAR,
+            DEFAULT_DEPTH_FAR,
             config.width,
             config.height,
             shadow_view_proj,
@@ -1325,6 +1330,8 @@ impl Renderer {
             debug_lines_visible: false,
             outline_enabled: true,
             camera: scene.camera,
+            depth_near: DEFAULT_DEPTH_NEAR,
+            depth_far: DEFAULT_DEPTH_FAR,
             backend,
             surface_format,
         };
@@ -1851,7 +1858,8 @@ impl Renderer {
             wgpu::LoadOp::Clear(SURFACE_CLEAR),
             wgpu::LoadOp::Clear(1.0),
             &self.camera_bind_group,
-            self.camera.view_proj(self.aspect()),
+            self.camera
+                .view_proj_with_near(self.aspect(), self.depth_near, self.depth_far),
             Vec3::from_array(self.camera.eye),
             self.grass_shader_enabled,
             None,
@@ -2310,6 +2318,8 @@ impl Renderer {
         let (garage_ambient, garage_params, spot_lights) = self.garage_uniforms();
         camera_uniform(
             &self.camera,
+            self.depth_near,
+            self.depth_far,
             width,
             height,
             self.shadow_view_proj,
@@ -2554,6 +2564,23 @@ impl Renderer {
     pub fn set_camera(&mut self, camera: Camera) {
         self.camera = camera;
         self.write_camera();
+    }
+
+    /// Set the projection near/far planes and rewrite the camera uniform.
+    pub fn set_depth_range(&mut self, near: f32, far: f32) {
+        let (near, far) = sanitize_depth_range(near, far);
+        if self.depth_near == near && self.depth_far == far {
+            return;
+        }
+        self.depth_near = near;
+        self.depth_far = far;
+        self.write_camera();
+    }
+
+    /// Current projection near/far planes.
+    #[allow(dead_code)]
+    pub fn depth_range(&self) -> (f32, f32) {
+        (self.depth_near, self.depth_far)
     }
 
     pub fn set_shadow_focus(&mut self, focus: [f32; 3], extent: f32) {
@@ -3000,6 +3027,8 @@ impl Renderer {
         ];
         let bake_uniform = camera_uniform(
             &self.camera,
+            self.depth_near,
+            self.depth_far,
             self.config.width,
             self.config.height,
             bake_view_proj,
@@ -3769,6 +3798,8 @@ fn create_scene_texture(
 #[allow(clippy::too_many_arguments)]
 fn camera_uniform(
     camera: &Camera,
+    depth_near: f32,
+    depth_far: f32,
     width: u32,
     height: u32,
     shadow_view_proj: Mat4,
@@ -3792,7 +3823,7 @@ fn camera_uniform(
     spot_lights: [SpotLightUniform; MAX_GARAGE_LIGHTS],
 ) -> CameraUniform {
     let aspect = width as f32 / height as f32;
-    let view_proj_matrix = camera.view_proj(aspect);
+    let view_proj_matrix = camera.view_proj_with_near(aspect, depth_near, depth_far);
     let view_proj = view_proj_matrix.to_cols_array_2d();
     let inverse_view_proj = view_proj_matrix.inverse().to_cols_array_2d();
     let eye = camera.eye;
@@ -5151,8 +5182,9 @@ mod tests {
         car_shadow_extent_for_elevation, mip_chain, mip_level_count, preferred_car_shadow_map_size,
         preferred_shadow_map_size, select_sample_count, shadow_decal_model, shadow_view_proj,
     };
+    use crate::camera::Camera;
     use crate::tuning::ShadowTuning;
-    use glam::{Vec3, Vec4};
+    use glam::{Mat4, Vec3, Vec4};
 
     #[test]
     fn mip_chain_halves_to_one_pixel() {
@@ -5187,6 +5219,49 @@ mod tests {
             wgpu::naga::valid::Capabilities::all(),
         );
         validator.validate(&module).expect("track shader validates");
+    }
+
+    #[test]
+    fn camera_uniform_honors_depth_range() {
+        let camera = Camera {
+            eye: [0.0, 0.0, 1.0],
+            target: [0.0, 0.0, 0.0],
+            fov_y: 1.0,
+        };
+        let uniform = super::camera_uniform(
+            &camera,
+            2.0,
+            5000.0,
+            16,
+            9,
+            Mat4::IDENTITY,
+            1024,
+            60.0,
+            false,
+            Vec3::Y,
+            [0.0; 4],
+            [0.0; 4],
+            Mat4::IDENTITY,
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+            0.0,
+            0.0,
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+            [0.0; 4],
+            [super::SpotLightUniform::default(); super::MAX_GARAGE_LIGHTS],
+        );
+        let aspect = 16.0 / 9.0;
+        let expected = camera.view_proj_with_near(aspect, 2.0, 5000.0);
+        assert_eq!(Mat4::from_cols_array_2d(&uniform.view_proj), expected);
+        assert_eq!(
+            Mat4::from_cols_array_2d(&uniform.inverse_view_proj),
+            expected.inverse()
+        );
+        assert_ne!(expected, camera.view_proj(aspect));
     }
 
     #[test]

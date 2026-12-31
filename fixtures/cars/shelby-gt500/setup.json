@@ -1,0 +1,72 @@
+{
+  "chassis": {
+    "mass": 1760.0,
+    "inertia": [980.0, 1880.0, 650.0],
+    "centerOfGravity": [0.0, 0.50, -0.16]
+  },
+  "front": {
+    "suspension": {
+      "travel": 0.11,
+      "springRate": 32000.0,
+      "damperBump": 5200.0,
+      "damperRebound": 6800.0,
+      "antiRoll": 16000.0
+    },
+    "tire": {
+      "lateral": { "b": 9.5, "c": 1.80, "d": 1.0, "e": 0.94 },
+      "longitudinal": { "b": 11.2, "c": 1.55, "d": 0.98, "e": 0.90 },
+      "relaxationLength": 0.34,
+      "peakSlipRatio": 0.12,
+      "frictionScale": 1.02
+    }
+  },
+  "rear": {
+    "suspension": {
+      "travel": 0.12,
+      "springRate": 28000.0,
+      "damperBump": 4800.0,
+      "damperRebound": 6200.0,
+      "antiRoll": 9000.0
+    },
+    "tire": {
+      "lateral": { "b": 9.4, "c": 1.78, "d": 1.0, "e": 0.93 },
+      "longitudinal": { "b": 11.0, "c": 1.52, "d": 0.97, "e": 0.90 },
+      "relaxationLength": 0.36,
+      "peakSlipRatio": 0.12,
+      "frictionScale": 1.00
+    }
+  },
+  "engine": {
+    "idleRpm": 750.0,
+    "redlineRpm": 6000.0,
+    "torqueCurve": [
+      [750.0, 390.0],
+      [1200.0, 470.0],
+      [2000.0, 540.0],
+      [2800.0, 585.0],
+      [3200.0, 597.0],
+      [3800.0, 580.0],
+      [4200.0, 548.0],
+      [4600.0, 515.0],
+      [5200.0, 465.0],
+      [5700.0, 405.0],
+      [6000.0, 350.0]
+    ]
+  },
+  "drivetrain": {
+    "gearRatios": [2.78, 1.93, 1.36, 1.00],
+    "finalDrive": 3.50,
+    "differential": 0.35
+  },
+  "brakes": {
+    "front": 3200.0,
+    "rear": 1800.0
+  },
+  "steering": {
+    "maxAngle": 0.60
+  },
+  "aero": {
+    "dragCoefficient": 0.50,
+    "frontalArea": 2.20
+  }
+}
