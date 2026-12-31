@@ -79,6 +79,21 @@ python3 -m http.server 8123 --bind 127.0.0.1
 Open `http://127.0.0.1:8123/`. The viewer build downloads Binaryen to
 `web/.cache` on first use.
 
+For a LAN-accessible Vite dev preview (live TypeScript modules, repo-root
+static files and fixtures), run once after dependency changes and then start
+the dev server:
+
+```bash
+npm --prefix web ci
+npm --prefix web run dev
+```
+
+Open `http://<host>:3004/` (Vite prints the Network URL). `web/vite.config.ts`
+is dev-only: it binds `0.0.0.0:3004` (`strictPort`), serves viewer `main.ts`
+and `physics-worker.ts` directly, and uses a no-cache self-unregistering
+service-worker stub. Production and Pages still use `build:viewer` /
+`build-pages.sh`.
+
 For multiplayer, build the Pages site and run the relay on one origin:
 
 ```bash

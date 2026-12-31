@@ -53,7 +53,7 @@ Lapster does not imply manufacturer affiliation.
 - Category: `road`
 - Differential manifest hint: `0.60` (LSD)
 - Drivetrain layout: `front` (FWD)
-- SHA-256: `8af9c4572ffe47ecd8de486d7e12348bc626c4fb884edd5221870e91fb3e3591`
+- SHA-256: `15a6246e6eb9ca0ef785e7b92c026056f2b4cf724bf0b1fcd1d475c2fe8c5166`
 - Byte size: 3,957,988 bytes.
 - Schema: 4
 - 33,895 vertices, 30,389 triangles, 9 materials, 2 textures, 12 draw calls.
@@ -65,13 +65,18 @@ Lapster does not imply manufacturer affiliation.
   `BRAKES_BOOT_mm_lights` stop lamp and per-side `BRAKES_{LEFT,RIGHT}_mm_lights`
   brake lamps), separate
   vertex-coloured `body_cabin` mesh (interior and `_CAB` door trims, using the
-  `imported_cabin` material), semi-transparent `body_glass` mesh, four road
-  wheels, and the shared `steering_wheel` mesh using the single vertex-coloured
+  `imported_cabin` material), semi-transparent `body_glass` mesh (dark windows
+  plus light-tinted headlight lens covers), four road wheels, and the shared
+  `steering_wheel` mesh using the single vertex-coloured
   `imported_steering_wheel` material.
 - Side lens nodes (`TAILLIGHT_LENS_{LEFT,RIGHT}_mm_windows`,
-  `TAILLIGHT_LENS_BOOT_mm_windows`, `HEADLIGHT_LENS_*_mm_windows`) are split
-  into textured `body_lens`, keeping their `car_windows` material, atlas
-  texture, UVs, and red/teal lens vertex colours. The boot-lid
+  `TAILLIGHT_LENS_BOOT_mm_windows`) are split into textured `body_lens`,
+  keeping their `car_windows` material, atlas texture, UVs, and red/teal lens
+  vertex colours. Headlight lens nodes (`HEADLIGHT_LENS_{LEFT,RIGHT}_mm_windows`)
+  use the same textured `car_windows` material, but route into `body_glass`
+  with the light headlight lens tint (`[0.35, 0.38, 0.40]`) instead of dark
+  window glass or `body_lens`, like the clear headlight covers on the
+  S2000/Lotus. The boot-lid
   `TAILLIGHT_LENS_BOOT_mm_windows` strip is an inner rear light-cluster lens
   strip (two pieces at x≈±0.4..0.6), so its red and teal colours route into
   `body_lens` for the renderer's brake/reverse split instead of staying
@@ -91,8 +96,9 @@ Lapster does not imply manufacturer affiliation.
   Both atlases are baked as real textures (512 max) and sampled source vertex
   colours are preserved, so brake/reverse splitting acts on the lens clusters
   and brake lamps, and body paint recolouring cannot overwrite light colours.
-  The material-aware importer keeps the textured `_mm_windows` lens nodes out
-  of `body_glass`.
+  The material-aware importer keeps textured `_mm_windows` taillight lens nodes
+  in `body_lens` while routing windows-material headlight lens nodes into
+  light-tinted `body_glass`.
 - Window nodes (`LOD_A_GLASS_*_mm_windows`) are split into `body_glass` with
   the standard dark glass appearance. `LOD_A_GLASS_FRONT_mm_ext` uses the
   exterior paint material (`mm_ext`) and is a painted roof/windscreen header

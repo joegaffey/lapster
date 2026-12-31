@@ -142,17 +142,28 @@ fn has_base_color_texture(material: &gltf::Material<'_>) -> bool {
 /// not a coloured textured light surface. Blank headlight lens covers are clear
 /// glass covers, while blank taillight lens covers are opaque red lamp lenses
 /// routed to `body_lens`. Textured windows lens materials (e.g. the Clio's
-/// `car_windows` lens colours) and `_mm_lights` lens materials also go to
-/// `body_lens`.
+/// `car_windows` taillight colours) and `_mm_lights` lens materials go to
+/// `body_lens`; headlight lens nodes on any windows material (blank or
+/// textured) are clear/light glass covers.
 fn is_glass_lens_material(material_name: Option<&str>, has_texture: bool) -> bool {
     is_windows_material_name(material_name) && !has_texture
 }
 
+/// Headlight lens nodes using a windows material (blank or textured, e.g. the
+/// Clio's `*_mm_windows` nodes sampling the black headlight UV region of
+/// `car_windows`) are clear/light headlight covers, not dark tinted windows or
+/// coloured taillight lenses. `_mm_lights` headlight lenses stay in `body_lens`.
+fn is_headlight_lens_node(name: &str) -> bool {
+    is_lens_node(name) && name.to_ascii_uppercase().contains("HEADLIGHT")
+}
+
 /// Decide per primitive whether it belongs to the semi-transparent
 /// `body_glass` mesh. Mirror glass stays opaque body geometry, a `GLASS_*`
-/// node using exterior paint material stays in the body, and blank headlight
-/// lens covers join `body_glass`. Blank taillight lens covers are opaque red
-/// lamp surfaces routed to `body_lens` and stay out of `body_glass`.
+/// node using exterior paint material stays in the body, and headlight lens
+/// covers on a windows material (blank or textured) join `body_glass` with the
+/// light headlight tint. Blank taillight lens covers are opaque red lamp
+/// surfaces routed to `body_lens` and stay out of `body_glass`; textured
+/// taillight lens windows stay in `body_lens` for brake/reverse splitting.
 fn is_glass_split_primitive(
     node_name: &str,
     material_name: Option<&str>,
@@ -166,8 +177,12 @@ fn is_glass_split_primitive(
     if glass_node && !is_exterior_paint_material_name(material_name) {
         return true;
     }
-    if is_lens_node(node_name) && is_glass_lens_material(material_name, has_texture) {
-        return !is_red_brake_lens_node(node_name);
+    if is_lens_node(node_name) {
+        let headlight_windows =
+            is_headlight_lens_node(node_name) && is_windows_material_name(material_name);
+        if headlight_windows || is_glass_lens_material(material_name, has_texture) {
+            return !is_red_brake_lens_node(node_name);
+        }
     }
     material_name == Some("Glass")
 }
@@ -236,13 +251,13 @@ fn is_body_lights_node(name: &str) -> bool {
 }
 
 /// Headlight/taillight lens nodes. Their destination depends on the primitive
-/// material: blank `_mm_windows` headlight lens covers go to `body_glass`,
-/// while blank `_mm_windows` taillight lens covers, textured windows lens
-/// colours, and `_mm_lights` lenses go to `body_lens`. `BODY_mm_lights` main
-/// lamp-cluster geometry also routes to `body_lens`. Boot-lid lens strips
-/// (`TAILLIGHT_LENS_BOOT*`) are lens clusters too and route to textured
-/// `body_lens` with their windows texture and colours. Mirror nodes are not
-/// light lenses.
+/// material: headlight lens covers on a windows material (blank or textured)
+/// go to `body_glass`, while blank `_mm_windows` taillight lens covers,
+/// textured windows taillight lens colours, and `_mm_lights` lenses go to
+/// `body_lens`. `BODY_mm_lights` main lamp-cluster geometry also routes to
+/// `body_lens`. Boot-lid lens strips (`TAILLIGHT_LENS_BOOT*`) are lens
+/// clusters too and route to textured `body_lens` with their windows texture
+/// and colours. Mirror nodes are not light lenses.
 fn is_lens_node(name: &str) -> bool {
     if is_steering_wheel_node(name) {
         return false;
@@ -1766,6 +1781,34 @@ mod steering_wheel_tests {
             false
         ));
         assert!(
+            is_glass_split_primitive(
+                "LOD_A_HEADLIGHT_LENS_LEFT_mm_windows",
+                Some("Vehicle_Exterior_mm_windows"),
+                true
+            ),
+            "textured windows headlight lens covers must join body_glass"
+        );
+        assert_eq!(
+            lens_glass_vertex_color("LOD_A_HEADLIGHT_LENS_LEFT_mm_windows"),
+            Some(HEADLIGHT_LENS_GLASS_COLOR)
+        );
+        assert!(
+            !is_glass_split_primitive(
+                "LOD_A_TAILLIGHT_LENS_LEFT_mm_windows",
+                Some("Vehicle_Exterior_mm_windows"),
+                true
+            ),
+            "textured windows taillight lenses must stay in body_lens"
+        );
+        assert_eq!(
+            lens_light_vertex_color(
+                "LOD_A_TAILLIGHT_LENS_LEFT_mm_windows",
+                Some("Vehicle_Exterior_mm_windows"),
+                true
+            ),
+            None
+        );
+        assert!(
             !is_glass_split_primitive(
                 "LOD_A_TAILLIGHT_LENS_BOOT_mm_windows",
                 Some("Vehicle_Exterior_mm_windows"),
@@ -1834,6 +1877,14 @@ mod steering_wheel_tests {
             Some("Vehicle_Exterior_mm_lights"),
             false
         ));
+        assert!(
+            !is_glass_split_primitive(
+                "LOD_A_HEADLIGHT_LENS_LEFT_mm_lights",
+                Some("Vehicle_Exterior_mm_lights"),
+                true
+            ),
+            "lights-material headlight lenses must stay in body_lens"
+        );
         assert!(!is_glass_split_primitive(
             "LOD_A_MIRROR_GLASS_LEFT_mm_misc",
             Some("Vehicle_Exterior_mm_windows"),
@@ -1859,6 +1910,7 @@ mod steering_wheel_tests {
             let mut expected_lights_vertices = 0usize;
             let mut expected_lens_vertices = 0usize;
             let mut expected_glass_vertices = 0usize;
+            let mut expected_clio_headlight_vertices = 0usize;
             for node in &nodes {
                 let name = node.name().unwrap_or("").to_string();
                 let upper = name.to_ascii_uppercase();
@@ -1917,7 +1969,23 @@ mod steering_wheel_tests {
                                 has_texture,
                                 "Clio lens must sample its textured car_windows colours"
                             );
-                            assert!(!lens_glass, "Clio lens colours must stay in body_lens");
+                            if upper.contains("HEADLIGHT") {
+                                assert!(
+                                    lens_glass,
+                                    "Clio headlight lens cover must join body_glass"
+                                );
+                                assert_eq!(
+                                    lens_glass_vertex_color(&name),
+                                    Some(HEADLIGHT_LENS_GLASS_COLOR),
+                                    "Clio headlight lens must use the light headlight tint"
+                                );
+                                expected_clio_headlight_vertices += count;
+                            } else {
+                                assert!(
+                                    !lens_glass,
+                                    "Clio taillight lens colours must stay in body_lens"
+                                );
+                            }
                         } else if upper.contains("_MM_WINDOWS") {
                             assert!(
                                 material_name.is_some_and(|name| name.ends_with("_mm_windows")),
@@ -2027,6 +2095,21 @@ mod steering_wheel_tests {
                 expected_glass_vertices,
                 "{car} body_glass must contain windows and clear headlight lens covers"
             );
+            if car == "renault-clio-cup" {
+                let glass_headlight = visual.mesh_buffers[glass_index]
+                    .colors
+                    .iter()
+                    .filter(|&&color| color == HEADLIGHT_LENS_GLASS_COLOR)
+                    .count();
+                assert!(
+                    expected_clio_headlight_vertices > 0,
+                    "Clio must have headlight lens geometry"
+                );
+                assert_eq!(
+                    glass_headlight, expected_clio_headlight_vertices,
+                    "Clio headlight lens vertices must join body_glass with the light tint"
+                );
+            }
             for &index in lens_indices.iter().chain(lights_indices.iter()) {
                 let mesh = &visual.mesh_buffers[index];
                 assert_eq!(mesh.positions.len(), mesh.colors.len());

@@ -22,6 +22,18 @@ and this file before continuing. Detailed history is archived in
   boot chrome stays unlit.
 - Clio Cup rear lights confirmed good by product owner (reverse/brake cluster
   and clasps); all five car packs re-baked and scoped tests pass.
+- Clio Cup headlights fixed: `HEADLIGHT_LENS_*_mm_windows` nodes use the
+  textured `Vehicle_Exterior_mm_windows` material whose headlight UV region is
+  dark/transparent; windows-material headlight lenses now route to `body_glass`
+  with the light `HEADLIGHT_LENS_GLASS_COLOR` tint instead of dark tinted
+  `body_lens`, while Clio taillights/`TAILLIGHT_LENS_BOOT` stay in textured
+  `body_lens` and `_mm_lights` headlight lenses stay in `body_lens`. Clio pack
+  re-baked; scoped tests pass; garage render verified light headlights.
+- Added `web/vite.config.ts` and `npm --prefix web run dev` for the LAN Vite
+  dev preview on `0.0.0.0:3004` (dev-only; live viewer `main.ts` and
+  `physics-worker.ts`, no-cache self-unregistering `/web/sw.js` stub, repo-root
+  static/fixtures; production remains esbuild/Pages). README documents it.
+  Running on the dev server at `http://192.168.1.32:3004/`.
 - Replaced pending attribution placeholders with verified OUTPISTON Sketchfab
   CC BY-NC-SA 4.0 credits for Shelby GT500, Honda S2000 GT, Renault Clio Cup,
   and Lotus 3-Eleven; footer and fixture READMEs updated.

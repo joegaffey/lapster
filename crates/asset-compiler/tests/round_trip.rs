@@ -1228,6 +1228,25 @@ fn fixture_packs_route_lens_and_non_lens_lights_to_separate_meshes() {
                     boot_vertices.iter().any(|(_, color)| is_reverse(color)),
                     "Clio TAILLIGHT_LENS_BOOT strip teal colours must route into body_lens for reverse split"
                 );
+                assert_eq!(
+                    lens.positions.len(),
+                    514,
+                    "Clio body_lens must hold only taillight lens vertices and no headlight lens vertices"
+                );
+                let glass_index = visual
+                    .meshes
+                    .iter()
+                    .position(|mesh| mesh.name == "body_glass")
+                    .expect("Clio body_glass mesh");
+                let headlight_glass = visual.mesh_buffers[glass_index]
+                    .colors
+                    .iter()
+                    .filter(|&&color| color == [0.35, 0.38, 0.40])
+                    .count();
+                assert!(
+                    headlight_glass > 0,
+                    "Clio headlight lens vertices must route to body_glass with the light headlight tint"
+                );
 
                 // BODY_mm_lights joins body_lens_2 on the lights atlas so the
                 // renderer splits its neutral-grey reverse and dark-red brake

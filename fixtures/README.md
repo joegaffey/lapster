@@ -36,8 +36,11 @@ safe to commit except where noted.
 - `cars/renault-clio-cup/`: 2013 Renault Clio Cup road car (FWD) by OUTPISTON
   (Sketchfab, CC BY-NC-SA non-commercial), with a race-tuned setup, Car Calibration
   export in `calibration.json`, vertex-painted paintable body, static `body_lights`,
-  `body_lens`/`body_lens_2`/`body_lens_3` lamp meshes, and embedded shared steering
-  wheel; see its README for attribution, source shas, normalization, and rebuild steps.
+  `body_lens`/`body_lens_2`/`body_lens_3` lamp meshes (textured `_mm_windows`
+  taillights and `TAILLIGHT_LENS_BOOT` in `body_lens` for brake/reverse splitting),
+  headlight lens covers on the windows material in light-tinted `body_glass`, and the
+  embedded shared steering wheel; see its README for attribution, source shas,
+  normalization, and rebuild steps.
 - `cars/lotus-3-eleven/`: 2015 Lotus 3-Eleven road car by OUTPISTON (Sketchfab, CC
   BY-NC-SA non-commercial), with a road/sport setup, Car Calibration export in
   `calibration.json`, vertex-painted paintable body, static `body_lights`, separate
