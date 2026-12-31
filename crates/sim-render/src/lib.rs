@@ -1497,6 +1497,30 @@ fn set_rig_ghost(renderer: &mut impl MeshSink, rig: &CarRig, ghost: bool) {
 
 /// Move the car body and all body-group meshes (including `body_cabin`) with
 /// the car.
+fn set_rig_wheel_models(
+    renderer: &mut impl MeshSink,
+    rig: &CarRig,
+    car_world: Mat4,
+    state: &VehicleState,
+) {
+    for (index, wheel) in rig.wheels.iter().enumerate() {
+        let wheel_state = state.wheels.get(index).copied().unwrap_or_default();
+        let spin = Mat4::from_rotation_x(-wheel_state.spin_angle);
+        let rotation = if wheel.is_front {
+            Mat4::from_rotation_y(wheel_state.steer_angle) * spin
+        } else {
+            spin
+        };
+        // Positive compression lowers the chassis; lift the wheel back up in
+        // car-local Y so the tyre stays on the ground while the body squats.
+        let suspension = Mat4::from_translation(Vec3::Y * wheel_state.suspension_compression);
+        renderer.set_mesh_model(
+            wheel.mesh_index,
+            car_world * suspension * wheel.local_model * rotation,
+        );
+    }
+}
+
 fn set_rig_body_model(renderer: &mut impl MeshSink, rig: &CarRig, car_world: Mat4) {
     let model = car_world * rig.body_local;
     renderer.set_mesh_model(rig.body_mesh_index, model);
@@ -1542,16 +1566,7 @@ fn update_remote_rig(
             },
         );
     }
-    for (index, wheel) in rig.wheels.iter().enumerate() {
-        let wheel_state = state.wheels.get(index).copied().unwrap_or_default();
-        let spin = Mat4::from_rotation_x(-wheel_state.spin_angle);
-        let rotation = if wheel.is_front {
-            Mat4::from_rotation_y(wheel_state.steer_angle) * spin
-        } else {
-            spin
-        };
-        renderer.set_mesh_model(wheel.mesh_index, car_world * wheel.local_model * rotation);
-    }
+    set_rig_wheel_models(renderer, rig, car_world, state);
     if let Some(index) = rig.decal_mesh_index {
         let mut contact_count = 0.0f32;
         let mut contact = Vec3::ZERO;
@@ -1657,19 +1672,7 @@ fn update_style_car_rig(
             },
         );
     }
-    for (index, wheel) in rig.wheels.iter().enumerate() {
-        let wheel_state = state.wheels.get(index).copied().unwrap_or_default();
-        let spin = Mat4::from_rotation_x(-wheel_state.spin_angle);
-        let wheel_rotation = if wheel.is_front {
-            Mat4::from_rotation_y(wheel_state.steer_angle) * spin
-        } else {
-            spin
-        };
-        renderer.set_mesh_model(
-            wheel.mesh_index,
-            car_world * wheel.local_model * wheel_rotation,
-        );
-    }
+    set_rig_wheel_models(renderer, rig, car_world, state);
     let steer = state
         .wheels
         .first()
@@ -4105,17 +4108,12 @@ impl DriveViewer {
             self.renderers
                 .set_mesh_model(index, car_world * self.rigs[self.local_slot].body_local);
         }
-        for (index, wheel) in self.rigs[self.local_slot].wheels.iter().enumerate() {
-            let wheel_state = state.wheels.get(index).copied().unwrap_or_default();
-            let spin = Mat4::from_rotation_x(-wheel_state.spin_angle);
-            let rotation = if wheel.is_front {
-                Mat4::from_rotation_y(wheel_state.steer_angle) * spin
-            } else {
-                spin
-            };
-            self.renderers
-                .set_mesh_model(wheel.mesh_index, car_world * wheel.local_model * rotation);
-        }
+        set_rig_wheel_models(
+            &mut self.renderers,
+            &self.rigs[self.local_slot],
+            car_world,
+            state,
+        );
         let steer = state
             .wheels
             .first()
@@ -5748,6 +5746,78 @@ mod tests {
         update_style_car_rig(&mut style, &rig, position, rotation, &state, 0.0, true);
         assert_eq!(style.model.get(&8).copied(), Some(expected));
         assert_eq!(style.model.get(&8), style.model.get(&0));
+    }
+
+    #[test]
+    fn wheel_models_rise_by_suspension_compression_in_local_remote_and_style_rigs() {
+        let mut rig = sample_ghost_rig();
+        rig.body_local = Mat4::from_translation(Vec3::new(0.1, 0.2, 0.3));
+        rig.wheels[0].local_model =
+            Mat4::from_rotation_y(0.2) * Mat4::from_translation(Vec3::new(0.8, 0.3, 1.2));
+        let position = Vec3::new(4.0, 0.5, -3.0);
+        let rotation = Quat::from_rotation_y(0.4);
+        let car_world = Mat4::from_rotation_translation(rotation, position);
+        let mut state = VehicleState {
+            position,
+            rotation,
+            velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            wheels: [WheelState::default(); 4],
+            engine_rpm: 0.0,
+            gear: 1,
+            steering_rack_torque: 0.0,
+            tick: 0,
+        };
+        let compression = 0.12;
+        state.wheels[0].suspension_compression = compression;
+        state.wheels[0].steer_angle = 0.3;
+        state.wheels[0].spin_angle = 0.7;
+        let wheel_state = state.wheels[0];
+        let rotation_model = Mat4::from_rotation_y(wheel_state.steer_angle)
+            * Mat4::from_rotation_x(-wheel_state.spin_angle);
+
+        // Zero compression preserves the existing placement exactly.
+        let mut rest_state = state;
+        rest_state.wheels[0].suspension_compression = 0.0;
+        let rest_expected = car_world * rig.wheels[0].local_model * rotation_model;
+
+        let expected = car_world
+            * Mat4::from_translation(Vec3::Y * compression)
+            * rig.wheels[0].local_model
+            * rotation_model;
+        let body_expected = car_world * rig.body_local;
+
+        let check = |sink: &RecordingSink, label: &str| {
+            assert_eq!(sink.model.get(&0).copied(), Some(body_expected), "{label}");
+            let rest = sink.model.get(&5).copied().expect("wheel model");
+            assert_eq!(rest, expected, "{label}");
+            let body_local = car_world.inverse() * sink.model[&0];
+            let wheel_local = car_world.inverse() * sink.model[&5];
+            let rise = (wheel_local.w_axis.truncate() - body_local.w_axis.truncate()).y
+                - (rig.wheels[0].local_model.w_axis.truncate() - rig.body_local.w_axis.truncate())
+                    .y;
+            assert!(
+                (rise - compression).abs() < 1e-5,
+                "{label}: wheel rise {rise} != {compression}"
+            );
+        };
+
+        let mut local = RecordingSink::default();
+        set_rig_body_model(&mut local, &rig, car_world);
+        set_rig_wheel_models(&mut local, &rig, car_world, &state);
+        check(&local, "local");
+
+        let mut remote = RecordingSink::default();
+        update_remote_rig(&mut remote, &rig, &state, 0.0, false);
+        check(&remote, "remote");
+
+        let mut style = RecordingSink::default();
+        update_style_car_rig(&mut style, &rig, position, rotation, &state, 0.0, true);
+        check(&style, "style");
+
+        let mut rest_sink = RecordingSink::default();
+        set_rig_wheel_models(&mut rest_sink, &rig, car_world, &rest_state);
+        assert_eq!(rest_sink.model.get(&5).copied(), Some(rest_expected));
     }
 
     #[test]

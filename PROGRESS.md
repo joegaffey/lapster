@@ -34,6 +34,14 @@ and this file before continuing. Detailed history is archived in
   `physics-worker.ts`, no-cache self-unregistering `/web/sw.js` stub, repo-root
   static/fixtures; production remains esbuild/Pages). README documents it.
   Running on the dev server at `http://192.168.1.32:3004/`.
+- Fixed Drive cars appearing sunk into the road: visual wheels were rigidly
+  attached to the lowered chassis (`state.position.y` drops by suspension
+  compression at rest, up to ~0.12 m for Shelby), so tyres rendered underground.
+  Added a shared `set_rig_wheel_models` helper that lifts each wheel in
+  car-local Y by `wheel_state.suspension_compression` for local, remote, and
+  style Drive rigs while keeping steer/spin/local transforms; zero compression
+  is unchanged. Verified on Vite with visible wheels/seated tyres; scoped
+  sim-render tests/clippy pass. Garage placement unchanged.
 - Updated the playable `fixtures/tracks/loop-spline-point-terrain/` track
   fixture to the latest track-ed `lapster-forest-spline.json` project, which
   adds `armco-left/right` and `fence-left/right` roadside rails (4 runs each
