@@ -14,9 +14,15 @@ roadside barriers and fences, and a non-zero start/finish fraction.
   Lapster GLB exporter via the hosted Download button. They are generated
   inputs; edit the track-ed project and re-export instead of hand-editing them.
 - `track.json` uses `sim-track-glb-v2` with a `race` block at version 2.
+- The skidpad road texture and road-aligned UVs are now track-ed's default GLB
+  export, with no manual post-override: image 0 (the `asphalt` material
+  base-colour image) is the skidpad05 road texture (`tracknew.DDS`, 512x256),
+  and asphalt/dirt use road-aligned UVs (U across the road, V along, matching
+  skidpad; grass stays world-planar). Re-exporting from track-ed reproduces
+  both.
 - Latest export stats:
-  - `track.glb`: 26,030,940 bytes,
-    SHA-256 `2c391bbd34623dd720f411583bb38ea2a5a34cb6e962d0c84f551a63882d57d7`.
+  - `track.glb`: 26,054,156 bytes,
+    SHA-256 `be11dac1452592de5c13931a4350a62d2f5eb2ecdc3cd4b9c3a8ec7febc57f56`.
   - `track.json`: 48,343 bytes,
     SHA-256 `d7e6f45db1678f4e58ec1108ca727c1591888ebc1bb38ae2c38e49357dc5f8c8`.
 
@@ -36,14 +42,14 @@ The exported GLB carries the corresponding `prop_armco_beam`,
 id matches the fixture directory. Re-bake it with:
 
 ```bash
-cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/loop-spline-point-terrain
+cargo run --release -p asset-compiler -- bake-glb-track fixtures/tracks/loop-spline-point-terrain
 ```
 
 The compiler is deterministic: re-baking the same `track.json` and `track.glb`
 produces byte-identical output.
 
-Latest bake: 35,384,024 bytes,
-SHA-256 `0aae46ea7deefa957cac0d815d94e48b78af27de7bc0ceab7931d245d35f0ad0`.
+Latest bake: 35,646,232 bytes,
+SHA-256 `06c6b284579cfd2bb28870875ea11b07cb41ee3db4b5f2bb53ea7526ed4683a9`.
 
 ## Smoothing
 

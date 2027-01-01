@@ -99,6 +99,20 @@ and this file before continuing. Detailed history is archived in
 - Updated `web/track-ed-src` to `39b776d` (terrain-following walls + Armco/mesh
   fence roadside structures, including the generated
   `fixtures/projects/lapster-forest-spline.json` track fixture).
+- Promoted the skidpad road texture and road-aligned UVs into `track-ed` as
+  its default GLB export (`web/track-ed-src` now at `36e207e`): the baked
+  road UVs map U across the road (`-lateral / 15`) and V along the centreline
+  (~7.73 m whole-number tiles on closed loops); exporter gives asphalt/dirt
+  road-aligned TEXCOORD_0 while grass/kerbs/walls remain world-planar and the
+  racing line keeps its authored mapping. The exporter embeds the exact
+  512x256 skidpad `tracknew.DDS` PNG as the default asphalt base-colour image
+  (image 0), keeping dirt's procedural 256x256 tarmac. Re-exported
+  `fixtures/tracks/loop-spline-point-terrain/` from track-ed's default
+  exporter and re-baked `pack.sima` (35,646,232 bytes, SHA-256 `06c6b284…`)
+  with no manual texture post-override; track-ed 232 tests + build and
+  track-pack/asset-compiler tests pass. Local Vite visual check confirmed the
+  road texture follows the road direction. Note TD-0043's skidpad texture
+  provenance/licensing caveat applies to this embedded texture.
 
 ## Additional road car imports (2026-12-30)
 
