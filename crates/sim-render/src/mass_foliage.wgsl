@@ -21,8 +21,6 @@ struct MassParams {
     max_distance: f32,
     wind_strength: f32,
     pad: f32,
-    // x = near/far tier enter distance, y = near/far tier exit distance.
-    tier_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -103,17 +101,12 @@ fn vs_mass(input: MassIn) -> MassOut {
     // 3 = legacy broadleaf foliage card.
     let is_conifer = kind < 0.5;
     let is_trunk = kind > 0.5 && kind < 1.5;
-    // Conifers: near trees show a fixed world-yaw perpendicular pair (card 0
-    // at tree_yaw, card 1 at tree_yaw + 90 deg) sharing the same centre,
-    // variant and trunk UV offset so both painted trunks coincide on the
-    // shared vertical axis. At/after the far threshold card 0 switches to a
-    // camera-facing Y-billboard while card 1 dissolves over the hysteresis
-    // band and then collapses, leaving a single 2-tri far billboard.
-    // Visibility is 1 at normal distances and fades by fragment IGN dither
-    // only in the near 1..6 m window and over the final 38% of max distance.
-    // No geometry scaling.
-    let card_index = input.tint_phase.y;
-    let far_tree = is_conifer && input.tint_phase.z > 0.5;
+    // Conifers emit a fixed world-yaw perpendicular pair per tree sharing one
+    // centre, size, variant and trunk UV offset: card 0 at tree_yaw and card 1
+    // at tree_yaw + 90 deg. Both cards stay fixed at all distances; there is
+    // no camera-facing billboard, LOD switch, or crossfade. Visibility is the
+    // base near 1..6 m window times the far fade over the final 38% of max
+    // distance. No geometry scaling.
     // Baked Klamtii trunk axis is at u = 241/512 = 0.470703125, left of the
     // 0.5 image centre. Shift each card along its horizontal axis so the
     // painted trunk/cross axis passes through the shared tree centre.
@@ -128,39 +121,7 @@ fn vs_mass(input: MassIn) -> MassOut {
             mass_params.max_distance,
             distance_xz,
         );
-        let base_visibility = conifer_near_fade * far_fade;
-        let far_enter = mass_params.tier_params.x;
-        let far_exit = mass_params.tier_params.y;
-        let card1_visibility = clamp(
-            (far_enter - distance_xz) / max(far_enter - far_exit, 0.001),
-            0.0,
-            1.0,
-        );
-        if card_index <= 0.5 {
-            // Near: card 0 keeps its fixed world yaw (tree_yaw). Far: card 0
-            // becomes the single camera-facing Y-billboard.
-            if far_tree {
-                let to_camera = camera.camera_pos.xz - center.xz;
-                let to_camera_len = length(to_camera);
-                var billboard_right = vec2<f32>(1.0, 0.0);
-                if to_camera_len > 1e-4 {
-                    billboard_right = vec2<f32>(to_camera.y, -to_camera.x) / to_camera_len;
-                }
-                local = vec3<f32>(
-                    billboard_right.x * (input.position.x * input.shape.x + trunk_offset),
-                    input.position.y * input.shape.y,
-                    billboard_right.y * (input.position.x * input.shape.x + trunk_offset),
-                );
-            }
-            conifer_visibility = base_visibility;
-        } else {
-            // Card 1 is always the fixed perpendicular plane at tree_yaw + 90.
-            conifer_visibility = base_visibility * card1_visibility;
-            if far_tree && distance_xz >= far_enter {
-                local = vec3<f32>(0.0);
-                conifer_visibility = 0.0;
-            }
-        }
+        conifer_visibility = conifer_near_fade * far_fade;
     } else {
         // Legacy/bush keep the original geometry scale fade.
         local *= fade;
@@ -231,9 +192,9 @@ fn vs_mass_shadow(input: MassIn) -> MassShadowOut {
     let center = input.center_kind.xyz;
     var local: vec3<f32>;
     if is_conifer {
-        // Shadow trees use the fixed world-yaw perpendicular pair carried by
-        // the instance pair (tree_yaw and tree_yaw + 90 degrees), independent
-        // of the camera-facing far tier, dither fade, or canopy sway.
+        // Shadow trees use both cards of the fixed world-yaw perpendicular
+        // pair (tree_yaw and tree_yaw + 90 degrees), independent of the
+        // camera, dither fade, or canopy sway.
         let trunk_offset = (0.5 - 0.470703125) * input.shape.x;
         local = right * (input.position.x * input.shape.x + trunk_offset)
             + up * (input.position.y * input.shape.y);
@@ -301,9 +262,9 @@ fn fs_mass(input: MassOut) -> @location(0) vec4<f32> {
 
     if is_conifer {
         // Unlit MeshBasicMaterial equivalent: output the painted conifer
-        // texture with alphaTest 0.2 plus near/far/card-1 IGN screen-space
-        // dither fade. Visibility is 1 at normal near distances; no tint,
-        // toon ramp, rim, blending, or sorting.
+        // texture with alphaTest 0.2 plus near/far IGN screen-space dither
+        // fade. Visibility is 1 at normal near distances; no tint, toon ramp,
+        // rim, blending, or sorting.
         if texel.a < 0.2 {
             discard;
         }

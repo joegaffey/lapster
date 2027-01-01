@@ -671,18 +671,16 @@ impl TrackViewer {
     pub fn style_info(&self) -> String {
         let quality = self.renderer.conifer_quality();
         let active_instances = self.renderer.tree_mass_active_instances();
-        let near_trees = self.renderer.conifer_near_trees();
-        let far_trees = self.renderer.conifer_far_trees();
         let active_trees = if self.tree_style == TreeStyle::Conifer {
-            near_trees + far_trees
+            active_instances / crate::vegetation::CONIFER_CARDS_PER_TREE as u32
         } else {
             0
         };
-        let visible_triangles = if self.tree_style == TreeStyle::Conifer {
-            near_trees * 4 + far_trees * 2
-        } else {
-            active_instances * 2
-        };
+        // Conifers always draw the fixed two-card cross: every active tree is
+        // "near" and there is no far billboard tier.
+        let near_trees = active_trees;
+        let far_trees = 0u32;
+        let visible_triangles = active_instances * 2;
         serde_json::json!({
             "backend": self.renderer.backend(),
             "surfaceFormat": self.renderer.surface_format(),
@@ -703,8 +701,6 @@ impl TrackViewer {
                     "coniferActiveLayers": self.renderer.conifer_active_layers(),
                     "coniferQuality": quality.as_str(),
                     "maxDistance": quality.max_distance(),
-                    "farEnter": quality.far_enter(),
-                    "farExit": quality.far_exit(),
                     "nearTrees": near_trees,
                     "farTrees": far_trees,
                     "nearCards": near_trees * 2,
@@ -3115,16 +3111,18 @@ impl DriveViewer {
     /// distance, and mass counts.
     pub fn tree_info(&self) -> String {
         let quality = self.renderers.conifer_quality();
-        let near_trees = self.renderers.conifer_near_trees();
-        let far_trees = self.renderers.conifer_far_trees();
-        let active_trees = self.renderers.conifer_active_trees();
         let active_instances = self.renderers.tree_mass_active_instances();
         let card_mode = self.conifer_trees || self.authored_trees > 0;
-        let visible_triangles = if card_mode {
-            near_trees * 4 + far_trees * 2
+        let active_trees = if card_mode {
+            active_instances / crate::vegetation::CONIFER_CARDS_PER_TREE as u32
         } else {
-            active_instances * 2
+            0
         };
+        // Conifers always draw the fixed two-card cross: every active tree is
+        // "near" and there is no far billboard tier.
+        let near_trees = active_trees;
+        let far_trees = 0u32;
+        let visible_triangles = active_instances * 2;
         let mode = if self.authored_trees > 0 {
             "authored"
         } else if self.conifer_trees {
@@ -3137,11 +3135,9 @@ impl DriveViewer {
             "treeMode": mode,
             "treeStyle": if card_mode { "conifer" } else { "legacy" },
             "authoredTrees": self.authored_trees,
-            "authoredCards": self.authored_trees * 2,
+            "authoredCards": self.authored_trees * crate::vegetation::CONIFER_CARDS_PER_TREE,
             "coniferQuality": quality.as_str(),
             "maxDistance": quality.max_distance(),
-            "farEnter": quality.far_enter(),
-            "farExit": quality.far_exit(),
             "propTreeMeshesOmitted": self.omitted_prop_tree_meshes,
             "legacyStaticTreeMeshes": self.legacy_static_tree_meshes,
             "mass": {

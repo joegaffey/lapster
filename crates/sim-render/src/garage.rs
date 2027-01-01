@@ -5632,6 +5632,11 @@ mod tests {
         );
         let mass = scene.mass_foliage.as_ref().expect("mass foliage attached");
         assert!(!mass.tree_instances.is_empty());
+        assert_eq!(
+            mass.tree_instances.len() % crate::vegetation::CONIFER_CARDS_PER_TREE,
+            0,
+            "procedural conifer mass emits two cards per tree"
+        );
         assert!(mass.texture < scene.textures.len());
         let groups = scene.vegetation.as_ref().expect("vegetation counts");
         assert!(groups.near.is_empty() && groups.mid.is_empty() && groups.far.is_empty());

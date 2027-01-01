@@ -32,11 +32,11 @@ const MASS_JITTER: f32 = 1.0;
 /// - cell 2: `tree_b0001.png` graded green slim spruce
 /// - cell 3: `tree_a0003.png` gold regrade (the derived gold variant)
 ///
-/// Tree `i` gets base variant `i % 4`, so ~25% of trees are gold. Near trees
-/// emit two cards sharing the exact tree centre: card 0 is a camera-facing
-/// Y-billboard and card 1 is a fixed 90-degree crossed plane using the same
-/// variant (so both baked trunks coincide at the shared centre). Far trees
-/// collapse card 1 to a single 2-tri camera-facing billboard. Quality scales
+/// Tree `i` gets base variant `i % 4`, so ~25% of trees are gold. Each tree
+/// emits exactly two cards sharing the exact tree centre, size and variant:
+/// card 0 is the fixed world-yaw plane at `tree_yaw` and card 1 is the fixed
+/// perpendicular plane at `tree_yaw + 90 deg`. Both cards stay fixed at all
+/// distances; there is no near/far LOD switch or crossfade. Quality scales
 /// layer density and draw distance.
 const CONIFER_VARIANT_SIZE: usize = 512;
 const CONIFER_ATLAS_LEAF_SIZE: usize = 1024;
@@ -61,6 +61,8 @@ const CONIFER_WIND_SPEED: f32 = 0.16;
 const CONIFER_ROOT_SINK_FRACTION: f32 = 0.09;
 /// Minimum horizontal spacing between mass trees so trunks cannot coincide.
 const MASS_TREE_SPACING_SQ: f32 = 4.6 * 4.6;
+/// Conifer cards emitted per tree: the fixed world-yaw perpendicular pair.
+pub const CONIFER_CARDS_PER_TREE: usize = 2;
 
 /// Per-quality conifer density and draw-distance scaling. Low-end quality
 /// reduces density and draw distance while remaining card-based; it never
@@ -73,27 +75,6 @@ pub enum ConiferQuality {
 }
 
 impl ConiferQuality {
-    /// Distance (m) at which a near crossed-card tree switches to the far
-    /// single-billboard tier (card 1 dissolves across the hysteresis band and
-    /// collapses at/after this distance).
-    pub const fn far_enter(self) -> f32 {
-        match self {
-            Self::Low => 28.0,
-            Self::Medium => 42.0,
-            Self::High => 55.0,
-        }
-    }
-
-    /// Distance (m) at/below which a far single-billboard tree returns to the
-    /// near crossed-card tier. Kept below `far_enter` for hysteresis.
-    pub const fn far_exit(self) -> f32 {
-        match self {
-            Self::Low => 22.0,
-            Self::Medium => 34.0,
-            Self::High => 45.0,
-        }
-    }
-
     /// Mass-foliage draw/cull distance. The shader fades conifer visibility
     /// by IGN dither over the final 38% of this distance (start at 62%).
     pub const fn max_distance(self) -> f32 {
@@ -120,29 +101,6 @@ impl ConiferQuality {
             Self::High => "high",
         }
     }
-}
-
-/// Hysteresis selector for the conifer near/far tier. A tree becomes far at
-/// `far_enter` and only returns to near crossed cards at or below `far_exit`.
-pub fn conifer_far_for_distance(
-    currently_far: bool,
-    distance: f32,
-    quality: ConiferQuality,
-) -> bool {
-    if currently_far {
-        distance > quality.far_exit()
-    } else {
-        distance >= quality.far_enter()
-    }
-}
-
-/// Visible fraction of card 1 across the far-tier hysteresis band: 1 at/below
-/// `far_exit`, 0 at/above `far_enter`. Mirrors the WGSL formula for tests so
-/// card 1 dissolves via alpha-test dither before collapsing.
-#[cfg(test)]
-pub fn conifer_card1_visibility(distance: f32, quality: ConiferQuality) -> f32 {
-    let span = (quality.far_enter() - quality.far_exit()).max(0.001);
-    ((quality.far_enter() - distance) / span).clamp(0.0, 1.0)
 }
 
 /// Near-field foliage meshes still sample the leaf half of the atlas, so they
@@ -532,7 +490,8 @@ fn build_mass(
     require_grass_surface: bool,
     rng: &mut Lcg,
 ) -> MassFoliage {
-    let mut tree_instances = Vec::with_capacity(MASS_LAYERS * MASS_TREES_PER_LAYER * 2);
+    let mut tree_instances =
+        Vec::with_capacity(MASS_LAYERS * MASS_TREES_PER_LAYER * CONIFER_CARDS_PER_TREE);
     let mut legacy_tree_instances = Vec::with_capacity(MASS_LAYERS * MASS_TREES_PER_LAYER * 14);
     let mut bush_instances = Vec::with_capacity(MASS_LAYERS * MASS_BUSHES_PER_LAYER * 5);
     let mut tree_layer_ends = Vec::with_capacity(MASS_LAYERS);
@@ -676,13 +635,14 @@ pub fn parse_tree_placements(visual: &TrackVisual) -> Vec<TreePlacement> {
 
 /// Build the conifer card mass for authored `tree_placements`.
 ///
-/// Every authored tree emits the same two cards as a procedural conifer tree
-/// (card 0 at the authored tree yaw, card 1 fixed at +90 degrees) sharing the
-/// exact centre, width, height, variant, root sink and planted wind. All
-/// authored trees live in one layer so they render by default and are not
-/// hidden or density-scaled by the tree-mass slider/default.
+/// Every authored tree emits the same two fixed world-yaw cards as a
+/// procedural conifer tree (card 0 at the authored tree yaw, card 1 fixed at
+/// +90 degrees) sharing the exact centre, width, height, variant, root sink
+/// and planted wind. All authored trees live in one layer so they render by
+/// default and are not hidden or density-scaled by the tree-mass
+/// slider/default.
 pub fn build_authored_mass(placements: &[TreePlacement]) -> MassFoliage {
-    let mut tree_instances = Vec::with_capacity(placements.len() * 2);
+    let mut tree_instances = Vec::with_capacity(placements.len() * CONIFER_CARDS_PER_TREE);
     for placement in placements {
         add_authored_tree(&mut tree_instances, placement);
     }
@@ -762,12 +722,11 @@ fn push_mass_card(
     });
 }
 
-/// Near conifer tree: two alpha-cutout cards sharing one exact centre axis.
-/// Card 0 is a camera-facing Y-billboard (in the shader) and card 1 is a fixed
-/// perpendicular plane at `phase + 90 degrees`; both use the same variant so
-/// their baked trunks overlap into one trunk at the shared vertical axis. Both
-/// cards are sunk by `CONIFER_ROOT_SINK_FRACTION` of card height so the root
-/// flare is hidden below terrain. Far trees collapse card 1 in the shader.
+/// Conifer tree: two alpha-cutout cards sharing one exact centre axis.
+/// Card 0 is the fixed world-yaw plane at `phase` and card 1 is the fixed
+/// perpendicular plane at `phase + 90 degrees`. Both use the same variant and
+/// root sink so their baked trunks overlap into one trunk at the shared
+/// vertical axis. The pair stays fixed at all distances with no LOD switch.
 fn add_mass_tree(
     instances: &mut Vec<MassFoliageInstance>,
     base: Vec3,
@@ -805,8 +764,8 @@ fn add_mass_tree(
             0.0,
             center,
             // tint_phase: r = shared tree yaw (sway frame / cross axis),
-            // g = card index (0 billboard, 1 fixed crossed plane),
-            // b = CPU far-tier flag (0 near, 1 far), w = shared atlas variant.
+            // g = card index (0 fixed plane, 1 perpendicular fixed plane),
+            // b = reserved (always 0; no far-tier flag), w = shared atlas variant.
             [phase, index as f32, 0.0],
             variant as f32,
             CONIFER_WIND_SPEED,
@@ -1564,20 +1523,24 @@ mod tests {
         let mut instances = Vec::new();
         let mut rng = Lcg::new(7);
         add_mass_tree(&mut instances, Vec3::new(1.0, 2.0, 3.0), 2, &mut rng);
+        assert_eq!(CONIFER_CARDS_PER_TREE, 2);
         assert_eq!(instances.len(), 2);
         let tree_yaw = instances[0].tint[0];
         let card0 = &instances[0];
         let card1 = &instances[1];
-        // Exact shared centre, width, height and variant (one trunk at the
-        // shared vertical centre axis).
+        // Exact shared centre, width, height and variant across both cards
+        // (one trunk at the shared vertical centre axis).
         assert_eq!(card0.center, card1.center);
         assert_eq!(card0.shape[0], card1.shape[0]);
         assert_eq!(card0.shape[1], card1.shape[1]);
         assert_eq!(card0.tint[0], card1.tint[0]);
+        assert_eq!(card0.tint[3], card1.tint[3]);
         assert_eq!(card0.tint[0], tree_yaw);
         assert_eq!(card0.tint[3], 2.0);
-        assert_eq!(card1.tint[3], 2.0);
-        // Near pair: card 0 fixed at tree base yaw; card 1 fixed at +90 deg.
+        // Both cards are fixed world-yaw planes: card 0 at tree base yaw and
+        // card 1 fixed at +90 deg. No far billboard card exists.
+        assert_eq!(card0.tint[1], 0.0);
+        assert_eq!(card1.tint[1], 1.0);
         assert_eq!(card0.shape[2], tree_yaw);
         let expected_cross = tree_yaw + FRAC_PI_2;
         let diff = (card1.shape[2] - expected_cross).rem_euclid(TAU);
@@ -1601,8 +1564,9 @@ mod tests {
         let mut gold_rng = Lcg::new(7);
         add_mass_tree(&mut gold, Vec3::ZERO, 3, &mut gold_rng);
         assert_eq!(gold.len(), 2);
-        assert_eq!(gold[0].tint[3], 3.0);
-        assert_eq!(gold[1].tint[3], 3.0);
+        for card in &gold {
+            assert_eq!(card.tint[3], 3.0);
+        }
     }
 
     #[test]
@@ -1611,6 +1575,7 @@ mod tests {
         let mut rng = Lcg::new(21);
         add_mass_tree(&mut instances, Vec3::ZERO, 0, &mut rng);
         let tree_yaw = instances[0].tint[0];
+        assert_eq!(instances.len(), 2);
         assert_eq!(instances[0].tint[0], instances[1].tint[0]);
         assert_eq!(instances[0].shape[2], tree_yaw);
         let mut other = Vec::new();
@@ -1619,20 +1584,26 @@ mod tests {
     }
 
     #[test]
-    fn near_cross_is_a_fixed_world_yaw_perpendicular_pair() {
-        // Both near cards are fixed world-yaw planes: card 0 at tree_yaw and
-        // card 1 exactly +90 degrees, independent of any camera. Far card 0
-        // orientation is decided in the shader from the CPU hysteresis flag.
+    fn conifer_cross_is_a_fixed_world_yaw_perpendicular_pair_at_all_distances() {
+        // Both cards are fixed world-yaw planes: card 0 at tree_yaw and card 1
+        // exactly +90 degrees, independent of any camera or distance. There is
+        // no far billboard, orientation change, or LOD crossfade.
         let mut rng = Lcg::new(0x77);
         for _ in 0..12 {
             let mut instances = Vec::new();
             add_mass_tree(&mut instances, Vec3::ZERO, 0, &mut rng);
+            assert_eq!(instances.len(), 2);
             let yaw0 = instances[0].shape[2];
             let yaw1 = instances[1].shape[2];
             let diff = (yaw1 - yaw0).rem_euclid(TAU);
             assert!((diff - FRAC_PI_2).abs() < 1e-4);
             assert_eq!(instances[0].tint[0], yaw0);
             assert_eq!(instances[1].tint[0], yaw0);
+            assert_eq!(instances[0].tint[1], 0.0);
+            assert_eq!(instances[1].tint[1], 1.0);
+            assert_eq!(instances[0].tint[2], 0.0);
+            assert_eq!(instances[1].tint[2], 0.0);
+            assert_eq!(instances[0].center, instances[1].center);
         }
     }
 
@@ -1665,8 +1636,9 @@ mod tests {
             let base = index % 4;
             add_mass_tree(&mut instances, Vec3::ZERO, base, &mut rng);
             assert_eq!(instances.len(), 2);
-            assert_eq!(instances[0].tint[3], base as f32);
-            assert_eq!(instances[1].tint[3], base as f32);
+            for card in &instances {
+                assert_eq!(card.tint[3], base as f32);
+            }
             if base == 3 {
                 gold_trees += 1;
             }
@@ -1675,40 +1647,14 @@ mod tests {
     }
 
     #[test]
-    fn conifer_quality_hysteresis_dissolve_and_density_scaling() {
+    fn conifer_quality_distance_and_density_scaling() {
         for quality in [
             ConiferQuality::Low,
             ConiferQuality::Medium,
             ConiferQuality::High,
         ] {
             assert!(quality.max_distance() > 0.0);
-            assert!(quality.far_enter() > quality.far_exit());
-            assert!(!conifer_far_for_distance(false, 0.0, quality));
-            assert!(conifer_far_for_distance(
-                false,
-                quality.far_enter(),
-                quality
-            ));
-            let midpoint = (quality.far_enter() + quality.far_exit()) * 0.5;
-            assert!(conifer_far_for_distance(true, midpoint, quality));
-            assert!(!conifer_far_for_distance(false, midpoint, quality));
-            assert!(!conifer_far_for_distance(true, quality.far_exit(), quality));
-            assert!(conifer_far_for_distance(
-                true,
-                quality.far_exit() + 0.01,
-                quality
-            ));
-            assert_eq!(conifer_card1_visibility(0.0, quality), 1.0);
-            assert_eq!(conifer_card1_visibility(quality.far_exit(), quality), 1.0);
-            assert_eq!(conifer_card1_visibility(quality.far_enter(), quality), 0.0);
-            assert!((conifer_card1_visibility(midpoint, quality) - 0.5).abs() < 1e-5);
         }
-        assert_eq!(ConiferQuality::Low.far_enter(), 28.0);
-        assert_eq!(ConiferQuality::Medium.far_enter(), 42.0);
-        assert_eq!(ConiferQuality::High.far_enter(), 55.0);
-        assert_eq!(ConiferQuality::Low.far_exit(), 22.0);
-        assert_eq!(ConiferQuality::Medium.far_exit(), 34.0);
-        assert_eq!(ConiferQuality::High.far_exit(), 45.0);
         assert!(ConiferQuality::Low.max_distance() < ConiferQuality::Medium.max_distance());
         assert!(ConiferQuality::Medium.max_distance() < ConiferQuality::High.max_distance());
         assert_eq!(ConiferQuality::Low.max_distance(), 98.0);
@@ -1900,7 +1846,7 @@ mod tests {
                 assert_eq!(card.shape[0], placement.width);
                 assert_eq!(card.shape[1], placement.height);
                 assert_eq!(card.tint[3], placement.variant as f32);
-                assert_eq!(card.tint[2], 0.0, "far flags start false");
+                assert_eq!(card.tint[2], 0.0, "no far-tier flag is stored");
                 assert_eq!(card.cluster[3], CONIFER_WIND_SPEED);
             }
             assert_eq!(card0.center, card1.center);

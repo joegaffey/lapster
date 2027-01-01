@@ -2497,6 +2497,9 @@ mod tests {
             assert_eq!(card0.shape[2], yaw);
             assert_eq!(card1.shape[2], yaw + std::f32::consts::FRAC_PI_2);
             assert_eq!(card0.tint[0], yaw);
+            assert_eq!(card1.tint[0], yaw);
+            assert_eq!(card0.tint[1], 0.0);
+            assert_eq!(card1.tint[1], 1.0);
             assert_eq!(card0.tint[3], variant);
             assert_eq!(card1.tint[3], variant);
             assert_eq!(card0.tint[2], 0.0);
