@@ -37,7 +37,7 @@
           #080a0d;
       }
       main {
-        width: min(860px, 100%);
+        width: min(1040px, 100%);
       }
       .eyebrow {
         color: #38bdf8;
@@ -59,7 +59,7 @@
       }
       .launch-grid {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: minmax(0, 1fr);
         align-items: stretch;
         gap: 12px;
       }
@@ -333,11 +333,28 @@
         color: #cbd5e1;
         text-align: center;
       }
+      @media (min-width: 621px) {
+        .launch-panel {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+          align-items: end;
+        }
+        .launch-panel .panel-head,
+        .launch-panel .panel-note {
+          grid-column: 1 / -1;
+        }
+        .launch-panel .car-summary {
+          grid-column: span 2;
+        }
+        .launch-panel button.primary {
+          width: 100%;
+          margin-top: 0;
+        }
+      }
       @media (max-width: 620px) {
         body {
           padding: 16px;
         }
-        .launch-grid,
         .secondary-grid {
           grid-template-columns: 1fr;
         }
