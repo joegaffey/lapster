@@ -74,9 +74,10 @@
       }
       .panel-head {
         display: flex;
-        align-items: baseline;
+        align-items: center;
         justify-content: space-between;
         gap: 10px;
+        min-width: 0;
         min-height: 24px;
       }
       .launch-panel h2 {
@@ -86,9 +87,12 @@
         letter-spacing: -0.01em;
       }
       .panel-note {
+        min-width: 0;
         margin: 0;
+        overflow: hidden;
         color: #8f9bab;
         font-size: 12px;
+        text-overflow: ellipsis;
         white-space: nowrap;
       }
       .panel-badge {
@@ -107,6 +111,7 @@
       .field {
         display: grid;
         gap: 5px;
+        min-width: 0;
       }
       .field label {
         color: #8f9bab;
@@ -132,6 +137,8 @@
       }
       .select-wrap select {
         width: 100%;
+        min-width: 0;
+        max-width: 100%;
         padding: 9px 34px 9px 10px;
         border: 1px solid #3a4350;
         border-radius: 4px;
@@ -174,7 +181,9 @@
       .car-summary {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
+        min-width: 0;
+        overflow: hidden;
         padding: 10px 12px;
         border: 1px solid #3a4350;
         border-radius: 4px;
@@ -188,30 +197,39 @@
         background: #111821;
       }
       .car-summary .car-label {
+        flex: 0 0 auto;
         color: #8f9bab;
         font-size: 10px;
         letter-spacing: 0.08em;
         text-transform: uppercase;
       }
       .car-summary strong {
+        min-width: 0;
+        overflow: hidden;
         font-size: 14px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .car-summary .car-action {
+        flex: 0 0 auto;
         margin-left: auto;
         color: #38bdf8;
         font-size: 11px;
         white-space: nowrap;
       }
       button.primary {
-        margin-top: auto;
-        padding: 11px 14px;
+        flex: 0 0 auto;
+        margin-top: 0;
+        padding: 7px 13px;
         border: 1px solid #38bdf8;
         border-radius: 4px;
         background: #38bdf8;
         color: #081018;
         font: inherit;
-        font-size: 14px;
+        font-size: 13px;
         font-weight: 700;
+        line-height: 1.2;
+        white-space: nowrap;
         cursor: pointer;
         transition: background 120ms ease, border-color 120ms ease;
       }
@@ -333,23 +351,14 @@
         color: #cbd5e1;
         text-align: center;
       }
-      @media (min-width: 621px) {
+      @media (min-width: 720px) {
         .launch-panel {
           display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+          grid-template-columns: repeat(3, minmax(0, 1fr));
           align-items: end;
         }
-        .launch-panel .panel-head,
-        .launch-panel .panel-note,
-        .launch-panel button.primary {
+        .launch-panel .panel-head {
           grid-column: 1 / -1;
-        }
-        .launch-panel .car-summary {
-          grid-column: span 2;
-        }
-        .launch-panel button.primary {
-          width: 100%;
-          margin-top: 0;
         }
       }
       @media (max-width: 620px) {
@@ -374,8 +383,9 @@
         <form class="launch-panel" id="drive-form" action="./web/drive/" aria-labelledby="drive-heading">
           <div class="panel-head">
             <h2 id="drive-heading">Drive</h2>
+            <p class="panel-note">All tracks · no AI</p>
+            <button class="primary" type="submit" aria-label="Start drive">Go</button>
           </div>
-          <p class="panel-note">All tracks · no AI</p>
           <div class="field">
             <label for="drive-category">Category</label>
             <div class="select-wrap">
@@ -408,11 +418,11 @@
               </select>
             </div>
           </div>
-          <button class="primary" type="submit">Drive</button>
         </form>
         <form class="launch-panel" id="race-form" action="./web/drive/" aria-labelledby="race-heading">
           <div class="panel-head">
             <h2 id="race-heading">Race</h2>
+            <button class="primary" id="race-submit" type="submit" aria-label="Start race">Go</button>
           </div>
           <div class="field">
             <label for="race-category">Category</label>
@@ -482,7 +492,6 @@
               </select>
             </div>
           </div>
-          <button class="primary" id="race-submit" type="submit">Race</button>
         </form>
       </section>
       <div class="secondary-grid">

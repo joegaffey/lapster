@@ -465,17 +465,91 @@ function orderKey(item: { kind: string; controlId: string | null }) {
   return item.kind === "field" ? item.controlId : item.kind;
 }
 
-function assertButtonOnOwnRow(
+function assertCompactHeaderButton(
   form: LayoutBox,
-  items: Array<LayoutBox & { kind: string }>,
+  header: {
+    head: LayoutBox;
+    title: LayoutBox;
+    button: LayoutBox;
+    note: LayoutBox | null;
+  },
 ) {
-  const button = items.find((item) => item.kind === "button");
-  if (!button) throw new Error("missing primary button");
-  const fields = items.filter((item) => item.kind !== "button");
-  const maxBottom = Math.max(...fields.map((item) => item.bottom));
-  expect(button.top).toBeGreaterThanOrEqual(maxBottom - 1);
-  expect(Math.abs(button.left - (form.left + 17))).toBeLessThanOrEqual(2);
-  expect(Math.abs(button.width - (form.width - 34))).toBeLessThanOrEqual(2);
+  expect(sharesRow(header.button, header.title)).toBe(true);
+  expect(header.button.left).toBeGreaterThanOrEqual(header.title.right - 1);
+  expect(header.button.right).toBeLessThanOrEqual(header.head.right + 1);
+  expect(header.button.left).toBeGreaterThanOrEqual(header.head.left - 1);
+  expect(header.button.width).toBeLessThan(120);
+  expect(header.button.width).toBeLessThan(form.width - 34);
+  expect(header.button.height).toBeLessThanOrEqual(40);
+  if (header.note) {
+    expect(sharesRow(header.note, header.title)).toBe(true);
+    expect(sharesRow(header.note, header.button)).toBe(true);
+    expect(header.note.left).toBeGreaterThanOrEqual(header.title.right - 1);
+    expect(header.note.right).toBeLessThanOrEqual(header.button.left + 1);
+  }
+}
+
+function assertThreeColumnLayout(
+  layout: Awaited<ReturnType<typeof readLauncherLayout>>,
+) {
+  expect(layout.overflow).toBe(false);
+  expect(layout.drive.bottom).toBeLessThanOrEqual(layout.race.top + 1);
+  expect(Math.abs(layout.drive.left - layout.race.left)).toBeLessThanOrEqual(2);
+  expect(Math.abs(layout.drive.width - layout.race.width)).toBeLessThanOrEqual(2);
+
+  for (const [form, header] of [
+    [layout.drive, layout.driveHeader],
+    [layout.race, layout.raceHeader],
+  ] as const) {
+    expect(header.head.left).toBeGreaterThanOrEqual(form.left);
+    expect(header.head.right).toBeLessThanOrEqual(form.right);
+    expect(header.head.width).toBeGreaterThanOrEqual(form.width - 40);
+    assertCompactHeaderButton(form, header);
+  }
+
+  expect(layout.driveItems.map(orderKey)).toEqual([
+    "drive-category",
+    "car",
+    "drive-track",
+  ]);
+  expect(layout.raceItems.map(orderKey)).toEqual([
+    "race-category",
+    "car",
+    "race-track",
+    "race-laps",
+    "race-ai",
+    "race-opponents",
+  ]);
+
+  const driveRow = layout.driveItems;
+  const raceRow1 = layout.raceItems.slice(0, 3);
+  const raceRow2 = layout.raceItems.slice(3, 6);
+  for (const row of [driveRow, raceRow1, raceRow2]) {
+    expect(row).toHaveLength(3);
+    expect(countPairs(row, sideBySide)).toBe(3);
+    for (const item of row) {
+      expect(Math.abs(item.width - row[0].width)).toBeLessThanOrEqual(2);
+    }
+  }
+
+  // Shared fields align in the same three columns across both cards.
+  for (const index of [0, 1, 2]) {
+    expect(
+      Math.abs(driveRow[index].left - raceRow1[index].left),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(driveRow[index].width - raceRow1[index].width),
+    ).toBeLessThanOrEqual(2);
+    // Race row 2 sits in the same columns as row 1.
+    expect(
+      Math.abs(raceRow2[index].left - raceRow1[index].left),
+    ).toBeLessThanOrEqual(2);
+    expect(
+      Math.abs(raceRow2[index].width - raceRow1[index].width),
+    ).toBeLessThanOrEqual(2);
+  }
+  const raceRow1Bottom = Math.max(...raceRow1.map((item) => item.bottom));
+  expect(raceRow2[0].top).toBeGreaterThanOrEqual(raceRow1Bottom - 1);
 }
 
 async function readLauncherLayout(page: import("@playwright/test").Page) {
@@ -494,9 +568,7 @@ async function readLauncherLayout(page: import("@playwright/test").Page) {
     const driveForm = document.querySelector("#drive-form")!;
     const raceForm = document.querySelector("#race-form")!;
     const collect = (form: Element) =>
-      Array.from(
-        form.querySelectorAll(".field, .car-summary, button.primary"),
-      ).map((el) => {
+      Array.from(form.querySelectorAll(".field, .car-summary")).map((el) => {
         const r = el.getBoundingClientRect();
         const control = el.querySelector("select");
         return {
@@ -506,19 +578,27 @@ async function readLauncherLayout(page: import("@playwright/test").Page) {
           bottom: r.bottom,
           width: r.width,
           height: r.height,
-          kind: el.matches("button.primary")
-            ? "button"
-            : el.matches(".car-summary")
-              ? "car"
-              : "field",
+          kind: el.matches(".car-summary") ? "car" : "field",
           controlId: control?.id ?? null,
         };
       });
+    const readHeader = (form: Element) => {
+      const head = form.querySelector(".panel-head")!;
+      const title = head.querySelector("h2")!;
+      const button = head.querySelector("button.primary")!;
+      const note = head.querySelector(".panel-note");
+      return {
+        head: toRect(head),
+        title: toRect(title),
+        button: toRect(button),
+        note: note ? toRect(note) : null,
+      };
+    };
     return {
       drive: toRect(driveForm),
       race: toRect(raceForm),
-      driveHead: toRect(driveForm.querySelector(".panel-head")!),
-      raceHead: toRect(raceForm.querySelector(".panel-head")!),
+      driveHeader: readHeader(driveForm),
+      raceHeader: readHeader(raceForm),
       driveItems: collect(driveForm),
       raceItems: collect(raceForm),
       overflow:
@@ -528,82 +608,12 @@ async function readLauncherLayout(page: import("@playwright/test").Page) {
   });
 }
 
-test("launcher stacks cards vertically and uses horizontal space on wide screens", async ({
+test("launcher stacks cards vertically and uses three-column rows on wide screens", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
-
-  const layout = await readLauncherLayout(page);
-  expect(layout.overflow).toBe(false);
-
-  // Cards are stacked vertically: Drive entirely above Race, aligned and equal width.
-  expect(layout.drive.bottom).toBeLessThanOrEqual(layout.race.top + 1);
-  expect(Math.abs(layout.drive.left - layout.race.left)).toBeLessThanOrEqual(2);
-  expect(Math.abs(layout.drive.width - layout.race.width)).toBeLessThanOrEqual(2);
-
-  // Card headings span the full card width.
-  for (const [head, form] of [
-    [layout.driveHead, layout.drive],
-    [layout.raceHead, layout.race],
-  ]) {
-    expect(head.left).toBeGreaterThanOrEqual(form.left);
-    expect(head.right).toBeLessThanOrEqual(form.right);
-    expect(head.width).toBeGreaterThanOrEqual(form.width - 40);
-  }
-
-  // Primary buttons sit on their own full-width row below all fields.
-  assertButtonOnOwnRow(layout.drive, layout.driveItems);
-  assertButtonOnOwnRow(layout.race, layout.raceItems);
-
-  // Shared field order: Category, Car summary, Track, then button (Drive)
-  // or Race-specific fields followed by the button (Race).
-  expect(layout.driveItems.map(orderKey)).toEqual([
-    "drive-category",
-    "car",
-    "drive-track",
-    "button",
-  ]);
-  expect(layout.raceItems.map(orderKey)).toEqual([
-    "race-category",
-    "car",
-    "race-track",
-    "race-laps",
-    "race-ai",
-    "race-opponents",
-    "button",
-  ]);
-
-  // Shared Category, Car summary, and Track align in the same columns in both cards.
-  for (const index of [0, 1, 2]) {
-    const driveItem = layout.driveItems[index];
-    const raceItem = layout.raceItems[index];
-    expect(Math.abs(driveItem.left - raceItem.left)).toBeLessThanOrEqual(2);
-    expect(Math.abs(driveItem.width - raceItem.width)).toBeLessThanOrEqual(2);
-  }
-
-  // Drive fields and car summary share a row instead of one long stack.
-  const driveRowItems = layout.driveItems.filter(
-    (item) => item.kind !== "button",
-  );
-  const driveSideBySide = countPairs(driveRowItems, sideBySide);
-  expect(driveSideBySide).toBeGreaterThanOrEqual(3);
-
-  // Race uses multiple columns and multiple rows above the button row.
-  const raceRowItems = layout.raceItems.filter(
-    (item) => item.kind !== "button",
-  );
-  const raceSideBySide = countPairs(raceRowItems, sideBySide);
-  expect(raceSideBySide).toBeGreaterThanOrEqual(2);
-  const raceStackedPairs = countPairs(
-    raceRowItems,
-    (a, b) => a.bottom <= b.top + 1 || b.bottom <= a.top + 1,
-  );
-  expect(raceStackedPairs).toBeGreaterThanOrEqual(1);
-  const raceColumns = new Set(
-    raceRowItems.map((item) => Math.round(item.left)),
-  );
-  expect(raceColumns.size).toBeGreaterThanOrEqual(3);
+  assertThreeColumnLayout(await readLauncherLayout(page));
 });
 
 test("launcher keeps the single-column mobile layout on narrow screens", async ({
@@ -618,11 +628,11 @@ test("launcher keeps the single-column mobile layout on narrow screens", async (
   expect(Math.abs(layout.drive.left - layout.race.left)).toBeLessThanOrEqual(2);
   expect(Math.abs(layout.drive.width - layout.race.width)).toBeLessThanOrEqual(2);
 
-  for (const [form, items] of [
-    [layout.drive, layout.driveItems],
-    [layout.race, layout.raceItems],
+  for (const [form, items, header] of [
+    [layout.drive, layout.driveItems, layout.driveHeader],
+    [layout.race, layout.raceItems, layout.raceHeader],
   ] as const) {
-    // Each field, car summary, and button is full-width and in one column.
+    // Each field and car summary is full-width and in one column.
     for (const item of items) {
       expect(Math.abs(item.left - (form.left + 17))).toBeLessThanOrEqual(2);
       expect(Math.abs(item.width - (form.width - 34))).toBeLessThanOrEqual(2);
@@ -633,24 +643,22 @@ test("launcher keeps the single-column mobile layout on narrow screens", async (
     }
     // No item sits side by side with another.
     expect(countPairs([...items], sideBySide)).toBe(0);
+    // Go button stays compact on the title line, above the fields.
+    assertCompactHeaderButton(form, header);
+    expect(header.button.bottom).toBeLessThanOrEqual(items[0].top + 1);
+    expect(header.button.width).toBeLessThan(form.width - 34);
   }
-  assertButtonOnOwnRow(layout.drive, layout.driveItems);
-  assertButtonOnOwnRow(layout.race, layout.raceItems);
 });
 
-test("launcher stacks vertically without overflow on tablet widths", async ({
+test("launcher stacks vertically with three-column rows on tablet widths", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
   await page.goto("/");
+  assertThreeColumnLayout(await readLauncherLayout(page));
 
-  const layout = await readLauncherLayout(page);
-  expect(layout.overflow).toBe(false);
-  expect(layout.drive.bottom).toBeLessThanOrEqual(layout.race.top + 1);
-  expect(Math.abs(layout.drive.left - layout.race.left)).toBeLessThanOrEqual(2);
-  expect(Math.abs(layout.drive.width - layout.race.width)).toBeLessThanOrEqual(2);
-  assertButtonOnOwnRow(layout.drive, layout.driveItems);
-  assertButtonOnOwnRow(layout.race, layout.raceItems);
+  await page.setViewportSize({ width: 720, height: 1024 });
+  assertThreeColumnLayout(await readLauncherLayout(page));
 });
 
 test("garage lists the drift car for the drift category", async ({ page }) => {
