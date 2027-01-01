@@ -54,10 +54,10 @@ imply manufacturer affiliation.
 - Category: `road`
 - Differential manifest hint: `0.35` (LSD)
 - Drivetrain layout: `rear` (RWD)
-- SHA-256: `3814136c73145e8a005bc0c4676473f5bf43f881555ce675d5ea351561d32d29`
-- Byte size: 2,797,812 bytes.
+- SHA-256: `5424b1d0b445cad1ac2e32c9a5bcfcf47e2df596755e26de6a64e9e7ce42b803`
+- Byte size: 7,107,600 bytes.
 - Schema: 4
-- 31,273 vertices, 30,723 triangles, 8 materials, 1 texture, 11 draw calls.
+- 31,273 vertices, 30,723 triangles, 8 materials, 2 textures, 11 draw calls.
 - Body, separate `body_lights` mesh (static `REARBUMPER_mm_lights` and
   `FRONTBUMPER_mm_lights`, using `imported_lights` with the baked source lights
   atlas and preserved UVs), separate `body_lens`/`body_lens_2` meshes

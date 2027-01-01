@@ -29,17 +29,20 @@ and this file before continuing. Detailed history is archived in
   `body_lens`, while Clio taillights/`TAILLIGHT_LENS_BOOT` stay in textured
   `body_lens` and `_mm_lights` headlight lenses stay in `body_lens`. Clio pack
   re-baked; scoped tests pass; garage render verified light headlights.
-- Fixed incorrect tyre/tread texture orientation on the new imported road
-  cars: the GLB importer now selects the source `texCoord` set, applies
-  `KHR_texture_transform`, honours sampler wrap modes in vertex-colour
-  sampling, and groups body primitives by source image rather than dimensions.
-  Textured wheel import now builds a single wheel atlas covering the distinct
-  wheel source images (Clio 4, Mercedes 3, Shelby 3, S2000 4, Lotus 4) with
-  per-tile repeat/clamp/mirror remapping instead of applying only the first
-  wheel texture, plus synthetic regression tests for transform/texCoord/wrap
-  and the wheel atlas. Re-baked Clio Cup, Mercedes, S2000, and Lotus packs
-  (Shelby bytes unchanged); scoped asset/compiler/track-pack tests and
-  all-targets clippy pass. No contract or renderer change.
+- Fixed incorrect tyre/tread texture orientation and missing wheel detail on the
+  new imported road cars: the GLB importer now selects the source `texCoord`
+  set, applies `KHR_texture_transform`, honours sampler wrap modes in
+  vertex-colour sampling, groups body primitives by source image, and builds a
+  single wheel atlas covering the distinct wheel source images (Clio 4,
+  Mercedes 3, Shelby 3, S2000 4, Lotus 4) with per-tile repeat/clamp/mirror
+  remapping. The wheel atlas is emitted even for no-`--textures` bakes, keeping
+  the body merged/vertex-painted while restoring rim/tyre/rotor textures;
+  opaque wheel materials force source alpha to 255 (masked materials keep
+  alpha). Added synthetic transform/texCoord/wrap, atlas, no-texture wheel
+  attachment, and opaque-alpha coverage. Re-baked all five new-car packs and
+  verified local wheel close-ups (Clio Michelin sidewall/tread/rotor, Mercedes,
+  S2000, Lotus, Shelby); scoped asset/compiler/track-pack tests and all-targets
+  clippy pass. No contract or renderer change.
 - Added `web/vite.config.ts` and `npm --prefix web run dev` for the LAN Vite
   dev preview on `0.0.0.0:3004` (dev-only; live viewer `main.ts` and
   `physics-worker.ts`, no-cache self-unregistering `/web/sw.js` stub, repo-root

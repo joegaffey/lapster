@@ -53,10 +53,10 @@ Lapster does not imply manufacturer affiliation.
 - Category: `road`
 - Differential manifest hint: `0.60` (LSD)
 - Drivetrain layout: `front` (FWD)
-- SHA-256: `400b374f9ec975b9b654eebc013a334bc2932ab62787bf7637039097528f1871`
-- Byte size: 3,957,988 bytes.
+- SHA-256: `d26ec921703ae82de3eab0426f7bca69d5095436ca8fa67a550b27023e882798`
+- Byte size: 8,218,244 bytes.
 - Schema: 4
-- 33,895 vertices, 30,389 triangles, 9 materials, 2 textures, 12 draw calls.
+- 33,895 vertices, 30,389 triangles, 9 materials, 3 textures, 12 draw calls.
 - Body, separate `body_lights` mesh (static non-lens `_mm_lights` nodes on the
   baked lights atlas), separate `body_lens`/`body_lens_2`/`body_lens_3` meshes
   (textured `_mm_windows` lens cluster including the `TAILLIGHT_LENS_BOOT`

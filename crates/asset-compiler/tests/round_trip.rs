@@ -739,7 +739,10 @@ fn glb_car_bake_embeds_shared_steering_wheel() {
         "source wheel materials must not be added as unused pack materials"
     );
     assert!(
-        visual.textures.is_empty(),
+        visual.textures.iter().enumerate().all(|(index, _)| visual
+            .materials
+            .iter()
+            .any(|material| material.base_color_texture == Some(index as u32))),
         "the bump-only leather image must not be imported as an unused texture"
     );
 
@@ -1412,6 +1415,79 @@ fn fixture_packs_route_lens_and_non_lens_lights_to_separate_meshes() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn road_fixture_packs_use_textured_wheel_atlas_with_vertex_body() {
+    for car in [
+        "mercedes-190e-evo2",
+        "shelby-gt500",
+        "honda-s2000-gt",
+        "renault-clio-cup",
+        "lotus-3-eleven",
+    ] {
+        let path = fixture_dir(&format!("fixtures/cars/{car}/{car}.sima"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{car}: {error}"));
+        let pack = Pack::from_bytes(&bytes).unwrap_or_else(|error| panic!("{car}: {error}"));
+        let visual = pack.car_visual_owned().expect("car visual");
+
+        let body_indices: Vec<usize> = visual
+            .meshes
+            .iter()
+            .enumerate()
+            .filter(|(_, mesh)| mesh.name == "body")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(
+            body_indices.len(),
+            1,
+            "{car} must keep exactly one merged body mesh"
+        );
+        let body_index = body_indices[0];
+        let body_material = &visual.materials[visual.meshes[body_index].material as usize];
+        assert_eq!(body_material.name, "imported_body");
+        assert!(
+            body_material.base_color_texture.is_none(),
+            "{car} body must stay vertex-coloured with no base-colour texture"
+        );
+
+        let wheel_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "wheel_FL")
+            .unwrap_or_else(|| panic!("{car} wheel_FL mesh"));
+        let wheel_material = &visual.materials[visual.meshes[wheel_index].material as usize];
+        assert_eq!(wheel_material.name, "imported_wheel");
+        let texture_index = wheel_material
+            .base_color_texture
+            .unwrap_or_else(|| panic!("{car} imported_wheel must carry the wheel atlas"));
+        let atlas = visual
+            .textures
+            .get(texture_index as usize)
+            .unwrap_or_else(|| panic!("{car} wheel atlas texture index"));
+        assert!(
+            atlas.name.starts_with("wheel_atlas_"),
+            "{car} imported_wheel must reference the wheel atlas, got {}",
+            atlas.name
+        );
+        assert!(
+            atlas
+                .rgba8
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255),
+            "{car} opaque wheel atlas must not contain low source alpha"
+        );
+        let wheel = &visual.mesh_buffers[wheel_index];
+        assert!(
+            wheel
+                .uvs
+                .iter()
+                .all(|uv| uv.iter().all(|value| *value >= 0.0 && *value <= 1.0)),
+            "{car} wheel UVs must be remapped inside the wheel atlas"
+        );
     }
 }
 

@@ -44,18 +44,19 @@ not imply manufacturer affiliation.
 - `mercedes-190e-evo2.sima`: baked pack used by the road fixture.
 - Source archive GLB has embedded textures; the fixture bakes without
   `--textures` to keep the vertex-painted body recolorable, while the
-  `_mm_lights` source atlas is still baked as a real texture shared by
-  `body_lights` and `body_lens`.
+  `_mm_lights` source atlas is baked as a real texture shared by
+  `body_lights` and `body_lens` and the wheel rim/tyre/rotor/misc source
+  images are baked into a shared `wheel_atlas` texture on `imported_wheel`.
 
 ## Pack
 
 - ID: `mercedes-190e-evo2`
 - Category: `road`
 - Differential manifest hint: `0.25` (LSD)
-- SHA-256: `f18bc54a35526c3c4123c82c8a050d133dcad83a2beb88c079742c3e8ed7e588`
-- Byte size: 3,226,724 bytes.
+- SHA-256: `7c2bb463e0c178e506517d5951f20344abff33ed6b7dd33eee05bdaa79b8c63d`
+- Byte size: 7,265,332 bytes.
 - Schema: 4
-- 39,922 vertices, 38,133 triangles, 8 materials, 1 texture, 11 draw calls.
+- 39,922 vertices, 38,133 triangles, 8 materials, 2 textures, 11 draw calls.
 - Body, separate `body_lights` mesh (static non-lens `HOOD_mm_lights`, using
   `imported_lights` with the baked source lights atlas and preserved UVs),
   separate `body_lens`/`body_lens_2` meshes (textured lens source `_mm_lights`

@@ -59,10 +59,10 @@ does not imply manufacturer affiliation.
 - ID: `shelby-gt500`
 - Category: `road`
 - Differential manifest hint: `0.35` (LSD)
-- SHA-256: `ca4a0495716ad2ef65f2a51b2deaa6ddfe02e2d00dc01ec7d94c5a53edf381f7`
-- Byte size: 2,763,932 bytes.
+- SHA-256: `25f1c3ee7012821456ea92aa5d062c576f77463b51673dc487542a51fb6c10e5`
+- Byte size: 4,403,000 bytes.
 - Schema: 4
-- 31,055 vertices, 28,713 triangles, 7 materials, 1 texture, 10 draw calls.
+- 31,055 vertices, 28,713 triangles, 7 materials, 2 textures, 10 draw calls.
 - Body, separate `body_lens`/`body_lens_2` meshes (textured lens source
   `_mm_lights` nodes plus `BODY_mm_lights` main cluster geometry on
   `imported_lens` with the baked source lights atlas and preserved UVs, plus

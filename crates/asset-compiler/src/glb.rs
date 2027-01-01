@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::image::Format;
+use gltf::material::AlphaMode;
 use gltf::texture::WrappingMode;
 use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
@@ -124,6 +125,9 @@ struct WheelUvSource {
     image: usize,
     wrap_s: WrappingMode,
     wrap_t: WrappingMode,
+    /// Opaque source materials ignore any low alpha embedded in the texture
+    /// RGBA so the renderer's alpha cutoff does not discard wheel pixels.
+    opaque: bool,
 }
 
 const WHEEL_TILE_MAX_DIM: u32 = 512;
@@ -298,10 +302,12 @@ impl WheelMeshData {
             None,
         )?;
         let end = self.mesh.positions.len();
+        let opaque = primitive.material().alpha_mode() == AlphaMode::Opaque;
         let source = mapping.image.map(|image| WheelUvSource {
             image,
             wrap_s: mapping.wrap_s,
             wrap_t: mapping.wrap_t,
+            opaque,
         });
         for index in start..end {
             self.uv_sources.push(source);
@@ -1001,7 +1007,7 @@ pub fn import_car_with_textures_scaled(
         meshes.push(mesh_ref(&name, &group.mesh, material));
         mesh_buffers.push(group.mesh);
     }
-    let wheel_texture = prepare_wheel_texture(&mut wheels, &images, use_textures, &mut textures)?;
+    let wheel_texture = prepare_wheel_texture(&mut wheels, &images, &mut textures)?;
     let wheel_material = materials.len() as u16;
     let glass_material = wheel_material + 1;
     let dashboard_material = glass_material + 1;
@@ -1215,14 +1221,13 @@ pub fn import_car_with_textures_scaled(
     if removed_logos > 0 {
         warnings.push(format!("removed {removed_logos} logo node(s)"));
     }
-    if use_textures {
-        if body_texture_found {
-            warnings.push("imported body base-colour texture".to_string());
-        }
-        if wheel_texture.is_some() {
-            warnings.push("imported wheel base-colour texture".to_string());
-        }
-    } else {
+    if use_textures && body_texture_found {
+        warnings.push("imported body base-colour texture".to_string());
+    }
+    if wheel_texture.is_some() {
+        warnings.push("imported wheel base-colour texture".to_string());
+    }
+    if !use_textures {
         warnings.push("baked source materials and palette texture into vertex colours".to_string());
     }
     warnings.push("glass split into a semi-transparent mesh".to_string());
@@ -1524,12 +1529,8 @@ fn import_texture(
 fn prepare_wheel_texture(
     wheels: &mut [WheelImport],
     images: &[gltf::image::Data],
-    use_textures: bool,
     textures: &mut Vec<TextureRef>,
 ) -> Result<Option<u32>> {
-    if !use_textures {
-        return Ok(None);
-    }
     let mut specs: Vec<WheelTileSpec> = Vec::new();
     for wheel in wheels.iter() {
         let data = &wheel.data;
@@ -1653,6 +1654,11 @@ fn prepare_wheel_texture(
                 plan.base_height,
                 FilterType::Lanczos3,
             );
+        }
+        if plan.key.opaque {
+            for pixel in tile.pixels_mut() {
+                pixel.0[3] = 255;
+            }
         }
         let inner_width = plan.inner_width();
         let inner_height = plan.inner_height();
@@ -3667,7 +3673,7 @@ mod texture_mapping_tests {
         [color[0], color[1], color[2], 255]
     }
 
-    fn sample_atlas(texture: &TextureRef, uv: [f32; 2]) -> [u8; 3] {
+    fn sample_atlas_rgba(texture: &TextureRef, uv: [f32; 2]) -> [u8; 4] {
         let x =
             ((uv[0].clamp(0.0, 0.999_999) * texture.width as f32) as u32).min(texture.width - 1);
         let y =
@@ -3677,7 +3683,13 @@ mod texture_mapping_tests {
             texture.rgba8[offset],
             texture.rgba8[offset + 1],
             texture.rgba8[offset + 2],
+            texture.rgba8[offset + 3],
         ]
+    }
+
+    fn sample_atlas(texture: &TextureRef, uv: [f32; 2]) -> [u8; 3] {
+        let rgba = sample_atlas_rgba(texture, uv);
+        [rgba[0], rgba[1], rgba[2]]
     }
 
     fn synthetic_texture_mapping_glb() -> Vec<u8> {
@@ -3788,18 +3800,20 @@ mod texture_mapping_tests {
         let tyre_uvs = builder.add_uvs(&[[-0.25, 0.5], [0.375, 0.5], [0.625, 0.5]]);
         let misc_uvs = builder.add_uvs(&[[0.5, 0.5], [0.5, 0.5], [0.5, 0.5]]);
 
-        let mut rim = image::RgbaImage::from_pixel(4, 4, image::Rgba(color_pixel([0, 0, 0])));
+        // Opaque wheel materials ignore low source alpha; a genuinely cutout
+        // (MASK) material keeps its source alpha.
+        let mut rim = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 40]));
         let rim_colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
         for y in 0..4 {
             for (x, color) in rim_colors.iter().enumerate() {
-                rim.put_pixel(x as u32, y, image::Rgba(color_pixel(*color)));
+                rim.put_pixel(x as u32, y, image::Rgba([color[0], color[1], color[2], 40]));
             }
         }
-        let mut tyre = image::RgbaImage::from_pixel(4, 4, image::Rgba(color_pixel([0, 0, 0])));
+        let mut tyre = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 96]));
         let tyre_colors = [[255, 255, 0], [255, 0, 255], [0, 255, 255], [255, 255, 255]];
         for y in 0..4 {
             for (x, color) in tyre_colors.iter().enumerate() {
-                tyre.put_pixel(x as u32, y, image::Rgba(color_pixel(*color)));
+                tyre.put_pixel(x as u32, y, image::Rgba([color[0], color[1], color[2], 96]));
             }
         }
         let rim_view = builder.add_image(&rim);
@@ -3873,6 +3887,7 @@ mod texture_mapping_tests {
                 },
                 {
                     "name": "wheel_tyre",
+                    "alphaMode": "MASK",
                     "pbrMetallicRoughness": {
                         "baseColorTexture": { "index": 1 },
                     },
@@ -3971,6 +3986,118 @@ mod texture_mapping_tests {
             for (actual, expected) in wheel.colors[index].iter().zip([0.2, 0.4, 0.6]) {
                 assert!((actual - expected).abs() < 1e-6);
             }
+        }
+    }
+
+    #[test]
+    fn wheel_texture_atlas_is_baked_without_body_textures() {
+        let glb = synthetic_wheel_atlas_glb();
+        let dir = std::env::temp_dir().join(format!(
+            "lapster-wheel-atlas-no-textures-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("synthetic-wheel-atlas.glb");
+        std::fs::write(&path, &glb).expect("write GLB");
+        let imported = import_car_with_textures(&path, false).expect("import synthetic car");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+        let visual = imported.visual;
+
+        assert_eq!(visual.textures.len(), 1);
+        let body_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body")
+            .expect("body mesh");
+        let body = &visual.mesh_buffers[body_index];
+        let body_material = &visual.materials[visual.meshes[body_index].material as usize];
+        assert_eq!(body_material.name, "imported_body");
+        assert!(
+            body_material.base_color_texture.is_none(),
+            "no-texture body must stay vertex-coloured"
+        );
+        assert!(
+            body.colors
+                .iter()
+                .any(|color| color[0] > 0.9 && color[1] < 0.1),
+            "body must keep sampled source vertex colours"
+        );
+        assert_eq!(
+            visual
+                .meshes
+                .iter()
+                .filter(|mesh| mesh.name == "body")
+                .count(),
+            1,
+            "no-texture body must remain one merged mesh"
+        );
+
+        let wheel_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "wheel_FL")
+            .expect("wheel_FL mesh");
+        let wheel = &visual.mesh_buffers[wheel_index];
+        let wheel_material = &visual.materials[visual.meshes[wheel_index].material as usize];
+        assert_eq!(wheel_material.name, "imported_wheel");
+        assert_eq!(
+            wheel_material.base_color_texture,
+            Some(0),
+            "no-texture bake must still attach the wheel atlas to imported_wheel"
+        );
+        let atlas = &visual.textures[0];
+        let rim_expected = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+        for (index, expected) in rim_expected.iter().enumerate() {
+            assert_eq!(
+                sample_atlas(atlas, wheel.uvs[index]),
+                *expected,
+                "rim vertex {index} must sample its remapped wheel atlas tile"
+            );
+        }
+        let tyre_expected = [[255, 255, 0], [255, 0, 255], [0, 255, 255]];
+        for (index, expected) in tyre_expected.iter().enumerate() {
+            assert_eq!(
+                sample_atlas(atlas, wheel.uvs[3 + index]),
+                *expected,
+                "tyre vertex {index} must sample its remapped wheel atlas tile"
+            );
+        }
+    }
+
+    #[test]
+    fn wheel_atlas_forces_opaque_source_alpha_and_preserves_mask_alpha() {
+        let glb = synthetic_wheel_atlas_glb();
+        let dir =
+            std::env::temp_dir().join(format!("lapster-wheel-atlas-alpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("synthetic-wheel-atlas.glb");
+        std::fs::write(&path, &glb).expect("write GLB");
+        let imported = import_car_with_textures(&path, false).expect("import synthetic car");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+        let visual = imported.visual;
+        let wheel_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "wheel_FL")
+            .expect("wheel_FL mesh");
+        let wheel = &visual.mesh_buffers[wheel_index];
+        let atlas = &visual.textures[0];
+
+        for uv in &wheel.uvs[0..3] {
+            assert_eq!(
+                sample_atlas_rgba(atlas, *uv)[3],
+                255,
+                "opaque wheel material must force source alpha to 255"
+            );
+        }
+        for uv in &wheel.uvs[3..6] {
+            assert_eq!(
+                sample_atlas_rgba(atlas, *uv)[3],
+                96,
+                "masked/cutout wheel material must keep its source alpha"
+            );
         }
     }
 }

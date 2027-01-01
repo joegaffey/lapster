@@ -49,10 +49,10 @@ imply manufacturer affiliation.
 - ID: `honda-s2000-gt`
 - Category: `road`
 - Differential manifest hint: `0.50` (LSD)
-- SHA-256: `87b9f1126b418f7639500400e7039af469c7464994a6e7cf40babc7a47de6b22`
-- Byte size: 3,648,692 bytes.
+- SHA-256: `b87d35599de746a9e3f93c3a56c7a209a4bea00f2816d389f8987ca76ecab8de`
+- Byte size: 7,659,216 bytes.
 - Schema: 4
-- 46,333 vertices, 46,415 triangles, 8 materials, 1 texture, 11 draw calls.
+- 46,333 vertices, 46,415 triangles, 8 materials, 2 textures, 11 draw calls.
 - Body, separate `body_lights` mesh (static non-lens `CHASSIS_mm_lights` and
   `BOOT_mm_lights`, using the `imported_lights` material with the baked source
   lights atlas and preserved UVs), separate `body_lens`/`body_lens_2` meshes
