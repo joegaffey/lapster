@@ -10,7 +10,7 @@ import {
   samplePlaybackRate,
   sampleSourcePaths,
 } from "../src/audio/sample-engine-audio.ts";
-import { DEFAULT_AUDIO_TUNING } from "../src/audio/engine-sim-audio.ts";
+import { DEFAULT_AUDIO_TUNING } from "../src/audio/audio-tuning.ts";
 import {
   DEFAULT_SURFACE_TUNING,
   ROAD_NOISE_GAIN_SCALE,

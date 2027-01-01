@@ -1,34 +1,12 @@
 import { APP_VERSION } from "../version.generated.ts";
 import { EngineSim } from "./engine-sim/engine-sim.js";
-import {
-  DEFAULT_SURFACE_TUNING,
-  SurfaceAudio,
-  type SurfaceTireWheel,
-  type SurfaceTuning,
-} from "./surface-audio.ts";
+import { DEFAULT_AUDIO_TUNING, type AudioTuning } from "./audio-tuning.ts";
+import { SurfaceAudio, type SurfaceTireWheel } from "./surface-audio.ts";
+
+export { DEFAULT_AUDIO_TUNING } from "./audio-tuning.ts";
+export type { AudioTuning } from "./audio-tuning.ts";
 
 export type AudioStatus = "off" | "starting" | "running" | "error";
-
-export interface AudioTuning extends SurfaceTuning {
-  masterGain: number;
-  transmissionMix: number;
-  rpmTau: number;
-  loadAttack: number;
-  loadRelease: number;
-  maxRpmSlew: number;
-  maxAudioRpm: number;
-}
-
-export const DEFAULT_AUDIO_TUNING: AudioTuning = {
-  ...DEFAULT_SURFACE_TUNING,
-  masterGain: 0.45,
-  transmissionMix: 0,
-  rpmTau: 0.06,
-  loadAttack: 0.04,
-  loadRelease: 0.32,
-  maxRpmSlew: 12_000,
-  maxAudioRpm: 9_000,
-};
 
 export type TireAudioWheel = SurfaceTireWheel;
 
