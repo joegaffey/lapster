@@ -92,16 +92,41 @@ test.describe("drive app menu", () => {
     const menu = page.locator("#app-menu");
     await expect(menu).toBeVisible();
 
+    // Count immediate flat renders driven by camera clicks while the menu is
+    // open, without changing production behavior.
+    const patched = await page.evaluate(() => {
+      const viewer = (window as any).__driveViewer;
+      const stats = { calls: 0 };
+      const target = window as any;
+      target.__cameraRenderStats = stats;
+      const original = viewer.render_current;
+      if (typeof original !== "function") {
+        return false;
+      }
+      viewer.render_current = () => {
+        stats.calls += 1;
+        return original.apply(viewer, []);
+      };
+      return viewer.render_current !== original;
+    });
+    expect(patched).toBe(true);
+    const renderCalls = () =>
+      page.evaluate(() => (window as any).__cameraRenderStats.calls as number);
+    expect(await renderCalls()).toBe(0);
+
     const expected: Array<[string, string]> = [
       ["Bonnet", "bonnet"],
       ["Cockpit", "cockpit"],
       ["Isometric", "isometric"],
       ["Chase", "chase"],
     ];
+    let clicks = 0;
     for (const [label, mode] of expected) {
       await camera.click();
+      clicks += 1;
       await expect(camera).toHaveText(`Camera: ${label}`);
       await expect(menu).toBeVisible();
+      await expect.poll(renderCalls).toBe(clicks);
       expect(
         await page.evaluate(
           () => JSON.parse((window as any).__driveViewer.telemetry()).cameraMode,

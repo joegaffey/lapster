@@ -886,6 +886,15 @@ function setCameraMode(mode: CameraMode) {
   if (mode === "chase" || mode === "isometric") {
     setBodyVisible(true);
   }
+  if (gamePaused || appMenuController?.isOpen()) {
+    try {
+      // The flat loop skips rendering while the menu pauses the race, so draw
+      // one frame now to show the new camera immediately behind the dialog.
+      window.__driveViewer?.render_current?.();
+    } catch (error) {
+      console.warn("camera preview render failed", error);
+    }
+  }
 }
 
 function toggleCameraMode() {
