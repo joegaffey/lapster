@@ -8,6 +8,7 @@ import {
   bayFromQuery,
   carsInCategory,
   categoryFromQuery,
+  findCar,
   findCarInCategory,
   isCarCategory,
   loadSelectedBay,
@@ -122,7 +123,8 @@ test("catalog filters by category in CAR_OPTIONS order", () => {
   assert.equal(findCarInCategory("mazda-rx7", "gp67"), null);
   const skort = findCarInCategory("skort", "road");
   assert.equal(skort?.name, "Skort");
-  assert.equal(skort?.paintable, undefined);
+  assert.equal(skort?.paintable, true);
+  assert.equal(skort?.defaultPaint, 8);
   assert.equal(findCarInCategory("skort", "gp67"), null);
   assert.equal(
     findCarInCategory("mazda-rx7-drift", "drift")?.name,
@@ -136,13 +138,14 @@ test("catalog filters by category in CAR_OPTIONS order", () => {
   );
 });
 
-test("drift RX-7 is paintable with the orange default", () => {
+test("drift RX-7 is paintable with default paint 1", () => {
   const drift = findCarInCategory("mazda-rx7-drift", "drift");
   assert.equal(drift?.paintable, true);
-  assert.equal(drift?.defaultPaint, 4);
+  assert.equal(drift?.defaultPaint, 1);
 
   const stock = findCarInCategory("mazda-rx7", "road");
-  assert.equal(stock?.paintable, undefined);
+  assert.equal(stock?.paintable, true);
+  assert.equal(stock?.defaultPaint, 0);
 
   const mercedes = findCarInCategory("mercedes-190e-evo2", "road");
   assert.equal(mercedes?.name, "Mercedes-Benz 190E 2.5-16 Evolution II");
@@ -150,20 +153,44 @@ test("drift RX-7 is paintable with the orange default", () => {
   assert.equal(mercedes?.defaultPaint, 0);
 });
 
+test("all nine recolorable cars have distinct non-white default paints", () => {
+  const expected = [
+    ["mazda-rx7", 0],
+    ["mazda-rx7-drift", 1],
+    ["sc-deckard-conejo", 7],
+    ["skort", 8],
+    ["mercedes-190e-evo2", 0],
+    ["shelby-gt500", 0],
+    ["honda-s2000-gt", 0],
+    ["renault-clio-cup", 1],
+    ["lotus-3-eleven", 0],
+  ] as const;
+  for (const [id, paint] of expected) {
+    const car = findCar(id);
+    assert.ok(car, `missing ${id}`);
+    assert.equal(car.paintable, true, `${id} paintable`);
+    assert.equal(car.defaultPaint, paint, `${id} defaultPaint`);
+  }
+  for (const car of carsInCategory("gp67")) {
+    assert.equal(car.paintable, undefined);
+    assert.equal(car.defaultPaint, undefined);
+  }
+});
+
 test("new road cars are paintable with engine profiles", () => {
   const expected = [
-    ["shelby-gt500", "1967 Shelby GT500", "v8cross"],
-    ["honda-s2000-gt", "2009 Honda S2000 GT", "i4"],
-    ["renault-clio-cup", "2013 Renault Clio Cup", "i4"],
-    ["lotus-3-eleven", "2015 Lotus 3-Eleven", "v6"],
+    ["shelby-gt500", "1967 Shelby GT500", "v8cross", 0],
+    ["honda-s2000-gt", "2009 Honda S2000 GT", "i4", 0],
+    ["renault-clio-cup", "2013 Renault Clio Cup", "i4", 1],
+    ["lotus-3-eleven", "2015 Lotus 3-Eleven", "v6", 0],
   ] as const;
-  for (const [id, name, engine] of expected) {
+  for (const [id, name, engine, paint] of expected) {
     const car = findCarInCategory(id, "road");
     assert.equal(car?.name, name);
     assert.equal(car?.engine, engine);
     assert.equal(car?.category, "road");
     assert.equal(car?.paintable, true);
-    assert.equal(car?.defaultPaint, 0);
+    assert.equal(car?.defaultPaint, paint);
   }
 });
 

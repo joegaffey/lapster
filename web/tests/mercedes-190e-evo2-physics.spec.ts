@@ -73,17 +73,19 @@ test("Mercedes-Benz 190E Evo II garage paint picker recolors and persists", asyn
 
   const panel = page.locator("#paint-panel");
   await expect(panel).toHaveClass(/paint-panel-visible/);
-  await expect(page.locator("#paint-options .paint-swatch")).toHaveCount(10);
+  await expect(page.locator("#paint-options .paint-swatch")).toHaveCount(8);
 
-  await page.locator('#paint-options .paint-swatch[aria-label="Blue"]').click();
+  await page
+    .locator('#paint-options .paint-swatch[aria-label="Astral Silver Metallic"]')
+    .click();
 
-  const blue = await page.evaluate(() => ({
+  const silver = await page.evaluate(() => ({
     bay: JSON.parse((window as any).__garageViewer.bay_info()),
     paint: localStorage.getItem("lapster.garage.paint.v1"),
   }));
-  expect(blue.bay.paint).toBe(1);
-  expect(blue.bay.paintName).toBe("Blue");
-  expect(blue.paint).toBe('{"mercedes-190e-evo2":1}');
+  expect(silver.bay.paint).toBe(1);
+  expect(silver.bay.paintName).toBe("Astral Silver Metallic");
+  expect(silver.paint).toBe('{"mercedes-190e-evo2":1}');
 
   expect(pageErrors).toEqual([]);
 });

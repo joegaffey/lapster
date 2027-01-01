@@ -80,7 +80,9 @@ test("Deckard paint selected in the garage follows into Drive", async ({ page })
   );
   expect(bay.carId).toBe("sc-deckard-conejo");
 
-  await page.locator('#paint-options .paint-swatch[aria-label="Blue"]').click();
+  await page
+    .locator('#paint-options .paint-swatch[aria-label="Rally Yellow"]')
+    .click();
 
   const driveHref = await page.locator("#drive-car").getAttribute("href");
   expect(new URL(driveHref!).searchParams.get("paint")).toBe("1");
@@ -98,7 +100,7 @@ test("Deckard paint selected in the garage follows into Drive", async ({ page })
   }));
   expect(telemetry.error).toBeUndefined();
   expect(telemetry.car.car).toBe("sc-deckard-conejo");
-  expect(telemetry.car.carColor).toBe("Blue");
+  expect(telemetry.car.carColor).toBe("Rally Yellow");
   expect(telemetry.car.texturePaint).toBe(true);
   expect(pageErrors).toEqual([]);
 });

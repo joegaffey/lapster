@@ -284,7 +284,7 @@ test("drive launcher carries the drift car default paint", async ({ page }) => {
 
   const url = new URL(page.url());
   expect(url.searchParams.get("category")).toBe("drift");
-  expect(url.searchParams.get("paint")).toBe("4");
+  expect(url.searchParams.get("paint")).toBe("1");
 });
 
 test("garage lists cars in the selected category", async ({ page }) => {

@@ -43,6 +43,23 @@ and this file before continuing. Detailed history is archived in
   verified local wheel close-ups (Clio Michelin sidewall/tread/rotor, Mercedes,
   S2000, Lotus, Shelby); scoped asset/compiler/track-pack tests and all-targets
   clippy pass. No contract or renderer change.
+- Added researched per-car paint palettes for the nine recolorable cars and
+  moved palette resolution into the renderer keyed by car id (fallback generic
+  palette kept for factory-livery/unknown cars). Research basis: FD RX-7
+  production/JDM colour data (Hagerty, The JDM Registry), 1967 Shelby GT500
+  production colours (1967 Shelby Research Group), 2009 S2000 palette plus
+  S2000.club production counts, 2010 Camaro SS factory colours (Deckard
+  Conejo), 190E 16v/Evo II colours (Mercedes-Benz media, project190/mb190),
+  official 2013 Clio R.S./Cup palette, Lotus 3-Eleven launch/brand schemes,
+  and global sports-car colour popularity for Skort. Pruned near-duplicate
+  swatches (RX-7 8, Deckard 9, Skort 10, Mercedes 8, Shelby 8, S2000 7, Clio 5,
+  Lotus 8); `paint_options(bay)`/set-paint/recolor/Drive paths use each car's
+  palette, garage rebuilds swatches on car switches, and all nine recolorable
+  cars use distinct non-white default paints (Vintage Red, Aqua Blue Metallic,
+  Copper Orange, Blue-Black Metallic, Lime Gold, Silverstone Metallic, Liquid
+  Yellow, Metallic Green, Montego Blue Mica; Mazda RX-7 and Skort are now
+  explicit catalog paintable entries). Scoped render tests, web node tests,
+  and focused viewer specs pass.
 - Added `web/vite.config.ts` and `npm --prefix web run dev` for the LAN Vite
   dev preview on `0.0.0.0:3004` (dev-only; live viewer `main.ts` and
   `physics-worker.ts`, no-cache self-unregistering `/web/sw.js` stub, repo-root

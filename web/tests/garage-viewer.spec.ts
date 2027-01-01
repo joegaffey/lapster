@@ -112,23 +112,25 @@ test("garage paint picker updates the selected car and drive link", async ({ pag
   await expect(panel).not.toHaveAttribute("inert", "");
   await expect(panel).toHaveCSS("opacity", "1");
   expect((await panel.innerText()).trim()).toBe("");
-  await expect(page.locator("#paint-options .paint-swatch")).toHaveCount(10);
+  await expect(page.locator("#paint-options .paint-swatch")).toHaveCount(8);
   await expect(
     page.locator('#paint-options .paint-swatch[aria-checked="true"]'),
-  ).toHaveAttribute("aria-label", "Red");
+  ).toHaveAttribute("aria-label", "Vintage Red");
 
-  await page.locator('#paint-options .paint-swatch[aria-label="Blue"]').click();
+  await page
+    .locator('#paint-options .paint-swatch[aria-label="Montego Blue Mica"]')
+    .click();
 
-  const blue = await page.evaluate(() => ({
+  const montego = await page.evaluate(() => ({
     bay: JSON.parse((window as any).__garageViewer.bay_info()),
     paint: localStorage.getItem("lapster.garage.paint.v1"),
   }));
-  expect(blue.bay.paint).toBe(1);
-  expect(blue.bay.paintName).toBe("Blue");
-  expect(blue.paint).toBe('{"mazda-rx7":1}');
+  expect(montego.bay.paint).toBe(1);
+  expect(montego.bay.paintName).toBe("Montego Blue Mica");
+  expect(montego.paint).toBe('{"mazda-rx7":1}');
   await expect(
     page.locator('#paint-options .paint-swatch[aria-checked="true"]'),
-  ).toHaveAttribute("aria-label", "Blue");
+  ).toHaveAttribute("aria-label", "Montego Blue Mica");
   const driveHref = await page.locator("#drive-car").getAttribute("href");
   expect(new URL(driveHref!).searchParams.get("paint")).toBe("1");
 
@@ -170,32 +172,89 @@ test("garage enables textured paint for the Deckard only", async ({ page }) => {
   );
   expect(initial.carId).toBe("sc-deckard-conejo");
   expect(initial.recolorable).toBe(true);
-  expect(initial.paint).toBe(0);
-  expect(initial.paintName).toBe("Red");
+  expect(initial.paint).toBe(7);
+  expect(initial.paintName).toBe("Aqua Blue Metallic");
 
   const panel = page.locator("#paint-panel");
   await expect(panel).toHaveClass(/paint-panel-visible/);
   await expect(panel).not.toHaveAttribute("aria-hidden", "true");
-  await expect(page.locator("#paint-options .paint-swatch")).toHaveCount(10);
+  await expect(page.locator("#paint-options .paint-swatch")).toHaveCount(9);
   await expect(
     page.locator('#paint-options .paint-swatch[aria-checked="true"]'),
-  ).toHaveAttribute("aria-label", "Red");
+  ).toHaveAttribute("aria-label", "Aqua Blue Metallic");
 
-  await page.locator('#paint-options .paint-swatch[aria-label="Blue"]').click();
+  await page
+    .locator('#paint-options .paint-swatch[aria-label="Rally Yellow"]')
+    .click();
 
-  const blue = await page.evaluate(() => ({
+  const rally = await page.evaluate(() => ({
     bay: JSON.parse((window as any).__garageViewer.bay_info()),
     paint: localStorage.getItem("lapster.garage.paint.v1"),
   }));
-  expect(blue.bay.paint).toBe(1);
-  expect(blue.bay.paintName).toBe("Blue");
-  expect(blue.paint).toBe('{"sc-deckard-conejo":1}');
+  expect(rally.bay.paint).toBe(1);
+  expect(rally.bay.paintName).toBe("Rally Yellow");
+  expect(rally.paint).toBe('{"sc-deckard-conejo":1}');
   await expect(
     page.locator('#paint-options .paint-swatch[aria-checked="true"]'),
-  ).toHaveAttribute("aria-label", "Blue");
+  ).toHaveAttribute("aria-label", "Rally Yellow");
 
   const driveHref = await page.locator("#drive-car").getAttribute("href");
   expect(new URL(driveHref!).searchParams.get("paint")).toBe("1");
+
+  expect(pageErrors).toEqual([]);
+});
+
+test("garage paint picker loads per-car palettes and rebuilds when switching bays", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.addInitScript(() => {
+    localStorage.setItem("lapster.car.v1", "renault-clio-cup");
+  });
+
+  await page.goto("/web/garage/?v=cp6&bay=7");
+  await waitForGarage(page);
+  await waitForSelectedBay(page);
+
+  const clio = await page.evaluate(() =>
+    JSON.parse((window as any).__garageViewer.bay_info()),
+  );
+  expect(clio.carId).toBe("renault-clio-cup");
+  expect(clio.paint).toBe(1);
+  expect(clio.paintName).toBe("Liquid Yellow");
+
+  const swatches = page.locator("#paint-options .paint-swatch");
+  await expect(swatches).toHaveCount(5);
+  await expect(swatches.first()).toHaveAttribute("aria-label", "Glacier White");
+  await expect(swatches.last()).toHaveAttribute("aria-label", "Platine Grey");
+  await expect(
+    page.locator('#paint-options .paint-swatch[aria-checked="true"]'),
+  ).toHaveAttribute("aria-label", "Liquid Yellow");
+
+  await page.mouse.move(640, 360);
+  await page.click("#bay-next");
+  await page.waitForFunction(
+    () => {
+      const info = JSON.parse((window as any).__garageViewer.bay_info());
+      return info.selected === 7 && info.loaded === true;
+    },
+    undefined,
+    { timeout: 30_000 },
+  );
+
+  const lotus = await page.evaluate(() =>
+    JSON.parse((window as any).__garageViewer.bay_info()),
+  );
+  expect(lotus.carId).toBe("lotus-3-eleven");
+  expect(lotus.paint).toBe(0);
+  expect(lotus.paintName).toBe("Metallic Green");
+  await expect(swatches).toHaveCount(8);
+  await expect(swatches.first()).toHaveAttribute("aria-label", "Metallic Green");
+  await expect(swatches.last()).toHaveAttribute("aria-label", "Silver Blue");
+  await expect(
+    page.locator('#paint-options .paint-swatch[aria-checked="true"]'),
+  ).toHaveAttribute("aria-label", "Metallic Green");
 
   expect(pageErrors).toEqual([]);
 });

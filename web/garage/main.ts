@@ -258,11 +258,6 @@ async function boot() {
   renderDebug(debug);
   const orbitCamera = setupTrackCamera(canvas, viewer, { allowPan: false });
   const bays = JSON.parse(viewer.bay_list()) as GarageBayMeta[];
-  const palette = JSON.parse(viewer.paint_options()) as Array<{
-    index: number;
-    name: string;
-    color: [number, number, number];
-  }>;
   let selectedBay = initialBay;
 
   const carName = (id: string) => findCar(id)?.name ?? id;
@@ -316,31 +311,59 @@ async function boot() {
     animating = animateInput.checked;
   });
 
-  const swatches: HTMLButtonElement[] = [];
-  for (const option of palette) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "paint-swatch";
-    button.setAttribute("role", "radio");
-    button.setAttribute("aria-checked", "false");
-    button.setAttribute("aria-label", option.name);
-    button.title = option.name;
-    button.dataset.paint = String(option.index);
-    const [red, green, blue] = option.color;
-    button.style.setProperty(
-      "--swatch",
-      `rgb(${Math.round(red * 255)} ${Math.round(green * 255)} ${Math.round(blue * 255)})`,
-    );
-    button.addEventListener("click", () => {
-      const info = JSON.parse(viewer.set_selected_paint(option.index));
-      saveCarPaint(info.carId, option.index);
-      applySelectedBay(info);
-    });
-    paintOptions.append(button);
-    swatches.push(button);
-  }
+  type PaintOption = {
+    index: number;
+    name: string;
+    color: [number, number, number];
+  };
+
+  let swatches: HTMLButtonElement[] = [];
+  let paletteKey = "";
+
+  const rebuildPalette = (palette: PaintOption[]) => {
+    paintOptions.replaceChildren();
+    swatches = [];
+    for (const option of palette) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "paint-swatch";
+      button.setAttribute("role", "radio");
+      button.setAttribute("aria-checked", "false");
+      button.setAttribute("aria-label", option.name);
+      button.title = option.name;
+      button.dataset.paint = String(option.index);
+      const [red, green, blue] = option.color;
+      button.style.setProperty(
+        "--swatch",
+        `rgb(${Math.round(red * 255)} ${Math.round(green * 255)} ${Math.round(blue * 255)})`,
+      );
+      button.addEventListener("click", () => {
+        const info = JSON.parse(viewer.set_selected_paint(option.index));
+        saveCarPaint(info.carId, option.index);
+        applySelectedBay(info);
+      });
+      paintOptions.append(button);
+      swatches.push(button);
+    }
+  };
+
+  const syncPalette = (info: any) => {
+    const bay = Number.isInteger(info.selected) ? info.selected : selectedBay;
+    let palette: PaintOption[];
+    try {
+      palette = JSON.parse(viewer.paint_options(bay)) as PaintOption[];
+    } catch {
+      return;
+    }
+    const key = `${bay}:${info.carId ?? ""}:${JSON.stringify(palette)}`;
+    if (key !== paletteKey) {
+      paletteKey = key;
+      rebuildPalette(palette);
+    }
+  };
 
   const renderPaintPicker = (info: any) => {
+    syncPalette(info);
     const recolorable = info.loaded === true && info.recolorable === true;
     setPaintPanelVisible(recolorable);
     for (const swatch of swatches) {

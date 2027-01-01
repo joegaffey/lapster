@@ -7,6 +7,7 @@ use sim_types::{
 use std::collections::{HashMap, HashSet};
 
 use crate::camera::Camera;
+use crate::paint::palette_for;
 use crate::renderer::{GarageLight, MAX_GARAGE_LIGHTS};
 use crate::scene::{
     build_outline, build_vertices, push_line, scene_texture, CarRig, CockpitCover,
@@ -95,8 +96,9 @@ impl Scene {
             let car_texture_base = car_texture_bases[car_index];
             let silhouette = &silhouettes[car_index];
             let decal_texture = decal_textures[car_index];
-            let color_index = (color_offset + index) % BAY_COLORS.len();
-            let color = BAY_COLORS[color_index];
+            let palette = palette_for(&car.manifest.id);
+            let color_index = (color_offset + index) % palette.len();
+            let color = palette[color_index].color;
             let (translation, rotation) = if bay_count == 1 {
                 (car_translation, car_rotation)
             } else {
@@ -194,7 +196,7 @@ impl Scene {
                 car: car_info,
                 loaded: true,
                 color,
-                color_name: BAY_COLOR_NAMES[color_index],
+                color_name: palette[color_index].name,
                 paint: color_index,
                 recolorable: built.recolorable,
                 body_mesh_index: built.body_mesh_index,
@@ -415,8 +417,9 @@ fn add_concrete_car(
     paintable: bool,
 ) -> Result<(GarageBay, CarRig, Aabb), String> {
     let facing = Quat::from_rotation_y(std::f32::consts::PI);
-    let color_index = paint_index % BAY_COLORS.len();
-    let color = BAY_COLORS[color_index];
+    let palette = palette_for(&car.manifest.id);
+    let color_index = paint_index % palette.len();
+    let color = palette[color_index].color;
     let contact = wheel_contact_offset(car.visual, facing);
     let translation = Vec3::new(line_bay_x(index, bay_count), -contact, 0.0);
     let rotation = facing;
@@ -499,7 +502,7 @@ fn add_concrete_car(
         car: car_info,
         loaded: true,
         color,
-        color_name: BAY_COLOR_NAMES[color_index],
+        color_name: palette[color_index].name,
         paint: color_index,
         recolorable: built.recolorable,
         body_mesh_index: built.body_mesh_index,
@@ -546,7 +549,8 @@ fn empty_concrete_bay(
     paint_index: usize,
     camera: Camera,
 ) -> GarageBay {
-    let color_index = paint_index % BAY_COLORS.len();
+    let palette = palette_for(&car_id);
+    let color_index = paint_index % palette.len();
     let facing = Quat::from_rotation_y(std::f32::consts::PI);
     let decal_yaw = shadow_decal_yaw(facing * Vec3::NEG_Z);
     GarageBay {
@@ -556,8 +560,8 @@ fn empty_concrete_bay(
         car_id,
         car: serde_json::Value::Null,
         loaded: false,
-        color: BAY_COLORS[color_index],
-        color_name: BAY_COLOR_NAMES[color_index],
+        color: palette[color_index].color,
+        color_name: palette[color_index].name,
         paint: color_index,
         recolorable: false,
         body_mesh_index: 0,
@@ -1411,8 +1415,9 @@ pub(crate) fn recolored_body_vertices(bay: &GarageBay, paint: usize) -> Option<V
         return None;
     }
     let original = bay.original_body.as_ref()?;
-    let paint = paint % BAY_COLORS.len();
-    let color = BAY_COLORS[paint];
+    let palette = palette_for(&bay.car_id);
+    let paint = paint % palette.len();
+    let color = palette[paint].color;
     let mut buffers = original.clone();
     recolor_paint(&mut buffers, color);
     Some(build_vertices(&buffers, color))
@@ -1426,8 +1431,9 @@ pub(crate) fn recolored_body_texture(bay: &GarageBay, paint: usize) -> Option<Sc
     }
     let original = bay.original_body_texture.as_ref()?;
     let mask = texture_paint_mask(original)?;
-    let paint = paint % BAY_COLORS.len();
-    Some(recolored_texture(original, &mask, BAY_COLORS[paint]))
+    let palette = palette_for(&bay.car_id);
+    let paint = paint % palette.len();
+    Some(recolored_texture(original, &mask, palette[paint].color))
 }
 
 pub(crate) struct CarBuild {
@@ -1443,23 +1449,6 @@ pub(crate) struct CarBuild {
 
 const BAY_SPACING: f32 = 8.0;
 const ROW_GAP: f32 = 68.5;
-
-pub(crate) const BAY_COLOR_NAMES: [&str; 10] = [
-    "Red", "Blue", "Yellow", "Green", "Orange", "Black", "White", "Pink", "Navy", "Cyan",
-];
-
-pub(crate) const BAY_COLORS: [[f32; 3]; 10] = [
-    [0.78, 0.08, 0.06],
-    [0.08, 0.22, 0.72],
-    [0.86, 0.62, 0.07],
-    [0.08, 0.42, 0.18],
-    [0.88, 0.34, 0.04],
-    [0.025, 0.025, 0.03],
-    [0.86, 0.86, 0.83],
-    [0.88, 0.18, 0.48],
-    [0.02, 0.07, 0.22],
-    [0.02, 0.56, 0.55],
-];
 
 type CockpitDial = (CockpitNeedleSource, [f32; 3], f32, f32);
 
@@ -3088,6 +3077,14 @@ fn add_wheel_wireframe_lines(lines: &mut Vec<LineVertex>, mesh: &MeshData, model
 mod tests {
     use super::*;
 
+    fn fallback_palette() -> &'static [crate::paint::PaintColor] {
+        palette_for("unknown-test-car")
+    }
+
+    fn fallback_color(index: usize) -> [f32; 3] {
+        fallback_palette()[index % fallback_palette().len()].color
+    }
+
     #[test]
     fn cockpit_dials_prefer_open_wheel_over_source_interior() {
         assert_eq!(
@@ -4141,7 +4138,7 @@ mod tests {
             srgb: true,
         };
         let mask = texture_paint_mask(&texture).expect("paint-capable");
-        let recolored = recolored_texture(&texture, &mask, BAY_COLORS[1]);
+        let recolored = recolored_texture(&texture, &mask, fallback_color(1));
         assert_ne!(&recolored.rgba8[0..4], &texture.rgba8[0..4]);
         assert_ne!(&recolored.rgba8[4..8], &texture.rgba8[4..8]);
         assert_eq!(&recolored.rgba8[8..12], &texture.rgba8[8..12]);
@@ -4311,9 +4308,9 @@ mod tests {
         let mut paints = std::collections::HashSet::new();
         let mut body_textures = std::collections::HashSet::new();
         for (index, bay) in build.scene.garage_bays.iter().enumerate() {
-            let expected = (explicit_paint + index) % BAY_COLORS.len();
+            let expected = (explicit_paint + index) % fallback_palette().len();
             assert_eq!(bay.paint, expected);
-            assert_eq!(bay.color, BAY_COLORS[expected]);
+            assert_eq!(bay.color, fallback_color(expected));
             assert!(bay.recolorable);
             assert!(bay.original_body_texture.is_some());
             paints.insert(bay.paint);
@@ -4397,7 +4394,7 @@ mod tests {
         assert!(light_mesh
             .vertices
             .iter()
-            .all(|vertex| vertex.color != BAY_COLORS[1]));
+            .all(|vertex| vertex.color != fallback_color(1)));
 
         let body_mesh = &scene.meshes[bay.body_mesh_index];
         assert!(body_mesh
@@ -4408,7 +4405,7 @@ mod tests {
         assert!(body_mesh
             .indices
             .iter()
-            .all(|index| body_mesh.vertices[*index as usize].color == BAY_COLORS[0]));
+            .all(|index| body_mesh.vertices[*index as usize].color == fallback_color(0)));
 
         let repainted = recolored_body_vertices(&bay, 1).expect("vertex-recolorable body rebuilds");
         let body_indices: Vec<usize> = body_mesh
@@ -4418,8 +4415,10 @@ mod tests {
             .collect();
         assert!(body_indices
             .iter()
-            .all(|index| repainted[*index].color == BAY_COLORS[1]));
-        assert!(repainted.iter().any(|vertex| vertex.color == BAY_COLORS[1]));
+            .all(|index| repainted[*index].color == fallback_color(1)));
+        assert!(repainted
+            .iter()
+            .any(|vertex| vertex.color == fallback_color(1)));
     }
 
     #[test]
@@ -4687,7 +4686,9 @@ mod tests {
             .iter()
             .all(|index| lens.vertices[*index as usize].color == FRONT_LENS_COLOR));
         let repainted = recolored_body_vertices(bay, 1).expect("body repaints");
-        assert!(repainted.iter().any(|vertex| vertex.color == BAY_COLORS[1]));
+        assert!(repainted
+            .iter()
+            .any(|vertex| vertex.color == fallback_color(1)));
         assert_eq!(
             lens.vertices
                 .iter()
@@ -4699,7 +4700,7 @@ mod tests {
         assert!(lens
             .vertices
             .iter()
-            .all(|vertex| vertex.color != BAY_COLORS[1]));
+            .all(|vertex| vertex.color != fallback_color(1)));
     }
 
     const RED_LENS_COLOR: [f32; 3] = [0.9, 0.2, 0.05];
@@ -5090,7 +5091,9 @@ mod tests {
             })
             .collect();
         let repainted = recolored_body_vertices(bay, 1).expect("body repaints");
-        assert!(repainted.iter().any(|vertex| vertex.color == BAY_COLORS[1]));
+        assert!(repainted
+            .iter()
+            .any(|vertex| vertex.color == fallback_color(1)));
         for (&index, expected) in lens_indices.iter().zip(&before) {
             let lens = &scene.meshes[index];
             assert_eq!(
@@ -5106,7 +5109,7 @@ mod tests {
             assert!(lens
                 .vertices
                 .iter()
-                .all(|vertex| vertex.color != BAY_COLORS[1]));
+                .all(|vertex| vertex.color != fallback_color(1)));
         }
     }
 
@@ -5324,7 +5327,9 @@ mod tests {
 
         let before: Vec<[f32; 3]> = lens.vertices.iter().map(|vertex| vertex.color).collect();
         let repainted = recolored_body_vertices(bay, 1).expect("body repaints");
-        assert!(repainted.iter().any(|vertex| vertex.color == BAY_COLORS[1]));
+        assert!(repainted
+            .iter()
+            .any(|vertex| vertex.color == fallback_color(1)));
         assert_eq!(
             lens.vertices
                 .iter()
@@ -5333,5 +5338,84 @@ mod tests {
             before,
             "garage paint recolour leaves textured body_lens colours untouched"
         );
+    }
+    #[test]
+    fn concrete_garage_uses_each_bay_cars_palette_and_empty_bay_catalog_palette() {
+        let physics = test_car_physics();
+        let visual = test_car_visual();
+        let clio = test_manifest("renault-clio-cup");
+        let rx7 = test_manifest("mazda-rx7");
+        let ids = vec![
+            "renault-clio-cup".to_string(),
+            "lotus-3-eleven".to_string(),
+            "mazda-rx7".to_string(),
+        ];
+        let slots = vec![
+            Some(GarageCar {
+                physics: &physics,
+                visual: &visual,
+                manifest: &clio,
+            }),
+            None,
+            Some(GarageCar {
+                physics: &physics,
+                visual: &visual,
+                manifest: &rx7,
+            }),
+        ];
+        let build = build_concrete_garage(&ids, &slots, 2, &[false, false, false])
+            .expect("per-car palette concrete garage");
+        let bays = &build.scene.garage_bays;
+
+        assert_eq!(bays[0].paint, 2);
+        assert_eq!(bays[0].color_name, "Flamme Red");
+        assert_eq!(bays[0].color, [0.78, 0.08, 0.06]);
+
+        assert!(!bays[1].loaded);
+        assert_eq!(bays[1].paint, 3);
+        assert_eq!(bays[1].color_name, "Metallic Red");
+        assert_eq!(bays[1].color, [0.72, 0.07, 0.08]);
+
+        assert_eq!(bays[2].paint, 4);
+        assert_eq!(bays[2].color_name, "Pure White");
+        assert_eq!(bays[2].color, [0.94, 0.95, 0.93]);
+    }
+
+    #[test]
+    fn recolored_body_uses_bay_car_palette_modulo_its_length() {
+        let physics = test_car_physics();
+        let visual = test_car_visual();
+        let manifest = test_manifest("renault-clio-cup");
+        let car = GarageCar {
+            physics: &physics,
+            visual: &visual,
+            manifest: &manifest,
+        };
+        let camera = bay_camera(Vec3::ZERO, Quat::IDENTITY);
+        let (_scene, bay) =
+            build_concrete_car_scene(&car, 0, 1, 0, camera, false).expect("Clio scene");
+        let clio = palette_for("renault-clio-cup");
+        assert_eq!(clio[7 % clio.len()].name, "Flamme Red");
+        let flamme_red = clio[2].color;
+        let repainted = recolored_body_vertices(&bay, 7).expect("body repaints");
+        assert!(repainted.iter().any(|vertex| vertex.color == flamme_red));
+
+        let textured = textured_car_visual(paint_texture(70, 100));
+        let car = GarageCar {
+            physics: &physics,
+            visual: &textured,
+            manifest: &manifest,
+        };
+        let (scene, textured_bay) =
+            build_concrete_car_scene(&car, 0, 1, 0, camera, true).expect("textured Clio scene");
+        let original = textured_bay
+            .original_body_texture
+            .as_ref()
+            .expect("paintable texture retained");
+        let mask = texture_paint_mask(original).expect("paint mask");
+        let expected = recolored_texture(original, &mask, flamme_red);
+        let repainted = recolored_body_texture(&textured_bay, 7).expect("texture repaints");
+        assert_eq!(repainted.rgba8, expected.rgba8);
+        assert!(!scene.meshes.is_empty());
     }
 }

@@ -6,6 +6,7 @@ mod chase;
 mod external;
 mod garage;
 mod grass;
+mod paint;
 mod particles;
 mod presentation;
 mod renderer;
@@ -17,6 +18,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::camera::Camera;
 use crate::chase::ChaseAnimation;
+use crate::paint::{palette_for, FALLBACK_PALETTE};
 use crate::particles::{ParticleInstance, ParticleSystem};
 use crate::presentation::{MeshSink, PresentationTarget, RendererSet};
 use crate::renderer::{CarShadowMode, EnvironmentShadowMode};
@@ -1001,28 +1003,28 @@ impl GarageViewer {
         .unwrap_or_else(|_| "[]".to_string())
     }
 
-    pub fn paint_options(&self) -> String {
-        serde_json::to_string(
-            &(0..garage::BAY_COLORS.len())
-                .map(|index| {
-                    serde_json::json!({
-                        "index": index,
-                        "name": garage::BAY_COLOR_NAMES[index],
-                        "color": garage::BAY_COLORS[index],
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_else(|_| "[]".to_string())
+    pub fn paint_options(&self, bay: usize) -> String {
+        let palette = self
+            .bays
+            .get(bay)
+            .map(|bay| palette_for(&bay.car_id))
+            .unwrap_or(FALLBACK_PALETTE);
+        paint_options_json(palette)
     }
 
     pub fn set_bay_paint(&mut self, bay: usize, paint: usize) -> String {
-        let paint = paint % garage::BAY_COLORS.len();
+        let palette = self
+            .bays
+            .get(bay)
+            .map(|bay| palette_for(&bay.car_id))
+            .unwrap_or(FALLBACK_PALETTE);
+        let paint = paint % palette.len();
+        let entry = palette[paint];
         if let Some(bay_state) = self.bays.get_mut(bay) {
             if bay_state.recolorable {
                 bay_state.paint = paint;
-                bay_state.color = garage::BAY_COLORS[paint];
-                bay_state.color_name = garage::BAY_COLOR_NAMES[paint];
+                bay_state.color = entry.color;
+                bay_state.color_name = entry.name;
                 if let Some(vertices) = garage::recolored_body_vertices(bay_state, paint) {
                     self.renderer
                         .set_mesh_vertex_colors(bay_state.body_mesh_index, &vertices);
@@ -2019,9 +2021,27 @@ fn camera_json(camera: &Camera) -> String {
     .to_string()
 }
 
+fn paint_options_json(palette: &[crate::paint::PaintColor]) -> String {
+    serde_json::to_string(
+        &palette
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                serde_json::json!({
+                    "index": index,
+                    "name": entry.name,
+                    "color": entry.color,
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".to_string())
+}
+
 fn bay_paint_name(bay: &GarageBay) -> &'static str {
     if bay.recolorable {
-        garage::BAY_COLOR_NAMES[bay.paint % garage::BAY_COLOR_NAMES.len()]
+        let palette = palette_for(&bay.car_id);
+        palette[bay.paint % palette.len()].name
     } else {
         "Factory livery"
     }
@@ -2371,9 +2391,10 @@ impl DrivePackData {
             car_calibration.as_ref(),
         );
 
-        let car_bay = car_bay.unwrap_or(0) % garage::BAY_COLOR_NAMES.len();
+        let local_palette = palette_for(&slot_car_ids[0]);
+        let car_bay = car_bay.unwrap_or(0) % FALLBACK_PALETTE.len();
         let color_offset = car_paint
-            .map(|paint| paint % garage::BAY_COLOR_NAMES.len())
+            .map(|paint| paint % local_palette.len())
             .unwrap_or(if remote_slots == 0 { car_bay } else { 0 });
         let paint_hints = drive_paint_hints(&slot_paintable_flags, car_paint);
         Ok(Self {
@@ -2445,6 +2466,7 @@ pub struct DriveViewer {
     step_times: Vec<f32>,
     track_id: String,
     car_id: String,
+    slot_car_ids: Vec<String>,
     race: Option<RaceData>,
     race_tracker: Option<RaceTracker>,
     start_grid: Vec<SpawnPoint>,
@@ -2622,7 +2644,7 @@ impl DriveViewer {
         let mut info = scene.debug_info.clone();
         if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&info) {
             if let Some(object) = value.as_object_mut() {
-                object.insert("slots".to_string(), serde_json::json!(slot_car_ids));
+                object.insert("slots".to_string(), serde_json::json!(&slot_car_ids));
             }
             info = value.to_string();
         }
@@ -2756,6 +2778,7 @@ impl DriveViewer {
             step_times: Vec::with_capacity(256),
             track_id: track_manifest.id,
             car_id,
+            slot_car_ids,
             race,
             race_tracker,
             start_grid,
@@ -3339,6 +3362,14 @@ impl DriveViewer {
                 })
             })
             .collect::<Vec<_>>();
+        let local_car_id = self
+            .slot_car_ids
+            .get(self.local_slot)
+            .map(String::as_str)
+            .unwrap_or(&self.car_id);
+        let local_palette = palette_for(local_car_id);
+        let car_color =
+            local_palette[(self.color_offset + self.local_slot) % local_palette.len()].name;
         serde_json::json!({
             "track": self.track_id,
             "car": self.car_id,
@@ -3361,8 +3392,7 @@ impl DriveViewer {
                     "position": [state.position.x, state.position.y, state.position.z],
                 }))
             }).collect::<Vec<_>>(),
-            "carColor": garage::BAY_COLOR_NAMES
-                [(self.color_offset + self.local_slot) % garage::BAY_COLOR_NAMES.len()],
+            "carColor": car_color,
             "texturePaint": self.texture_paint,
             "shadowMapSize": self.renderers.shadow_map_size(),
             "carShadowMapSize": self.renderers.car_shadow_map_size(),
@@ -7087,5 +7117,80 @@ mod tests {
         assert_matches_wireframe(&moved, resized);
         let second_model = collision_fill_model(&moved, resized);
         assert_ne!(first_model, second_model);
+    }
+    fn test_garage_bay(car_id: &str, paint: usize, recolorable: bool) -> GarageBay {
+        GarageBay {
+            wheels: Vec::new(),
+            camera: Camera {
+                eye: [0.0; 3],
+                target: [0.0; 3],
+                fov_y: 1.0,
+            },
+            name: "Bay 1".to_string(),
+            car_id: car_id.to_string(),
+            car: serde_json::Value::Null,
+            loaded: false,
+            color: [0.0; 3],
+            color_name: "",
+            paint,
+            recolorable,
+            body_mesh_index: 0,
+            original_body: None,
+            original_body_texture: None,
+            decal_mesh_index: None,
+            decal_center: [0.0; 3],
+            decal_yaw: 0.0,
+            decal_width: 1.0,
+            decal_length: 1.0,
+            decal_ground_y: 0.0,
+        }
+    }
+
+    #[test]
+    fn bay_paint_name_resolves_the_bay_cars_palette_and_factory_livery() {
+        assert_eq!(
+            bay_paint_name(&test_garage_bay("renault-clio-cup", 0, true)),
+            "Glacier White"
+        );
+        assert_eq!(
+            bay_paint_name(&test_garage_bay("renault-clio-cup", 1, true)),
+            "Liquid Yellow"
+        );
+        assert_eq!(
+            bay_paint_name(&test_garage_bay("renault-clio-cup", 7, true)),
+            "Flamme Red"
+        );
+        assert_eq!(
+            bay_paint_name(&test_garage_bay("lotus-3-eleven", 12, true)),
+            "Monaco White"
+        );
+        assert_eq!(
+            bay_paint_name(&test_garage_bay("sc-deckard-conejo", 1, false)),
+            "Factory livery"
+        );
+        assert_eq!(
+            bay_paint_name(&test_garage_bay("unknown-car", 2, true)),
+            "Yellow"
+        );
+    }
+
+    #[test]
+    fn paint_options_json_reports_curated_and_fallback_palettes() {
+        let clio: serde_json::Value =
+            serde_json::from_str(&paint_options_json(palette_for("renault-clio-cup")))
+                .expect("paint options json");
+        let clio = clio.as_array().expect("paint options array");
+        assert_eq!(clio.len(), 5);
+        assert_eq!(clio[0]["index"], serde_json::json!(0));
+        assert_eq!(clio[0]["name"], serde_json::json!("Glacier White"));
+        assert_eq!(clio[4]["index"], serde_json::json!(4));
+        assert_eq!(clio[4]["name"], serde_json::json!("Platine Grey"));
+
+        let fallback: serde_json::Value =
+            serde_json::from_str(&paint_options_json(FALLBACK_PALETTE))
+                .expect("fallback paint options json");
+        let fallback = fallback.as_array().expect("fallback paint options array");
+        assert_eq!(fallback.len(), 10);
+        assert_eq!(fallback[2]["name"], serde_json::json!("Yellow"));
     }
 }

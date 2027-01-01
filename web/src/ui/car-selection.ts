@@ -21,6 +21,8 @@ export const CAR_OPTIONS: CarOption[] = [
     engine: "rotary2",
     vehicle: "sports",
     category: "road",
+    paintable: true,
+    defaultPaint: 0,
   },
   {
     id: "sc-deckard-conejo",
@@ -30,7 +32,7 @@ export const CAR_OPTIONS: CarOption[] = [
     vehicle: "sports",
     category: "road",
     paintable: true,
-    defaultPaint: 0,
+    defaultPaint: 7,
   },
   {
     id: "skort",
@@ -39,6 +41,8 @@ export const CAR_OPTIONS: CarOption[] = [
     engine: "i4",
     vehicle: "sports",
     category: "road",
+    paintable: true,
+    defaultPaint: 8,
   },
   {
     id: "mercedes-190e-evo2",
@@ -78,7 +82,7 @@ export const CAR_OPTIONS: CarOption[] = [
     vehicle: "sports",
     category: "road",
     paintable: true,
-    defaultPaint: 0,
+    defaultPaint: 1,
   },
   {
     id: "lotus-3-eleven",
@@ -98,7 +102,7 @@ export const CAR_OPTIONS: CarOption[] = [
     vehicle: "sports",
     category: "drift",
     paintable: true,
-    defaultPaint: 4,
+    defaultPaint: 1,
   },
   {
     id: "67gp-cavallo-123",

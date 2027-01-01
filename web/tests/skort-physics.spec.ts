@@ -75,15 +75,17 @@ test("Skort garage paint picker recolors and persists the paint", async ({ page 
   await expect(panel).not.toHaveAttribute("inert", "");
   await expect(page.locator("#paint-options .paint-swatch")).toHaveCount(10);
 
-  await page.locator('#paint-options .paint-swatch[aria-label="Blue"]').click();
+  await page
+    .locator('#paint-options .paint-swatch[aria-label="Cobalt Blue"]')
+    .click();
 
   const blue = await page.evaluate(() => ({
     bay: JSON.parse((window as any).__garageViewer.bay_info()),
     paint: localStorage.getItem("lapster.garage.paint.v1"),
   }));
-  expect(blue.bay.paint).toBe(1);
-  expect(blue.bay.paintName).toBe("Blue");
-  expect(blue.paint).toBe('{"skort":1}');
+  expect(blue.bay.paint).toBe(6);
+  expect(blue.bay.paintName).toBe("Cobalt Blue");
+  expect(blue.paint).toBe('{"skort":6}');
 
   expect(pageErrors).toEqual([]);
 });
