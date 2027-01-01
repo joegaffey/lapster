@@ -4,6 +4,8 @@ import {
   distanceGain,
   liteGain,
   REMOTE_MAX_DISTANCE as MAX_DISTANCE,
+  REMOTE_ROAD_GAIN,
+  REMOTE_TIRE_SQUEAL_GAIN,
 } from "./remote-engine-mix.ts";
 
 export type RemoteAudioMode = "lite" | "full";
@@ -421,9 +423,14 @@ export class RemoteEngineAudio {
     const loadFactor = Math.max(0.2, Math.min(1, load / 4_500));
     const speedFactor = Math.max(0.35, Math.min(1, 0.35 + state.speedMps / 8));
     const squeal = Math.max(0, Math.min(1, slip * 4.2)) * loadFactor * speedFactor;
-    const rolling = Math.max(0, Math.min(1, state.speedMps / 30)) * 0.16;
+    const rolling =
+      Math.max(0, Math.min(1, state.speedMps / 30)) * REMOTE_ROAD_GAIN;
     const now = this.context.currentTime;
-    voice.tireGain.gain.setTargetAtTime(squeal * 0.9, now, 0.03);
+    voice.tireGain.gain.setTargetAtTime(
+      squeal * REMOTE_TIRE_SQUEAL_GAIN,
+      now,
+      0.03,
+    );
     voice.tireBand1.frequency.setTargetAtTime(
       900 + 650 * Math.max(0, Math.min(1, slip)),
       now,

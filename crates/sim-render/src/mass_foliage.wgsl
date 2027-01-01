@@ -209,6 +209,72 @@ fn vs_mass(input: MassIn) -> MassOut {
     return output;
 }
 
+struct MassShadowOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) kind: f32,
+    @location(2) @interpolate(flat) variant: f32,
+};
+
+@vertex
+fn vs_mass_shadow(input: MassIn) -> MassShadowOut {
+    let kind = input.center_kind.w;
+    let is_conifer = kind < 0.5;
+    let yaw = input.shape.z;
+    let tilt = input.shape.w;
+    let right = vec3<f32>(cos(yaw), 0.0, -sin(yaw));
+    let up = normalize(vec3<f32>(
+        sin(yaw) * sin(tilt),
+        cos(tilt),
+        cos(yaw) * sin(tilt),
+    ));
+    let center = input.center_kind.xyz;
+    var local: vec3<f32>;
+    if is_conifer {
+        // Shadow trees use the fixed world-yaw perpendicular pair carried by
+        // the instance pair (tree_yaw and tree_yaw + 90 degrees), independent
+        // of the camera-facing far tier, dither fade, or canopy sway.
+        let trunk_offset = (0.5 - 0.470703125) * input.shape.x;
+        local = right * (input.position.x * input.shape.x + trunk_offset)
+            + up * (input.position.y * input.shape.y);
+    } else {
+        local = right * (input.position.x * input.shape.x)
+            + up * (input.position.y * input.shape.y);
+    }
+    var output: MassShadowOut;
+    output.clip_position = camera.light_view_proj * vec4<f32>(center + local, 1.0);
+    output.uv = input.uv;
+    output.kind = kind;
+    output.variant = input.tint_phase.w;
+    return output;
+}
+
+@fragment
+fn fs_mass_shadow(input: MassShadowOut) {
+    let kind = input.kind;
+    let is_conifer = kind < 0.5;
+    let is_trunk = kind > 0.5 && kind < 1.5;
+
+    // Single unconditional sample before any discard/branch (Tint uniform
+    // control flow for implicit derivatives), matching fs_mass.
+    let variant = i32(input.variant + 0.5);
+    let cell = vec2<f32>(f32(variant % 2), f32(variant / 2));
+    let conifer_uv = cell * vec2<f32>(0.25, 0.5) + input.uv * vec2<f32>(0.25, 0.5);
+    let legacy_uv = vec2<f32>(0.5 + input.uv.x * 0.5, input.uv.y);
+    let texel = textureSample(
+        leaf_texture,
+        leaf_sampler,
+        select(legacy_uv, conifer_uv, is_conifer),
+    );
+
+    // Conifers use the 0.2 alpha test; legacy broadleaf cards use 0.45; legacy
+    // trunk cards are untextured opaque geometry in fs_mass.
+    let cutoff = select(select(0.45, 0.2, is_conifer), 0.0, is_trunk);
+    if texel.a < cutoff {
+        discard;
+    }
+}
+
 @fragment
 fn fs_mass(input: MassOut) -> @location(0) vec4<f32> {
     let kind = input.kind;

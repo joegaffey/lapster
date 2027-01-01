@@ -319,6 +319,7 @@ function resolveCarPaint(): number | null {
 const mpMode = params.get("mp") === "1";
 const mpModeHint = normalizeRoomMode(params.get("mode"));
 const soloMode = params.get("race") === "0";
+const opponentsMode = params.get("opponents") === "same" ? "same" : "category";
 const REMOTE_SLOTS = 3;
 const AI_FIELD_MAX = 9;
 // AI/opponent audio mode: 0 is off, 1 runs one EngineSim voice for the nearest
@@ -3369,7 +3370,12 @@ async function boot() {
   const aiPace = resolveAiPace();
   const aiRoster =
     hasRace && !mpMode && !soloMode
-      ? selectAiRoster(selectedCategory, carPack.manifest.id, aiCount)
+      ? selectAiRoster(
+          selectedCategory,
+          carPack.manifest.id,
+          aiCount,
+          opponentsMode,
+        )
       : [];
   const aiPackBytes = new Map<string, Uint8Array>();
   const aiPackUrls = new Map<string, string>();

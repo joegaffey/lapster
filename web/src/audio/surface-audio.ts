@@ -23,8 +23,11 @@ export const DEFAULT_SURFACE_TUNING: SurfaceTuning = {
   tireLongitudinalScale: 1.0,
   tireLoadReference: 4_500,
   tireSquealScale: 4.2,
-  tireGain: 1.2,
+  tireGain: 0.66,
 };
+
+// Overall scale applied to rolling road noise so tyres sit under the engine.
+export const ROAD_NOISE_GAIN_SCALE = 0.55;
 
 export class SurfaceAudio {
   private readonly context: AudioContext;
@@ -285,13 +288,14 @@ export class SurfaceAudio {
     const rolling = Math.max(0, Math.min(1, speedMps / 30));
     const grassRolling = Math.max(0, Math.min(1, speedMps / 12));
     const dirtRolling = Math.max(0, Math.min(1, speedMps / 14));
-    const asphaltGain = rolling * 0.18 * asphaltWeight;
-    const concreteGain = rolling * 2.2 * concreteWeight;
-    const outerGritGain = rolling * 0.35 * concreteWeight;
-    const kerbGain = rolling * 0.5 * kerbWeight;
-    const grassGain = grassRolling * 1.5 * grassWeight;
-    const grassRustleGain = grassRolling * 0.2 * grassWeight;
-    const dirtGain = dirtRolling * 1.2 * dirtWeight;
+    const scale = ROAD_NOISE_GAIN_SCALE;
+    const asphaltGain = rolling * 0.18 * scale * asphaltWeight;
+    const concreteGain = rolling * 2.2 * scale * concreteWeight;
+    const outerGritGain = rolling * 0.35 * scale * concreteWeight;
+    const kerbGain = rolling * 0.5 * scale * kerbWeight;
+    const grassGain = grassRolling * 1.5 * scale * grassWeight;
+    const grassRustleGain = grassRolling * 0.2 * scale * grassWeight;
+    const dirtGain = dirtRolling * 1.2 * scale * dirtWeight;
     this.roadSurface = {
       asphalt: asphaltWeight,
       concrete: concreteWeight,

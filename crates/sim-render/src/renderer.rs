@@ -204,6 +204,7 @@ struct GpuGrassChunk {
 
 struct MassFoliageGpu {
     pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
     layout: wgpu::PipelineLayout,
     shader: wgpu::ShaderModule,
     vertex_buffer: wgpu::Buffer,
@@ -277,6 +278,14 @@ impl MassFoliageGpu {
             0
         } else {
             layer_ends.get(layers as usize - 1).copied().unwrap_or(0)
+        }
+    }
+
+    fn active_tree_buffer(&self) -> Option<&wgpu::Buffer> {
+        if self.tree_style_legacy {
+            self.legacy_tree_instance_buffer.as_ref()
+        } else {
+            self.tree_instance_buffer.as_ref()
         }
     }
 
@@ -1846,21 +1855,40 @@ impl Renderer {
                 self.config.format,
                 actual,
             );
+            mass.shadow_pipeline =
+                create_mass_foliage_shadow_pipeline(&self.device, &mass.shader, &mass.layout);
         }
         actual
+    }
+
+    fn invalidate_mass_shadow(&mut self) {
+        self.shadow_dirty = true;
+        if self.baked_valid {
+            self.baked_valid = false;
+            if matches!(
+                self.environment_mode,
+                EnvironmentShadowMode::Baked | EnvironmentShadowMode::Hybrid
+            ) {
+                self.bake_environment();
+            }
+        }
     }
 
     pub fn set_tree_mass(&mut self, layers: u32) -> u32 {
         let eye = Vec3::from_array(self.camera.eye);
         let queue = &self.queue;
-        let Some(mass) = &mut self.mass_foliage else {
-            return 0;
+        let clamped = {
+            let Some(mass) = &mut self.mass_foliage else {
+                return 0;
+            };
+            let max_layers = mass.tree_layer_ends.len() as u32;
+            let clamped = clamp_tree_layers(mass.authored_trees, layers, max_layers);
+            mass.tree_layers_requested = clamped;
+            mass.recompute_tree_counts();
+            mass.update_tiers(queue, eye);
+            clamped
         };
-        let max_layers = mass.tree_layer_ends.len() as u32;
-        let clamped = clamp_tree_layers(mass.authored_trees, layers, max_layers);
-        mass.tree_layers_requested = clamped;
-        mass.recompute_tree_counts();
-        mass.update_tiers(queue, eye);
+        self.invalidate_mass_shadow();
         clamped
     }
 
@@ -1876,20 +1904,24 @@ impl Renderer {
             mass.recompute_tree_counts();
             mass.update_tiers(queue, eye);
         }
+        self.invalidate_mass_shadow();
     }
 
     /// Switch the active mass-tree style in place. Both instance sets are
     /// already uploaded; this only changes which buffer/count `encode` draws.
     pub fn set_tree_style(&mut self, legacy: bool) {
-        let Some(mass) = &mut self.mass_foliage else {
-            return;
-        };
-        mass.tree_style_legacy = legacy;
-        mass.tree_draw_count = if legacy {
-            mass.legacy_tree_draw_count
-        } else {
-            mass.conifer_tree_draw_count
-        };
+        {
+            let Some(mass) = &mut self.mass_foliage else {
+                return;
+            };
+            mass.tree_style_legacy = legacy;
+            mass.tree_draw_count = if legacy {
+                mass.legacy_tree_draw_count
+            } else {
+                mass.conifer_tree_draw_count
+            };
+        }
+        self.invalidate_mass_shadow();
     }
 
     pub fn set_bush_mass(&mut self, layers: u32) -> u32 {
@@ -2191,6 +2223,20 @@ impl Renderer {
             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        }
+        if let Some(mass) = &self.mass_foliage {
+            if mass.tree_draw_count > 0 {
+                if let Some(buffer) = mass.active_tree_buffer() {
+                    pass.set_pipeline(&mass.shadow_pipeline);
+                    pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                    pass.set_bind_group(1, &mass.bind_group, &[]);
+                    pass.set_bind_group(2, &mass.texture_bind_group, &[]);
+                    pass.set_vertex_buffer(0, mass.vertex_buffer.slice(..));
+                    pass.set_vertex_buffer(1, buffer.slice(..));
+                    pass.set_index_buffer(mass.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..mass.index_count, 0, 0..mass.tree_draw_count);
+                }
+            }
         }
         self.shadow_dirty = false;
     }
@@ -3327,6 +3373,23 @@ impl Renderer {
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
+            if let Some(mass) = &self.mass_foliage {
+                if mass.tree_draw_count > 0 {
+                    if let Some(buffer) = mass.active_tree_buffer() {
+                        pass.set_pipeline(&mass.shadow_pipeline);
+                        pass.set_bind_group(0, &self.bake_camera_bind_group, &[]);
+                        pass.set_bind_group(1, &mass.bind_group, &[]);
+                        pass.set_bind_group(2, &mass.texture_bind_group, &[]);
+                        pass.set_vertex_buffer(0, mass.vertex_buffer.slice(..));
+                        pass.set_vertex_buffer(1, buffer.slice(..));
+                        pass.set_index_buffer(
+                            mass.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        pass.draw_indexed(0..mass.index_count, 0, 0..mass.tree_draw_count);
+                    }
+                }
             }
         }
         self.queue.submit(Some(encoder.finish()));
@@ -4630,9 +4693,11 @@ fn create_mass_foliage(
         immediate_size: 0,
     });
     let pipeline = create_mass_foliage_pipeline(device, &shader, &layout, format, sample_count);
+    let shadow_pipeline = create_mass_foliage_shadow_pipeline(device, &shader, &layout);
     let authored_trees = mass.authored_trees > 0;
     let mut gpu = MassFoliageGpu {
         pipeline,
+        shadow_pipeline,
         layout,
         shader,
         vertex_buffer,
@@ -4741,6 +4806,63 @@ fn create_mass_foliage_pipeline(
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn create_mass_foliage_shadow_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("mass foliage shadow pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_mass_shadow"),
+            compilation_options: Default::default(),
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<MassVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &MASS_VERTEX_ATTRIBUTES,
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<MassFoliageInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &MASS_INSTANCE_ATTRIBUTES,
+                }),
+            ],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 2,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+        }),
+        multisample: wgpu::MultisampleState {
+            count: 1,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_mass_shadow"),
+            compilation_options: Default::default(),
+            targets: &[],
         }),
         multiview_mask: None,
         cache: None,
@@ -5490,6 +5612,26 @@ mod tests {
             wgpu::naga::valid::Capabilities::all(),
         );
         validator.validate(&module).expect("track shader validates");
+    }
+
+    #[test]
+    fn mass_foliage_shader_parses_and_validates_with_shadow_entry_points() {
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("mass_foliage.wgsl"))
+            .expect("mass foliage shader parses");
+        let entry_points: Vec<&str> = module
+            .entry_points
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert!(entry_points.contains(&"vs_mass_shadow"));
+        assert!(entry_points.contains(&"fs_mass_shadow"));
+        let mut validator = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .expect("mass foliage shader validates");
     }
 
     #[test]

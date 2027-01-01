@@ -37,3 +37,19 @@ export async function clickMenuControl(
   await control.click();
   await expect(menu).toBeHidden();
 }
+
+/**
+ * Open the app menu, activate a control marked to keep the menu open (for
+ * example the camera toggle), and verify the menu stays visible.
+ */
+export async function clickMenuKeepOpenControl(
+  page: Page,
+  selector: string,
+): Promise<void> {
+  await openMenu(page);
+  const menu = page.locator("#app-menu");
+  const control = page.locator(selector);
+  await expect(control).toBeVisible();
+  await control.click();
+  await expect(menu).toBeVisible();
+}

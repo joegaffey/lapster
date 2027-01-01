@@ -450,6 +450,15 @@
             </div>
           </div>
           <div class="field">
+            <label for="race-opponents">Opponents</label>
+            <div class="select-wrap">
+              <select id="race-opponents" name="opponents">
+                <option value="category" selected>Category</option>
+                <option value="same">Same car</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
             <label for="race-track">Track</label>
             <div class="select-wrap">
               <select id="race-track" name="track"></select>
@@ -542,6 +551,7 @@
         const DRIVE_TRACK_STORAGE_KEY = "lapster.track.v1";
         const RACE_TRACK_STORAGE_KEY = "lapster.race.track.v1";
         const RACE_LAPS_STORAGE_KEY = "lapster.race.laps.v1";
+        const RACE_OPPONENTS_STORAGE_KEY = "lapster.race.opponents.v1";
         const PAINT_STORAGE_KEY = "lapster.garage.paint.v1";
         const DEFAULT_CAR_ID = "mazda-rx7";
         const DEFAULT_CATEGORY = "road";
@@ -743,6 +753,7 @@
         const raceTrack = document.querySelector("#race-track");
         const raceAi = document.querySelector("#race-ai");
         const raceLaps = document.querySelector("#race-laps");
+        const raceOpponents = document.querySelector("#race-opponents");
         const raceButton = document.querySelector("#race-submit");
         for (const option of Array.from(driveTrack.options)) {
           if (option.dataset.raceReady === "true") {
@@ -768,6 +779,10 @@
         raceLaps.value = String(initialRaceLaps);
         writeStored(RACE_LAPS_STORAGE_KEY, raceLaps.value);
 
+        const storedRaceOpponents = readStored(RACE_OPPONENTS_STORAGE_KEY);
+        raceOpponents.value = storedRaceOpponents === "same" ? "same" : "category";
+        writeStored(RACE_OPPONENTS_STORAGE_KEY, raceOpponents.value);
+
         const raceTrackIds = new Set(
           Array.from(raceTrack.options).map((option) => option.value),
         );
@@ -792,6 +807,9 @@
         raceLaps.addEventListener("change", () => {
           writeStored(RACE_LAPS_STORAGE_KEY, raceLaps.value);
         });
+        raceOpponents.addEventListener("change", () => {
+          writeStored(RACE_OPPONENTS_STORAGE_KEY, raceOpponents.value);
+        });
 
         const setupLaunch = (
           form,
@@ -800,6 +818,7 @@
           raceFlag,
           aiSelect = null,
           lapsSelect = null,
+          opponentsSelect = null,
         ) => {
           if (!form) return;
           form.addEventListener("submit", (event) => {
@@ -823,6 +842,9 @@
             if (lapsSelect) {
               url.searchParams.set("laps", lapsSelect.value);
             }
+            if (opponentsSelect) {
+              url.searchParams.set("opponents", opponentsSelect.value);
+            }
             window.location.assign(url.toString());
           });
         };
@@ -839,6 +861,7 @@
           "1",
           raceAi,
           raceLaps,
+          raceOpponents,
         );
 
         const RELAY_STORAGE_KEY = "lapster.net.relay.v1";
