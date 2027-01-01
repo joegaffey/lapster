@@ -14,6 +14,12 @@ roadside barriers and fences, and a non-zero start/finish fraction.
   Lapster GLB exporter via the hosted Download button. They are generated
   inputs; edit the track-ed project and re-export instead of hand-editing them.
 - `track.json` uses `sim-track-glb-v2` with a `race` block at version 2.
+- Per ADR-0035, the export carries authored conifer card placements in the
+  top-level `trees` array (702 trees: base position, yaw, width, height,
+  Klamtii variant 0..3) instead of 3D `prop_tree_*` visual nodes/materials.
+  Tree-trunk collision is retained via `col_prop`. `track-pack` appends the
+  placements as the synthetic `tree_placements` visual mesh/material; there
+  are no `prop_tree_*` visual meshes in the baked pack.
 - The skidpad road texture and road-aligned UVs are now track-ed's default GLB
   export, with no manual post-override: image 0 (the `asphalt` material
   base-colour image) is the skidpad05 road texture (`tracknew.DDS`, 512x256),
@@ -21,10 +27,14 @@ roadside barriers and fences, and a non-zero start/finish fraction.
   skidpad; grass stays world-planar). Re-exporting from track-ed reproduces
   both.
 - Latest export stats:
-  - `track.glb`: 26,054,156 bytes,
-    SHA-256 `be11dac1452592de5c13931a4350a62d2f5eb2ecdc3cd4b9c3a8ec7febc57f56`.
-  - `track.json`: 48,343 bytes,
-    SHA-256 `d7e6f45db1678f4e58ec1108ca727c1591888ebc1bb38ae2c38e49357dc5f8c8`.
+  - `track.glb`: 8,611,444 bytes,
+    SHA-256 `45a9df6f6584bc02c4ae5719331af195e1cb230960f4a95910279635a3683106`.
+  - `track.json`: 214,588 bytes,
+    SHA-256 `470f073999ec23bf66a11360a553dd90b1e2c48eec345f109475d0738e5433ef`.
+
+To regenerate, re-export the track-ed project with the
+`lapster-glb-track` profile (which writes `track.json` `trees` and no 3D
+`prop_tree_*` visuals), then re-bake with `bake-glb-track` below.
 
 ## Roadside barriers and fences
 
@@ -48,8 +58,10 @@ cargo run --release -p asset-compiler -- bake-glb-track fixtures/tracks/loop-spl
 The compiler is deterministic: re-baking the same `track.json` and `track.glb`
 produces byte-identical output.
 
-Latest bake: 35,646,232 bytes,
-SHA-256 `06c6b284579cfd2bb28870875ea11b07cb41ee3db4b5f2bb53ea7526ed4683a9`.
+Latest bake: 12,542,552 bytes,
+SHA-256 `2d9724ce9557b513bccda1235604f8f4014e61fd36cd34fae7fac24f669390f7`.
+It contains 15 meshes/materials including the synthetic `tree_placements` mesh
+and material, with no `prop_tree_*` visual meshes.
 
 ## Smoothing
 
@@ -65,3 +77,6 @@ The project uses `samplesPerSegment: 32` for a smoother visual road ribbon.
   `layout.points[0]`.
 - Grid: 10 pole-first slots.
 - Sectors: 4 equal sectors covering `[0, 1]`.
+- Trees: 702 authored placements encoded in the synthetic `tree_placements`
+  mesh (3 duplicate vertices per tree), no 3D `prop_tree_*` visuals, and
+  `col_prop` tree-trunk collision retained.

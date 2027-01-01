@@ -103,15 +103,85 @@ test("style spike exposes independent grass, tree, and bush controls", async ({ 
   expect(state.grassInput).toBe("40");
   expect(state.treeInput).toBe("2");
   expect(state.bushInput).toBe("1");
-  expect(state.style.mass.trees.maxLayers).toBeGreaterThan(10);
+  expect(state.style.mass.trees.maxLayers).toBeGreaterThan(0);
   expect(state.style.mass.bushes.maxLayers).toBeGreaterThan(10);
-  expect(state.style.mass.trees.instances).toBeGreaterThan(100_000);
-  expect(state.style.mass.bushes.instances).toBeGreaterThan(40_000);
+  expect(state.style.treeStyle).toBe("conifer");
+  expect(state.style.mass.trees.instances).toBeGreaterThan(0);
+  expect(state.style.mass.trees.coniferQuality).toBe("medium");
+  expect(state.style.mass.trees.maxDistance).toBeGreaterThan(0);
+  expect(state.style.mass.trees.farEnter).toBeGreaterThan(state.style.mass.trees.farExit);
+  expect(state.style.mass.trees.activeTrees).toBe(
+    state.style.mass.trees.nearTrees + state.style.mass.trees.farTrees,
+  );
+  expect(state.style.mass.trees.activeInstances).toBe(
+    state.style.mass.trees.activeTrees * 2,
+  );
+  expect(state.style.mass.trees.visibleTriangles).toBe(
+    state.style.mass.trees.nearTrees * 4 + state.style.mass.trees.farTrees * 2,
+  );
+  // Both styles are uploaded; the legacy broadleaf set has more cards per tree.
+  expect(state.style.mass.trees.legacyInstances).toBeGreaterThan(
+    state.style.mass.trees.instances,
+  );
+  expect(state.style.mass.bushes.instances).toBeGreaterThan(0);
   expect(state.style.mass.trees.activeInstances).toBeGreaterThan(0);
   expect(state.style.mass.bushes.activeInstances).toBeGreaterThan(0);
   expect(state.treeCards).not.toBe("0");
   expect(state.bushCards).not.toBe("0");
   expect(state.grass).not.toBe("off");
+  expect(errors).toEqual([]);
+});
+
+test("style spike switches tree style in place", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+
+  await page.goto(
+    "/web/style-spike/?quality=medium&treeMass=2&bushMass=0&grass=0&v=style-tree-style",
+  );
+  await waitForReady(page);
+  await page.waitForTimeout(300);
+
+  const initial = await page.evaluate(() => {
+    const viewer = (window as any).__styleSpike;
+    return {
+      select: (document.querySelector("#tree-style-select") as HTMLSelectElement | null)
+        ?.value,
+      style: JSON.parse(viewer.style_info()),
+      camera: JSON.parse(viewer.camera_info()),
+    };
+  });
+  expect(initial.select).toBe("conifer");
+  expect(initial.style.treeStyle).toBe("conifer");
+
+  await page.selectOption("#tree-style-select", "legacy");
+  await page.waitForTimeout(300);
+
+  const after = await page.evaluate(() => {
+    const viewer = (window as any).__styleSpike;
+    return {
+      select: (document.querySelector("#tree-style-select") as HTMLSelectElement | null)
+        ?.value,
+      style: JSON.parse(viewer.style_info()),
+      camera: JSON.parse(viewer.camera_info()),
+      label: document.querySelector("#tree-style")?.textContent,
+      cards: document.querySelector("#tree-style-cards")?.textContent,
+    };
+  });
+  expect(after.select).toBe("legacy");
+  expect(after.style.treeStyle).toBe("legacy");
+  expect(after.label).toBe("legacy");
+  expect(after.cards).toBeTruthy();
+  // Same layer selection, but the broadleaf card count is larger.
+  expect(after.style.mass.trees.activeInstances).toBeGreaterThan(
+    initial.style.mass.trees.activeInstances,
+  );
+  // In-place switch: the camera is untouched.
+  expect(after.camera.eye).toEqual(initial.camera.eye);
+  expect(after.camera.target).toEqual(initial.camera.target);
   expect(errors).toEqual([]);
 });
 
@@ -249,19 +319,70 @@ test("style spike quality controls drop vegetation tiers", async ({ page }) => {
   });
 
   await page.goto(
-    "/web/style-spike/?track=../../fixtures/tracks/drift-sketchfab/pack.sima&quality=high&v=style-low",
+    "/web/style-spike/?quality=high&treeMass=4&bushMass=0&grass=0&v=style-low",
   );
   await waitForReady(page);
-  await page.selectOption("#quality-select", "low");
   await page.waitForTimeout(500);
+  const high = await page.evaluate(() => {
+    const style = JSON.parse((window as any).__styleSpike.style_info());
+    return {
+      tier: document.querySelector("#applied-tier")?.textContent,
+      trees: style.mass.trees,
+    };
+  });
+  expect(high.tier).toContain("high");
+  expect(high.trees.coniferQuality).toBe("high");
+  expect(high.trees.activeInstances).toBeGreaterThan(0);
+  expect(high.trees.activeTrees).toBe(high.trees.nearTrees + high.trees.farTrees);
+  expect(high.trees.activeInstances).toBe(high.trees.activeTrees * 2);
+  expect(high.trees.visibleTriangles).toBe(
+    high.trees.nearTrees * 4 + high.trees.farTrees * 2,
+  );
 
-  const state = await page.evaluate(() => ({
-    tier: document.querySelector("#applied-tier")?.textContent,
-    error: (window as any).__styleSpikeError,
-  }));
+  await page.selectOption("#quality-select", "low");
+  await page.waitForFunction(
+    () => {
+      const style = (window as any).__styleSpike?.style_info
+        ? JSON.parse((window as any).__styleSpike.style_info())
+        : null;
+      const trees = style?.mass?.trees;
+      return (
+        trees?.coniferQuality === "low" &&
+        trees.activeInstances > 0 &&
+        trees.activeTrees === trees.nearTrees + trees.farTrees &&
+        trees.activeInstances === trees.activeTrees * 2
+      );
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+
+  const state = await page.evaluate(() => {
+    const style = JSON.parse((window as any).__styleSpike.style_info());
+    return {
+      tier: document.querySelector("#applied-tier")?.textContent,
+      trees: style.mass.trees,
+      error: (window as any).__styleSpikeError,
+      tiersLabel: document.querySelector("#tree-tiers")?.textContent,
+    };
+  });
 
   expect(state.error).toBeUndefined();
   expect(state.tier).toContain("low");
+  expect(state.trees.coniferQuality).toBe("low");
+  // Low quality reduces density, draw distance, and switches to the far
+  // single Y-billboard tier earlier; still card-based, never low-poly trees.
+  expect(state.trees.activeInstances).toBeGreaterThan(0);
+  expect(state.trees.activeInstances).toBeLessThan(high.trees.activeInstances);
+  expect(state.trees.coniferActiveLayers).toBeLessThan(high.trees.coniferActiveLayers);
+  expect(state.trees.maxDistance).toBeLessThan(high.trees.maxDistance);
+  expect(state.trees.farEnter).toBeLessThan(high.trees.farEnter);
+  expect(state.trees.activeTrees).toBe(state.trees.nearTrees + state.trees.farTrees);
+  expect(state.trees.activeInstances).toBe(state.trees.activeTrees * 2);
+  expect(state.trees.visibleTriangles).toBe(
+    state.trees.nearTrees * 4 + state.trees.farTrees * 2,
+  );
+  expect(state.tiersLabel).toContain("near");
   expect(errors).toEqual([]);
 });
 

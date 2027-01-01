@@ -517,6 +517,58 @@ impl RendererSet {
     pub fn set_msaa_samples(&mut self, requested: u32) -> u32 {
         fan_out_value!(self, set_msaa_samples, requested)
     }
+
+    pub fn set_tree_mass(&mut self, layers: u32) -> u32 {
+        fan_out_value!(self, set_tree_mass, layers)
+    }
+
+    pub fn set_tree_style(&mut self, legacy: bool) {
+        fan_out!(self, set_tree_style, legacy);
+    }
+
+    pub fn set_conifer_quality(&mut self, quality: crate::vegetation::ConiferQuality) {
+        fan_out!(self, set_conifer_quality, quality);
+    }
+
+    pub fn tree_mass_max_layers(&self) -> u32 {
+        self.primary().tree_mass_max_layers()
+    }
+
+    pub fn tree_mass_requested_layers(&self) -> u32 {
+        self.primary().tree_mass_requested_layers()
+    }
+
+    pub fn conifer_active_layers(&self) -> u32 {
+        self.primary().conifer_active_layers()
+    }
+
+    pub fn tree_mass_instance_count(&self) -> u32 {
+        self.primary().tree_mass_instance_count()
+    }
+
+    pub fn legacy_tree_mass_instance_count(&self) -> u32 {
+        self.primary().legacy_tree_mass_instance_count()
+    }
+
+    pub fn tree_mass_active_instances(&self) -> u32 {
+        self.primary().tree_mass_active_instances()
+    }
+
+    pub fn conifer_active_trees(&self) -> u32 {
+        self.primary().conifer_active_trees()
+    }
+
+    pub fn conifer_near_trees(&self) -> u32 {
+        self.primary().conifer_near_trees()
+    }
+
+    pub fn conifer_far_trees(&self) -> u32 {
+        self.primary().conifer_far_trees()
+    }
+
+    pub fn conifer_quality(&self) -> crate::vegetation::ConiferQuality {
+        self.primary().conifer_quality()
+    }
 }
 
 impl std::ops::Deref for RendererSet {

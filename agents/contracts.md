@@ -51,6 +51,13 @@ source is `crates/sim-types/src/asset.rs`; the mirror is
 JSON and `bake-glb --calibration <file>` folds it into the pack and
 `source_hash`. See ADR-0033 and ADR-0034.
 
+Authored tree placements (ADR-0035) are an internal track-ed/track-pack/sim-render
+convention encoded in the existing `TrackVisual` buffers: `track.json` may carry
+an optional `trees` array, and `track-pack` appends a synthetic
+`tree_placements` mesh (3 duplicate vertices per tree: position = base,
+normal = `[width_m, height_m, variant]`, uv = `[yaw_rad, 0]`, degenerate
+indices). Packs without it are unchanged; `SCHEMA_VERSION` stays 4.
+
 ## Rules
 
 1. Only the architect edits canonical contracts and mirrors.

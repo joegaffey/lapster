@@ -66,3 +66,4 @@ Use `template.md`. Name files `NNNN-kebab-title.md` with a sequential number.
 | [0032](0032-unified-track-start-grid.md) | Unified track start grid and drift race data | Accepted |
 | [0033](0033-car-calibration-metadata.md) | Per-car visual calibration metadata | Accepted |
 | [0034](0034-steering-wheel-placement-calibration.md) | Steering wheel placement calibration | Accepted |
+| [0035](0035-authored-conifer-card-trees.md) | Authored conifer billboard card trees | Accepted |

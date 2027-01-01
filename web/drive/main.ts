@@ -3433,19 +3433,60 @@ async function boot() {
     carPaint,
     slotPaintable,
   };
-  let viewer: DriveViewer = await DriveViewer.create(
-    canvas,
-    xrSource.trackPackBytes,
-    xrSource.slotCarPacks,
-    xrSource.carBay,
-    xrSource.tuningJson,
-    xrSource.remoteSlots,
-    xrSource.carPaint,
-    xrSource.slotPaintable,
-  );
-  const treeDetail = new URLSearchParams(window.location.search).get("trees");
-  if (treeDetail === "high" || treeDetail === "low" || treeDetail === "cards") {
-    viewer.set_tree_detail(treeDetail);
+  // Default Drive renders authored `tree_placements` card trees automatically
+  // when the pack has them (the renderer detects them in the scene build).
+  // `?trees=conifer` asks for procedural Klamtii conifer mass on tracks without
+  // authored placements; authored placements still take precedence.
+  const treeParam = params.get("trees");
+  const coniferTrees = treeParam === "conifer";
+  let viewer: DriveViewer = coniferTrees
+    ? await DriveViewer.create_with_trees(
+        canvas,
+        xrSource.trackPackBytes,
+        xrSource.slotCarPacks,
+        xrSource.carBay,
+        xrSource.tuningJson,
+        xrSource.remoteSlots,
+        xrSource.carPaint,
+        xrSource.slotPaintable,
+        "conifer",
+      )
+    : await DriveViewer.create(
+        canvas,
+        xrSource.trackPackBytes,
+        xrSource.slotCarPacks,
+        xrSource.carBay,
+        xrSource.tuningJson,
+        xrSource.remoteSlots,
+        xrSource.carPaint,
+        xrSource.slotPaintable,
+      );
+  if (coniferTrees) {
+    const treeMassRaw = params.get("treeMass");
+    if (treeMassRaw !== null) {
+      const treeMassParam = Number(treeMassRaw);
+      if (Number.isFinite(treeMassParam) && treeMassParam >= 0) {
+        viewer.set_tree_mass(Math.trunc(treeMassParam));
+      }
+    }
+    const treeQuality = (
+      params.get("treeQuality") ??
+      params.get("quality") ??
+      ""
+    ).toLowerCase();
+    if (
+      treeQuality === "low" ||
+      treeQuality === "medium" ||
+      treeQuality === "high"
+    ) {
+      viewer.set_vegetation_tier(treeQuality);
+    }
+  } else if (
+    treeParam === "high" ||
+    treeParam === "low" ||
+    treeParam === "cards"
+  ) {
+    viewer.set_tree_detail(treeParam);
   }
   if (collisionDebug) {
     viewer.set_collision_debug(true);
