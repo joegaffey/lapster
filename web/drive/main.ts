@@ -173,6 +173,8 @@ declare global {
 
 interface DriveRaceOverlayApi {
   showResults: () => boolean;
+  finishAi: (slot: number) => boolean;
+  finishPlayer: () => boolean;
   state: () => string;
 }
 
@@ -541,6 +543,10 @@ let localRace = false;
 let playerGridSlot = 0;
 let raceLaps = DEFAULT_RACE_LAPS;
 let raceGeneration = 0;
+// Generation of an in-flight local-race re-grid. While it matches the current
+// raceGeneration, stale worker frames from the previous race are ignored so a
+// finished race cannot reopen the results during the async pause/placement.
+let racePreparingGeneration: number | null = null;
 let inputLocked = false;
 // `?spectate=1..9` follows an AI car with a locked, neutral player input.
 let spectatorMode = false;
@@ -710,21 +716,28 @@ function updateRaceHud(telemetry: any) {
   }
   racePanel.hidden = false;
   if (raceDirector) {
-    raceDirector.updatePlayer(race);
-    const view = raceDirector.view();
-    const displayLap = Math.min(Math.max(1, race.lap), view.totalLaps);
-    raceLapLabel.textContent = `${displayLap}/${view.totalLaps}`;
-    racePositionStat.hidden = false;
-    racePositionLabel.textContent = `P${view.playerPosition}/${view.cars.length}`;
-    if (view.playerFinished && !resultsShown) {
-      showRaceResults(view);
-    } else if (resultsShown) {
-      // AI cars can finish after the player. Keep the visible rows in sync
-      // without rebuilding the DOM (or re-uploading the XR texture) every
-      // frame; a result row only changes when a time, position, or lap does.
-      const rows = buildRaceResultRows(view);
-      if (raceResultSignature(rows) !== resultsSignature) {
-        showResultRows(rows);
+    if (racePreparingGeneration === raceGeneration) {
+      // The worker still reports the previous (possibly finished) race while
+      // it is being paused and re-gridded. Ignore those frames so results stay
+      // hidden and the pre-race gate can appear once placement completes.
+      raceResults.hidden = true;
+    } else {
+      raceDirector.updatePlayer(race);
+      const view = raceDirector.view();
+      const displayLap = Math.min(Math.max(1, race.lap), view.totalLaps);
+      raceLapLabel.textContent = `${displayLap}/${view.totalLaps}`;
+      racePositionStat.hidden = false;
+      racePositionLabel.textContent = `P${view.playerPosition}/${view.cars.length}`;
+      if (view.playerFinished && !resultsShown) {
+        showRaceResults(view);
+      } else if (resultsShown) {
+        // AI cars can finish after the player. Keep the visible rows in sync
+        // without rebuilding the DOM (or re-uploading the XR texture) every
+        // frame; a result row only changes when a time, position, or lap does.
+        const rows = buildRaceResultRows(view);
+        if (raceResultSignature(rows) !== resultsSignature) {
+          showResultRows(rows);
+        }
       }
     }
   } else {
@@ -2646,70 +2659,81 @@ async function startRace(generation: number): Promise<void> {
   }
 }
 
+function endLocalRacePreparation(generation: number): void {
+  if (racePreparingGeneration === generation) {
+    racePreparingGeneration = null;
+  }
+}
+
 async function prepareLocalRace(): Promise<void> {
   const generation = raceGeneration + 1;
   raceGeneration = generation;
-  clearCountdownTimers();
-  raceCountdown.hidden = true;
-  raceCountdown.textContent = "";
-  clearPreRace();
-  inputLocked = true;
-  clearRaceResults();
-  const viewer = window.__driveViewer;
-  if (!viewer) {
-    inputLocked = false;
-    return;
-  }
-  if (physics) {
-    workerRaceHold = true;
-    try {
-      // Pause before re-gridding so the placement frames are the only fresh AI
-      // frames published before the ready gate.
-      await reconcileWorkerPause();
-      if (generation !== raceGeneration) {
-        return;
-      }
-    } catch (error) {
-      console.warn("race grid placement failed", error);
-      if (generation === raceGeneration) {
-        workerRaceHold = false;
-        void reconcileWorkerPause();
-      }
+  racePreparingGeneration = generation;
+  try {
+    clearCountdownTimers();
+    raceCountdown.hidden = true;
+    raceCountdown.textContent = "";
+    clearPreRace();
+    inputLocked = true;
+    clearRaceResults();
+    const viewer = window.__driveViewer;
+    if (!viewer) {
       inputLocked = false;
       return;
     }
-  }
-  raceDirector?.reset();
-  // Drop any frames from a previous run after the worker is paused, then let
-  // the placement frames through so the AI are visible on the grid.
-  resetAiBuffers();
-  playerState?.clear();
-  aiIgnoreFrames = false;
-  viewer.place_on_race_grid(playerGridSlot);
-  if (physics) {
-    try {
-      await physics.placeOnRaceGrid(playerGridSlot);
-      if (generation !== raceGeneration) {
+    if (physics) {
+      workerRaceHold = true;
+      try {
+        // Pause before re-gridding so the placement frames are the only fresh AI
+        // frames published before the ready gate.
+        await reconcileWorkerPause();
+        if (generation !== raceGeneration) {
+          return;
+        }
+      } catch (error) {
+        console.warn("race grid placement failed", error);
+        if (generation === raceGeneration) {
+          workerRaceHold = false;
+          void reconcileWorkerPause();
+        }
+        inputLocked = false;
         return;
       }
-      // Placement keeps the tick, so drop history explicitly and let the next
-      // frame seed the new grid pose instead of interpolating from the old one.
-      playerState?.clear();
-    } catch (error) {
-      console.warn("race grid placement failed", error);
-      if (generation === raceGeneration) {
-        workerRaceHold = false;
-        void reconcileWorkerPause();
+    }
+    raceDirector?.reset();
+    // Drop any frames from a previous run after the worker is paused, then let
+    // the placement frames through so the AI are visible on the grid.
+    resetAiBuffers();
+    playerState?.clear();
+    aiIgnoreFrames = false;
+    viewer.place_on_race_grid(playerGridSlot);
+    if (physics) {
+      try {
+        await physics.placeOnRaceGrid(playerGridSlot);
+        if (generation !== raceGeneration) {
+          return;
+        }
+        // Placement keeps the tick, so drop history explicitly and let the next
+        // frame seed the new grid pose instead of interpolating from the old one.
+        playerState?.clear();
+      } catch (error) {
+        console.warn("race grid placement failed", error);
+        if (generation === raceGeneration) {
+          workerRaceHold = false;
+          void reconcileWorkerPause();
+        }
+        aiIgnoreFrames = false;
+        inputLocked = false;
+        return;
       }
-      aiIgnoreFrames = false;
-      inputLocked = false;
+    }
+    if (generation !== raceGeneration) {
       return;
     }
+    showPreRace();
+  } finally {
+    endLocalRacePreparation(generation);
   }
-  if (generation !== raceGeneration) {
-    return;
-  }
-  showPreRace();
 }
 
 function reset() {
@@ -3719,6 +3743,30 @@ async function boot() {
           return false;
         }
         raceDirector.updateAi(slot, {
+          available: true,
+          lap: raceDirector.totalLaps + 1,
+          sector: 1,
+          progress: 1,
+          distance_m: car.distanceM,
+          wrong_way: false,
+          started: true,
+          current_lap_time: 0,
+          last_lap_time: car.lastLapTime,
+          best_lap_time: car.bestLapTime,
+        });
+        return true;
+      },
+      finishPlayer: () => {
+        if (!raceDirector) {
+          return false;
+        }
+        const car = raceDirector
+          .view()
+          .cars.find((entry) => entry.isPlayer);
+        if (!car) {
+          return false;
+        }
+        raceDirector.updatePlayer({
           available: true,
           lap: raceDirector.totalLaps + 1,
           sector: 1,

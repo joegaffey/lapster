@@ -414,14 +414,14 @@
         text-transform: none;
       }
       .race-prerace-meta {
-        margin: 0 0 12px;
+        margin: 0 0 10px;
         color: #8f9bab;
         font-size: 12px;
       }
       .race-prerace-field {
         display: grid;
         gap: 4px;
-        margin: 0 0 14px;
+        margin: 0;
         padding: 0;
         list-style: none;
       }
@@ -458,6 +458,7 @@
       }
       #race-ready {
         width: 100%;
+        margin: 0 0 8px;
         border: 1px solid #38bdf8;
         border-radius: 3px;
         background: #38bdf8;
@@ -478,7 +479,7 @@
         cursor: default;
       }
       .race-prerace-hint {
-        margin: 10px 0 0;
+        margin: 0 0 12px;
         color: #667080;
         font-size: 11px;
         text-align: center;
@@ -877,9 +878,9 @@
       <div class="race-prerace-eyebrow">Race</div>
       <h2 id="race-prerace-title">Ready to race</h2>
       <p id="race-prerace-meta" class="race-prerace-meta" data-testid="race-prerace-meta">5 laps · 4 cars</p>
-      <ol id="race-prerace-field" class="race-prerace-field" data-testid="race-prerace-field"></ol>
       <button id="race-ready" data-testid="race-ready" type="button">Ready / Start</button>
       <p class="race-prerace-hint">Press Enter, tap Ready, or press your wheel's Ready button.</p>
+      <ol id="race-prerace-field" class="race-prerace-field" data-testid="race-prerace-field"></ol>
     </section>
     <canvas
       id="race-overlay"
