@@ -54,7 +54,7 @@ imply manufacturer affiliation.
 - Category: `road`
 - Differential manifest hint: `0.35` (LSD)
 - Drivetrain layout: `rear` (RWD)
-- SHA-256: `4baf7e77ec9a1f8c277bc1a3ea75a78f1e51a74b2d2b7c291bebf930904c4328`
+- SHA-256: `3814136c73145e8a005bc0c4676473f5bf43f881555ce675d5ea351561d32d29`
 - Byte size: 2,797,812 bytes.
 - Schema: 4
 - 31,273 vertices, 30,723 triangles, 8 materials, 1 texture, 11 draw calls.

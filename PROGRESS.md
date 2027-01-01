@@ -1,6 +1,6 @@
 # Project Progress
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 Current phase: **Additional road car imports (Shelby, S2000, Clio Cup, Lotus 3-Eleven)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
@@ -29,6 +29,17 @@ and this file before continuing. Detailed history is archived in
   `body_lens`, while Clio taillights/`TAILLIGHT_LENS_BOOT` stay in textured
   `body_lens` and `_mm_lights` headlight lenses stay in `body_lens`. Clio pack
   re-baked; scoped tests pass; garage render verified light headlights.
+- Fixed incorrect tyre/tread texture orientation on the new imported road
+  cars: the GLB importer now selects the source `texCoord` set, applies
+  `KHR_texture_transform`, honours sampler wrap modes in vertex-colour
+  sampling, and groups body primitives by source image rather than dimensions.
+  Textured wheel import now builds a single wheel atlas covering the distinct
+  wheel source images (Clio 4, Mercedes 3, Shelby 3, S2000 4, Lotus 4) with
+  per-tile repeat/clamp/mirror remapping instead of applying only the first
+  wheel texture, plus synthetic regression tests for transform/texCoord/wrap
+  and the wheel atlas. Re-baked Clio Cup, Mercedes, S2000, and Lotus packs
+  (Shelby bytes unchanged); scoped asset/compiler/track-pack tests and
+  all-targets clippy pass. No contract or renderer change.
 - Added `web/vite.config.ts` and `npm --prefix web run dev` for the LAN Vite
   dev preview on `0.0.0.0:3004` (dev-only; live viewer `main.ts` and
   `physics-worker.ts`, no-cache self-unregistering `/web/sw.js` stub, repo-root

@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::image::Format;
+use gltf::texture::WrappingMode;
 use image::imageops::FilterType;
 use sha2::{Digest, Sha256};
 use sim_types::{
@@ -47,20 +48,295 @@ pub struct ImportedCar {
     pub warnings: Vec<String>,
 }
 
+/// Effective glTF base-colour texture mapping for a primitive. `uv_set` honours
+/// `textureInfo.texCoord`, and any `KHR_texture_transform` offset/rotation/scale
+/// is baked into the UVs (and texCoord override) so both texture-backed and
+/// vertex-colour sampling preserve the source mapping.
+#[derive(Clone, Copy, Debug)]
+struct TextureMapping {
+    image: Option<usize>,
+    uv_set: u32,
+    offset: [f32; 2],
+    rotation: f32,
+    scale: [f32; 2],
+    wrap_s: WrappingMode,
+    wrap_t: WrappingMode,
+}
+
+impl Default for TextureMapping {
+    fn default() -> Self {
+        Self {
+            image: None,
+            uv_set: 0,
+            offset: [0.0; 2],
+            rotation: 0.0,
+            scale: [1.0; 2],
+            wrap_s: WrappingMode::Repeat,
+            wrap_t: WrappingMode::Repeat,
+        }
+    }
+}
+
+impl TextureMapping {
+    fn from_material(material: &gltf::Material<'_>) -> Self {
+        let Some(info) = material.pbr_metallic_roughness().base_color_texture() else {
+            return Self::default();
+        };
+        let texture = info.texture();
+        let sampler = texture.sampler();
+        let mut mapping = Self {
+            image: Some(texture.source().index()),
+            uv_set: info.tex_coord(),
+            wrap_s: sampler.wrap_s(),
+            wrap_t: sampler.wrap_t(),
+            ..Self::default()
+        };
+        if let Some(transform) = info.texture_transform() {
+            if let Some(uv_set) = transform.tex_coord() {
+                mapping.uv_set = uv_set;
+            }
+            mapping.offset = transform.offset();
+            mapping.rotation = transform.rotation();
+            mapping.scale = transform.scale();
+        }
+        mapping
+    }
+
+    fn from_primitive(primitive: &gltf::Primitive<'_>) -> Self {
+        Self::from_material(&primitive.material())
+    }
+
+    /// Apply KHR_texture_transform to a source UV:
+    /// `uv' = rotation * (scale * uv) + offset`.
+    fn transform_uv(&self, uv: [f32; 2]) -> [f32; 2] {
+        let u = uv[0] * self.scale[0];
+        let v = uv[1] * self.scale[1];
+        let (sin, cos) = self.rotation.sin_cos();
+        [
+            cos * u - sin * v + self.offset[0],
+            sin * u + cos * v + self.offset[1],
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WheelUvSource {
+    image: usize,
+    wrap_s: WrappingMode,
+    wrap_t: WrappingMode,
+}
+
+const WHEEL_TILE_MAX_DIM: u32 = 512;
+const WHEEL_CELL_MAX_INNER_DIM: u32 = 1024;
+const WHEEL_ATLAS_PAD: u32 = 2;
+const WHEEL_WHITE_PATCH: u32 = 8;
+
+#[derive(Clone, Copy, Debug)]
+struct WheelAxisPlan {
+    start: i32,
+    copies: u32,
+}
+
+fn wheel_axis_plan(min: f32, max: f32, wrap: WrappingMode) -> WheelAxisPlan {
+    if !min.is_finite() || !max.is_finite() {
+        return WheelAxisPlan {
+            start: 0,
+            copies: 1,
+        };
+    }
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    match wrap {
+        WrappingMode::ClampToEdge => WheelAxisPlan {
+            start: 0,
+            copies: 1,
+        },
+        WrappingMode::Repeat => {
+            let start = lo.floor() as i64;
+            let end = hi.ceil() as i64;
+            WheelAxisPlan {
+                start: start.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+                copies: (end - start).clamp(1, 64) as u32,
+            }
+        }
+        WrappingMode::MirroredRepeat => {
+            let start = ((lo / 2.0).floor() * 2.0) as i64;
+            let end = ((hi / 2.0).ceil() * 2.0) as i64;
+            WheelAxisPlan {
+                start: start.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+                copies: (end - start).clamp(2, 64) as u32,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WheelTilePlan {
+    key: WheelUvSource,
+    start_x: i32,
+    copies_x: u32,
+    start_y: i32,
+    copies_y: u32,
+    base_width: u32,
+    base_height: u32,
+    cell_x: u32,
+    cell_y: u32,
+    cell_width: u32,
+    cell_height: u32,
+}
+
+impl WheelTilePlan {
+    fn inner_x(self) -> u32 {
+        self.cell_x + WHEEL_ATLAS_PAD
+    }
+
+    fn inner_y(self) -> u32 {
+        self.cell_y + WHEEL_ATLAS_PAD
+    }
+
+    fn inner_width(self) -> u32 {
+        self.base_width * self.copies_x
+    }
+
+    fn inner_height(self) -> u32 {
+        self.base_height * self.copies_y
+    }
+
+    fn map_uv(self, uv: [f32; 2], atlas_width: u32, atlas_height: u32) -> [f32; 2] {
+        let map_axis = |coord: f32,
+                        wrap: WrappingMode,
+                        start: i32,
+                        copies: u32,
+                        inner_start: u32,
+                        extent: u32,
+                        atlas_dim: u32| {
+            let local = match wrap {
+                WrappingMode::ClampToEdge => coord.clamp(0.0, 1.0),
+                WrappingMode::Repeat | WrappingMode::MirroredRepeat => {
+                    ((coord - start as f32) / copies.max(1) as f32).clamp(0.0, 1.0)
+                }
+            };
+            (inner_start as f32 + local * extent as f32) / atlas_dim.max(1) as f32
+        };
+        [
+            map_axis(
+                uv[0],
+                self.key.wrap_s,
+                self.start_x,
+                self.copies_x,
+                self.inner_x(),
+                self.inner_width(),
+                atlas_width,
+            ),
+            map_axis(
+                uv[1],
+                self.key.wrap_t,
+                self.start_y,
+                self.copies_y,
+                self.inner_y(),
+                self.inner_height(),
+                atlas_height,
+            ),
+        ]
+    }
+}
+
+struct WheelTileSpec {
+    key: WheelUvSource,
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+impl WheelTileSpec {
+    fn include(&mut self, uv: [f32; 2]) {
+        for axis in 0..2 {
+            self.min[axis] = self.min[axis].min(uv[axis]);
+            self.max[axis] = self.max[axis].max(uv[axis]);
+        }
+    }
+}
+
+struct WheelMeshData {
+    mesh: MeshBuffers,
+    uv_sources: Vec<Option<WheelUvSource>>,
+    /// Colours used when the wheel mesh samples a baked texture: source
+    /// base-colour factors for textured primitives, sampled factor colours for
+    /// untextured ones.
+    textured_colors: Vec<[f32; 3]>,
+}
+
+impl WheelMeshData {
+    fn new() -> Self {
+        Self {
+            mesh: empty_mesh(),
+            uv_sources: Vec::new(),
+            textured_colors: Vec::new(),
+        }
+    }
+
+    fn append_wheel_primitive(
+        &mut self,
+        primitive: &gltf::Primitive<'_>,
+        buffers: &[gltf::buffer::Data],
+        images: &[gltf::image::Data],
+        matrix: Mat4,
+        center: Vec3,
+    ) -> Result<()> {
+        let mapping = TextureMapping::from_primitive(primitive);
+        let factor = primitive
+            .material()
+            .pbr_metallic_roughness()
+            .base_color_factor();
+        let factor_color = [factor[0], factor[1], factor[2]];
+        let start = self.mesh.positions.len();
+        append_primitive(
+            &mut self.mesh,
+            primitive,
+            buffers,
+            images,
+            matrix,
+            Some(center),
+            None,
+        )?;
+        let end = self.mesh.positions.len();
+        let source = mapping.image.map(|image| WheelUvSource {
+            image,
+            wrap_s: mapping.wrap_s,
+            wrap_t: mapping.wrap_t,
+        });
+        for index in start..end {
+            self.uv_sources.push(source);
+            let color = if source.is_some() {
+                factor_color
+            } else {
+                self.mesh.colors[index]
+            };
+            self.textured_colors.push(color);
+        }
+        Ok(())
+    }
+
+    fn append_mesh(&mut self, input: &WheelMeshData) {
+        append_mesh(&mut self.mesh, &input.mesh);
+        self.uv_sources.extend_from_slice(&input.uv_sources);
+        self.textured_colors
+            .extend_from_slice(&input.textured_colors);
+    }
+}
+
 struct WheelImport {
     source_name: String,
-    mesh: MeshBuffers,
+    data: WheelMeshData,
     center: Vec3,
 }
 
 struct WheelPart {
     source_name: String,
-    mesh: MeshBuffers,
+    data: WheelMeshData,
     center: Vec3,
 }
 
 struct BodyGroup {
-    key: (u32, u32),
+    key: Option<usize>,
     image: Option<usize>,
     mesh: MeshBuffers,
 }
@@ -375,7 +651,6 @@ pub fn import_car_with_textures_scaled(
     let mut wheel_parts = Vec::new();
     let mut warnings = Vec::new();
     let mut removed_logos = 0;
-    let mut wheel_texture_image = None;
     let mut stack = scene
         .nodes()
         .map(|node| (node, Mat4::IDENTITY))
@@ -401,29 +676,14 @@ pub fn import_car_with_textures_scaled(
         if let Some(mesh) = node.mesh() {
             if upper.contains("WHEEL") || mesh_has_wheel_material(&mesh) {
                 let center = wheel_center(car, &mesh, &buffers)?;
-                let mut wheel_mesh = empty_mesh();
+                let mut wheel_data = WheelMeshData::new();
                 for primitive in mesh.primitives() {
-                    let texture_image = primitive_texture_image(&primitive);
-                    if use_textures && wheel_texture_image.is_none() {
-                        wheel_texture_image = texture_image;
-                    }
-                    append_primitive(
-                        &mut wheel_mesh,
-                        &primitive,
-                        &buffers,
-                        &images,
-                        car,
-                        Some(center),
-                        if use_textures && texture_image.is_some() {
-                            Some([1.0, 1.0, 1.0])
-                        } else {
-                            None
-                        },
-                    )?;
+                    wheel_data
+                        .append_wheel_primitive(&primitive, &buffers, &images, car, center)?;
                 }
                 wheels.push(WheelImport {
                     source_name: name,
-                    mesh: wheel_mesh,
+                    data: wheel_data,
                     center,
                 });
             } else if is_wheel_assembly_part(&name) {
@@ -433,29 +693,13 @@ pub fn import_car_with_textures_scaled(
                 // the wheel radius and rotation include them; calipers remain
                 // static body geometry.
                 let center = wheel_center(car, &mesh, &buffers)?;
-                let mut part_mesh = empty_mesh();
+                let mut part_data = WheelMeshData::new();
                 for primitive in mesh.primitives() {
-                    let texture_image = primitive_texture_image(&primitive);
-                    if use_textures && wheel_texture_image.is_none() {
-                        wheel_texture_image = texture_image;
-                    }
-                    append_primitive(
-                        &mut part_mesh,
-                        &primitive,
-                        &buffers,
-                        &images,
-                        car,
-                        Some(center),
-                        if use_textures && texture_image.is_some() {
-                            Some([1.0, 1.0, 1.0])
-                        } else {
-                            None
-                        },
-                    )?;
+                    part_data.append_wheel_primitive(&primitive, &buffers, &images, car, center)?;
                 }
                 wheel_parts.push(WheelPart {
                     source_name: name,
-                    mesh: part_mesh,
+                    data: part_data,
                     center,
                 });
             } else if upper.contains("LOGO") {
@@ -559,10 +803,11 @@ pub fn import_car_with_textures_scaled(
                         )?;
                     } else {
                         let texture_image = primitive_texture_image(&primitive);
-                        let texture_size = texture_image
-                            .and_then(|index| images.get(index))
-                            .map(|image| (image.width, image.height));
-                        let key = texture_size.unwrap_or((0, 0));
+                        // Group by source image, not only by dimensions: two
+                        // same-size source textures must keep their own
+                        // material/UV mapping instead of merging into the
+                        // first image.
+                        let key = texture_image;
                         let group_index = body_groups.iter().position(|group| group.key == key);
                         let group_index = match group_index {
                             Some(index) => index,
@@ -575,9 +820,6 @@ pub fn import_car_with_textures_scaled(
                                 body_groups.len() - 1
                             }
                         };
-                        if body_groups[group_index].image.is_none() {
-                            body_groups[group_index].image = texture_image;
-                        }
                         let sample_light_color = upper.contains("LGT") || upper.contains("RLGTP");
                         append_primitive(
                             &mut body_groups[group_index].mesh,
@@ -628,21 +870,20 @@ pub fn import_car_with_textures_scaled(
             })
             .map(|(index, wheel)| (index, wheel.center.distance(part.center)));
         if let Some((index, _)) = nearest.filter(|(_, distance)| *distance <= match_tolerance) {
-            append_mesh(&mut wheels[index].mesh, &part.mesh);
+            wheels[index].data.append_mesh(&part.data);
         } else {
             warnings.push(format!(
                 "unmatched wheel assembly part {} kept as body geometry",
                 part.source_name
             ));
-            let mut translated = part.mesh;
+            let mut translated = part.data.mesh;
             for position in &mut translated.positions {
                 for (axis, offset) in position.iter_mut().zip(part.center.to_array()) {
                     *axis += offset;
                 }
             }
-            let key = (u32::MAX, body_groups.len() as u32);
             body_groups.push(BodyGroup {
-                key,
+                key: None,
                 image: None,
                 mesh: translated,
             });
@@ -682,7 +923,7 @@ pub fn import_car_with_textures_scaled(
                 .extend(group.mesh.indices.into_iter().map(|index| base + index));
         }
         body_groups.push(BodyGroup {
-            key: (0, 0),
+            key: None,
             image: None,
             mesh: merged,
         });
@@ -760,6 +1001,7 @@ pub fn import_car_with_textures_scaled(
         meshes.push(mesh_ref(&name, &group.mesh, material));
         mesh_buffers.push(group.mesh);
     }
+    let wheel_texture = prepare_wheel_texture(&mut wheels, &images, use_textures, &mut textures)?;
     let wheel_material = materials.len() as u16;
     let glass_material = wheel_material + 1;
     let dashboard_material = glass_material + 1;
@@ -767,7 +1009,7 @@ pub fn import_car_with_textures_scaled(
     let mut world_bounds = Some(body_bounds);
 
     for wheel in wheels {
-        let wheel_bounds = bounds(&wheel.mesh);
+        let wheel_bounds = bounds(&wheel.data.mesh);
         let extent = [
             wheel_bounds.max[0] - wheel_bounds.min[0],
             wheel_bounds.max[1] - wheel_bounds.min[1],
@@ -786,10 +1028,10 @@ pub fn import_car_with_textures_scaled(
         let mesh_index = meshes.len();
         meshes.push(mesh_ref(
             &format!("wheel_{label}"),
-            &wheel.mesh,
+            &wheel.data.mesh,
             wheel_material,
         ));
-        mesh_buffers.push(wheel.mesh.clone());
+        mesh_buffers.push(wheel.data.mesh.clone());
         wheel_visuals.push(WheelVisual {
             name: label.to_string(),
             mesh: mesh_index as u32,
@@ -834,13 +1076,6 @@ pub fn import_car_with_textures_scaled(
     let wheels: [WheelVisual; 4] = wheel_visuals
         .try_into()
         .map_err(|_| anyhow::anyhow!("GLB did not produce four wheel visuals"))?;
-    let wheel_texture = if use_textures {
-        wheel_texture_image
-            .map(|index| import_texture(&images[index], 512, "wheel", &mut textures))
-            .transpose()?
-    } else {
-        None
-    };
     materials.push(MaterialRef {
         name: String::from("imported_wheel"),
         base_color: [1.0, 1.0, 1.0, 1.0],
@@ -1215,12 +1450,7 @@ fn primitive_texture_image(primitive: &gltf::Primitive<'_>) -> Option<usize> {
         .map(|info| info.texture().source().index())
 }
 
-fn import_texture(
-    source: &gltf::image::Data,
-    max_dim: u32,
-    name: &str,
-    textures: &mut Vec<TextureRef>,
-) -> Result<u32> {
+fn source_image_to_rgba(source: &gltf::image::Data, name: &str) -> Result<image::RgbaImage> {
     if source.width == 0 || source.height == 0 {
         bail!("texture {name} has zero dimensions");
     }
@@ -1250,15 +1480,11 @@ fn import_texture(
             _ => bail!("unsupported texture format for {name}"),
         }
     }
-    let mut image = image::RgbaImage::from_raw(source.width, source.height, rgba)
-        .with_context(|| format!("failed to create image for {name}"))?;
-    let longest = source.width.max(source.height);
-    if longest > max_dim {
-        let scale = max_dim as f32 / longest as f32;
-        let width = ((source.width as f32 * scale).round() as u32).max(1);
-        let height = ((source.height as f32 * scale).round() as u32).max(1);
-        image = image::imageops::resize(&image, width, height, FilterType::Lanczos3);
-    }
+    image::RgbaImage::from_raw(source.width, source.height, rgba)
+        .with_context(|| format!("failed to create image for {name}"))
+}
+
+fn push_texture(image: image::RgbaImage, name: &str, textures: &mut Vec<TextureRef>) -> u32 {
     let (width, height) = image.dimensions();
     let pixels = image.into_raw();
     let hash: [u8; 32] = Sha256::digest(&pixels).into();
@@ -1271,7 +1497,216 @@ fn import_texture(
         height,
         rgba8: pixels,
     });
-    Ok(index)
+    index
+}
+
+fn import_texture(
+    source: &gltf::image::Data,
+    max_dim: u32,
+    name: &str,
+    textures: &mut Vec<TextureRef>,
+) -> Result<u32> {
+    let mut image = source_image_to_rgba(source, name)?;
+    let longest = source.width.max(source.height);
+    if longest > max_dim {
+        let scale = max_dim as f32 / longest as f32;
+        let width = ((source.width as f32 * scale).round() as u32).max(1);
+        let height = ((source.height as f32 * scale).round() as u32).max(1);
+        image = image::imageops::resize(&image, width, height, FilterType::Lanczos3);
+    }
+    Ok(push_texture(image, name, textures))
+}
+
+/// Build one wheel texture atlas when textured wheel primitives reference
+/// several distinct source images, and remap wheel UVs into the atlas honouring
+/// each source image's sampler wrap modes. Returns `None` when there are no
+/// textured wheel primitives.
+fn prepare_wheel_texture(
+    wheels: &mut [WheelImport],
+    images: &[gltf::image::Data],
+    use_textures: bool,
+    textures: &mut Vec<TextureRef>,
+) -> Result<Option<u32>> {
+    if !use_textures {
+        return Ok(None);
+    }
+    let mut specs: Vec<WheelTileSpec> = Vec::new();
+    for wheel in wheels.iter() {
+        let data = &wheel.data;
+        for (index, source) in data.uv_sources.iter().enumerate() {
+            let Some(key) = *source else {
+                continue;
+            };
+            let uv = data.mesh.uvs.get(index).copied().unwrap_or([0.0, 0.0]);
+            if let Some(spec) = specs.iter_mut().find(|spec| spec.key == key) {
+                spec.include(uv);
+            } else {
+                specs.push(WheelTileSpec {
+                    key,
+                    min: uv,
+                    max: uv,
+                });
+            }
+        }
+    }
+    if specs.is_empty() {
+        return Ok(None);
+    }
+
+    let mut plans = Vec::with_capacity(specs.len());
+    for spec in &specs {
+        let source = images.get(spec.key.image).with_context(|| {
+            format!("wheel material references missing image {}", spec.key.image)
+        })?;
+        if source.width == 0 || source.height == 0 {
+            bail!("wheel texture image {} has zero dimensions", spec.key.image);
+        }
+        let x_plan = wheel_axis_plan(spec.min[0], spec.max[0], spec.key.wrap_s);
+        let y_plan = wheel_axis_plan(spec.min[1], spec.max[1], spec.key.wrap_t);
+        let scale = (WHEEL_TILE_MAX_DIM as f32 / source.width.max(source.height) as f32)
+            .min(WHEEL_CELL_MAX_INNER_DIM as f32 / (source.width as f32 * x_plan.copies as f32))
+            .min(WHEEL_CELL_MAX_INNER_DIM as f32 / (source.height as f32 * y_plan.copies as f32))
+            .min(1.0);
+        let base_width = ((source.width as f32 * scale).round() as u32)
+            .max(1)
+            .min((WHEEL_CELL_MAX_INNER_DIM / x_plan.copies.max(1)).max(1));
+        let base_height = ((source.height as f32 * scale).round() as u32)
+            .max(1)
+            .min((WHEEL_CELL_MAX_INNER_DIM / y_plan.copies.max(1)).max(1));
+        let cell_width = base_width * x_plan.copies + 2 * WHEEL_ATLAS_PAD;
+        let cell_height = base_height * y_plan.copies + 2 * WHEEL_ATLAS_PAD;
+        plans.push(WheelTilePlan {
+            key: spec.key,
+            start_x: x_plan.start,
+            copies_x: x_plan.copies,
+            start_y: y_plan.start,
+            copies_y: y_plan.copies,
+            base_width,
+            base_height,
+            cell_x: 0,
+            cell_y: 0,
+            cell_width,
+            cell_height,
+        });
+    }
+
+    let mut items: Vec<(u32, u32)> = plans
+        .iter()
+        .map(|plan| (plan.cell_width, plan.cell_height))
+        .collect();
+    let white_item = items.len();
+    items.push((WHEEL_WHITE_PATCH, WHEEL_WHITE_PATCH));
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| {
+        items[b]
+            .1
+            .cmp(&items[a].1)
+            .then_with(|| items[b].0.cmp(&items[a].0))
+            .then_with(|| a.cmp(&b))
+    });
+    let total_area: u64 = items
+        .iter()
+        .map(|(width, height)| u64::from(*width) * u64::from(*height))
+        .sum();
+    let max_width = items.iter().map(|(width, _)| *width).max().unwrap_or(1);
+    let target_width = (((total_area as f64).sqrt() * 1.15).ceil() as u32)
+        .max(max_width)
+        .max(1);
+    let mut placements = vec![(0u32, 0u32); items.len()];
+    let mut cursor_x = 0u32;
+    let mut cursor_y = 0u32;
+    let mut row_height = 0u32;
+    let mut atlas_width = 0u32;
+    for item_index in order {
+        let (width, height) = items[item_index];
+        if cursor_x > 0 && cursor_x + width > target_width {
+            cursor_x = 0;
+            cursor_y += row_height;
+            row_height = 0;
+        }
+        placements[item_index] = (cursor_x, cursor_y);
+        cursor_x += width;
+        row_height = row_height.max(height);
+        atlas_width = atlas_width.max(cursor_x);
+    }
+    let atlas_height = cursor_y + row_height;
+    if atlas_width == 0 || atlas_height == 0 {
+        bail!("wheel texture atlas has zero dimensions");
+    }
+    let (white_x, white_y) = placements[white_item];
+    let white_uv = [
+        (white_x as f32 + WHEEL_WHITE_PATCH as f32 * 0.5) / atlas_width as f32,
+        (white_y as f32 + WHEEL_WHITE_PATCH as f32 * 0.5) / atlas_height as f32,
+    ];
+    let mut atlas =
+        image::RgbaImage::from_pixel(atlas_width, atlas_height, image::Rgba([255, 255, 255, 255]));
+    for (index, plan) in plans.iter_mut().enumerate() {
+        let (cell_x, cell_y) = placements[index];
+        plan.cell_x = cell_x;
+        plan.cell_y = cell_y;
+        let source = &images[plan.key.image];
+        let mut tile = source_image_to_rgba(source, "wheel")?;
+        if tile.dimensions() != (plan.base_width, plan.base_height) {
+            tile = image::imageops::resize(
+                &tile,
+                plan.base_width,
+                plan.base_height,
+                FilterType::Lanczos3,
+            );
+        }
+        let inner_width = plan.inner_width();
+        let inner_height = plan.inner_height();
+        for dy in 0..plan.cell_height {
+            let inner_y = (dy as i64 - i64::from(WHEEL_ATLAS_PAD))
+                .clamp(0, i64::from(inner_height) - 1) as u32;
+            let copy_y = inner_y / plan.base_height;
+            let local_y = inner_y % plan.base_height;
+            let mirror_y = plan.key.wrap_t == WrappingMode::MirroredRepeat
+                && ((plan.start_y + copy_y as i32) & 1) != 0;
+            let source_y = if mirror_y {
+                plan.base_height - 1 - local_y
+            } else {
+                local_y
+            };
+            for dx in 0..plan.cell_width {
+                let inner_x = (dx as i64 - i64::from(WHEEL_ATLAS_PAD))
+                    .clamp(0, i64::from(inner_width) - 1) as u32;
+                let copy_x = inner_x / plan.base_width;
+                let local_x = inner_x % plan.base_width;
+                let mirror_x = plan.key.wrap_s == WrappingMode::MirroredRepeat
+                    && ((plan.start_x + copy_x as i32) & 1) != 0;
+                let source_x = if mirror_x {
+                    plan.base_width - 1 - local_x
+                } else {
+                    local_x
+                };
+                let pixel = *tile.get_pixel(source_x, source_y);
+                atlas.put_pixel(cell_x + dx, cell_y + dy, pixel);
+            }
+        }
+    }
+
+    let texture_index = push_texture(atlas, "wheel_atlas", textures);
+    for wheel in wheels.iter_mut() {
+        let data = &mut wheel.data;
+        for index in 0..data.mesh.uvs.len() {
+            let source = data.uv_sources.get(index).copied().flatten();
+            data.mesh.uvs[index] = match source {
+                Some(key) => {
+                    let plan = plans
+                        .iter()
+                        .find(|plan| plan.key == key)
+                        .expect("wheel UV source tile must exist");
+                    plan.map_uv(data.mesh.uvs[index], atlas_width, atlas_height)
+                }
+                None => white_uv,
+            };
+            if let Some(&color) = data.textured_colors.get(index) {
+                data.mesh.colors[index] = color;
+            }
+        }
+    }
+    Ok(Some(texture_index))
 }
 
 pub(crate) fn empty_mesh() -> MeshBuffers {
@@ -1333,8 +1768,9 @@ pub(crate) fn append_primitive(
     if normals.len() != positions.len() {
         normals = compute_normals(&positions, &indices);
     }
+    let mapping = TextureMapping::from_primitive(primitive);
     let uvs = reader
-        .read_tex_coords(0)
+        .read_tex_coords(mapping.uv_set)
         .map(|uvs| uvs.into_f32().collect::<Vec<_>>())
         .unwrap_or_default();
     let normal_matrix = Mat3::from_mat4(matrix).inverse().transpose();
@@ -1345,12 +1781,28 @@ pub(crate) fn append_primitive(
     for (index, position) in positions.iter().enumerate() {
         let world = matrix.transform_point3(Vec3::from_array(*position)) - offset;
         let normal = normal_matrix * Vec3::from_array(normals[index]);
-        let uv = uvs.get(index).copied().unwrap_or([0.0, 0.0]);
+        let source_uv = uvs.get(index).copied().unwrap_or([0.0, 0.0]);
+        let uv = mapping.transform_uv(source_uv);
+        // The renderer samples baked textures with a Repeat sampler, so bake
+        // ClampToEdge per-axis into the stored UV to preserve source wrapping.
+        let stored_uv = [
+            if mapping.image.is_some() && mapping.wrap_s == WrappingMode::ClampToEdge {
+                uv[0].clamp(0.0, 1.0)
+            } else {
+                uv[0]
+            },
+            if mapping.image.is_some() && mapping.wrap_t == WrappingMode::ClampToEdge {
+                uv[1].clamp(0.0, 1.0)
+            } else {
+                uv[1]
+            },
+        ];
         output.positions.push(world.to_array());
         output.normals.push(normal.normalize_or_zero().to_array());
-        output.uvs.push(uv);
+        output.uvs.push(stored_uv);
         output.colors.push(
-            vertex_color.unwrap_or_else(|| material_color(&primitive.material(), images, uv)),
+            vertex_color
+                .unwrap_or_else(|| material_color(&primitive.material(), images, uv, &mapping)),
         );
     }
     push_triangle_indices(&mut output.indices, &indices, base, flip_winding);
@@ -1380,6 +1832,7 @@ fn material_color(
     material: &gltf::Material<'_>,
     images: &[gltf::image::Data],
     uv: [f32; 2],
+    mapping: &TextureMapping,
 ) -> [f32; 3] {
     let pbr = material.pbr_metallic_roughness();
     let factor = pbr.base_color_factor();
@@ -1389,7 +1842,7 @@ fn material_color(
     }
     if let Some(info) = pbr.base_color_texture() {
         if let Some(image) = images.get(info.texture().source().index()) {
-            let sample = sample_image(image, uv);
+            let sample = sample_image(image, uv, mapping.wrap_s, mapping.wrap_t);
             color[0] *= sample[0];
             color[1] *= sample[1];
             color[2] *= sample[2];
@@ -1398,12 +1851,34 @@ fn material_color(
     color
 }
 
-fn sample_image(image: &gltf::image::Data, uv: [f32; 2]) -> [f32; 3] {
+fn wrap_texture_coord(coord: f32, mode: WrappingMode) -> f32 {
+    match mode {
+        WrappingMode::ClampToEdge => coord.clamp(0.0, 1.0),
+        WrappingMode::Repeat => coord - coord.floor(),
+        WrappingMode::MirroredRepeat => {
+            let t = coord.rem_euclid(2.0);
+            if t <= 1.0 {
+                t
+            } else {
+                2.0 - t
+            }
+        }
+    }
+}
+
+fn sample_image(
+    image: &gltf::image::Data,
+    uv: [f32; 2],
+    wrap_s: WrappingMode,
+    wrap_t: WrappingMode,
+) -> [f32; 3] {
     if image.width == 0 || image.height == 0 {
         return [1.0; 3];
     }
-    let x = ((uv[0].clamp(0.0, 0.999_999) * image.width as f32) as u32).min(image.width - 1);
-    let y = ((uv[1].clamp(0.0, 0.999_999) * image.height as f32) as u32).min(image.height - 1);
+    let wrapped_u = wrap_texture_coord(uv[0], wrap_s);
+    let wrapped_v = wrap_texture_coord(uv[1], wrap_t);
+    let x = ((wrapped_u * image.width as f32) as u32).min(image.width - 1);
+    let y = ((wrapped_v * image.height as f32) as u32).min(image.height - 1);
     let pixel = (y * image.width + x) as usize;
     let rgb = match image.format {
         Format::R8G8B8A8 => {
@@ -3071,5 +3546,431 @@ mod steering_wheel_tests {
             (flipped_winding - transformed_normal).length() < 1e-5,
             "swapped triangle winding matches transformed normals"
         );
+    }
+}
+
+#[cfg(test)]
+mod texture_mapping_tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::io::Cursor;
+
+    struct GlbBuilder {
+        bin: Vec<u8>,
+        views: Vec<Value>,
+        accessors: Vec<Value>,
+    }
+
+    impl GlbBuilder {
+        fn new() -> Self {
+            Self {
+                bin: Vec::new(),
+                views: Vec::new(),
+                accessors: Vec::new(),
+            }
+        }
+
+        fn align(&mut self) {
+            while !self.bin.len().is_multiple_of(4) {
+                self.bin.push(0);
+            }
+        }
+
+        fn add_view(&mut self, bytes: &[u8]) -> usize {
+            self.align();
+            let offset = self.bin.len();
+            self.bin.extend_from_slice(bytes);
+            self.views.push(json!({
+                "buffer": 0,
+                "byteOffset": offset,
+                "byteLength": bytes.len(),
+            }));
+            self.views.len() - 1
+        }
+
+        fn add_image(&mut self, image: &image::RgbaImage) -> usize {
+            let mut png = Vec::new();
+            image::DynamicImage::ImageRgba8(image.clone())
+                .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+                .expect("encode png");
+            self.add_view(&png)
+        }
+
+        fn add_positions(&mut self, positions: &[[f32; 3]]) -> usize {
+            let mut bytes = Vec::with_capacity(positions.len() * 12);
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for position in positions {
+                for (axis, value) in position.iter().enumerate() {
+                    min[axis] = min[axis].min(*value);
+                    max[axis] = max[axis].max(*value);
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            let view = self.add_view(&bytes);
+            self.accessors.push(json!({
+                "bufferView": view,
+                "componentType": 5126,
+                "count": positions.len(),
+                "type": "VEC3",
+                "min": min,
+                "max": max,
+            }));
+            self.accessors.len() - 1
+        }
+
+        fn add_uvs(&mut self, uvs: &[[f32; 2]]) -> usize {
+            let mut bytes = Vec::with_capacity(uvs.len() * 8);
+            for uv in uvs {
+                bytes.extend_from_slice(&uv[0].to_le_bytes());
+                bytes.extend_from_slice(&uv[1].to_le_bytes());
+            }
+            let view = self.add_view(&bytes);
+            self.accessors.push(json!({
+                "bufferView": view,
+                "componentType": 5126,
+                "count": uvs.len(),
+                "type": "VEC2",
+            }));
+            self.accessors.len() - 1
+        }
+
+        fn finish(self, mut document: Value) -> Vec<u8> {
+            let object = document.as_object_mut().expect("glTF object");
+            object.insert("bufferViews".into(), Value::Array(self.views));
+            object.insert("accessors".into(), Value::Array(self.accessors));
+            object.insert("buffers".into(), json!([{ "byteLength": self.bin.len() }]));
+            let mut json_bytes = serde_json::to_vec(&document).expect("serialize glTF");
+            while !json_bytes.len().is_multiple_of(4) {
+                json_bytes.push(b' ');
+            }
+            let mut bin = self.bin;
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+            let mut glb = Vec::with_capacity(total);
+            glb.extend_from_slice(b"glTF");
+            glb.extend_from_slice(&2u32.to_le_bytes());
+            glb.extend_from_slice(&(total as u32).to_le_bytes());
+            glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+            glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+            glb.extend_from_slice(&json_bytes);
+            glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+            glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+            glb.extend_from_slice(&bin);
+            glb
+        }
+    }
+
+    fn color_pixel(color: [u8; 3]) -> [u8; 4] {
+        [color[0], color[1], color[2], 255]
+    }
+
+    fn sample_atlas(texture: &TextureRef, uv: [f32; 2]) -> [u8; 3] {
+        let x =
+            ((uv[0].clamp(0.0, 0.999_999) * texture.width as f32) as u32).min(texture.width - 1);
+        let y =
+            ((uv[1].clamp(0.0, 0.999_999) * texture.height as f32) as u32).min(texture.height - 1);
+        let offset = ((y * texture.width + x) * 4) as usize;
+        [
+            texture.rgba8[offset],
+            texture.rgba8[offset + 1],
+            texture.rgba8[offset + 2],
+        ]
+    }
+
+    fn synthetic_texture_mapping_glb() -> Vec<u8> {
+        let mut builder = GlbBuilder::new();
+        let positions = builder.add_positions(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        let uv0 = builder.add_uvs(&[[0.9, 0.9], [0.9, 0.9], [0.9, 0.9]]);
+        let uv1 = builder.add_uvs(&[[0.0, 0.0], [1.0, 1.0], [2.0, 1.0]]);
+        let mut image = image::RgbaImage::from_pixel(4, 4, image::Rgba(color_pixel([0, 0, 0])));
+        image.put_pixel(2, 1, image::Rgba(color_pixel([255, 0, 0])));
+        image.put_pixel(0, 3, image::Rgba(color_pixel([0, 0, 255])));
+        image.put_pixel(0, 1, image::Rgba(color_pixel([0, 255, 0])));
+        let image_view = builder.add_image(&image);
+        let document = json!({
+            "asset": { "version": "2.0" },
+            "extensionsUsed": ["KHR_texture_transform"],
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "BODY", "mesh": 0 }],
+            "meshes": [{
+                "name": "body",
+                "primitives": [{
+                    "attributes": {
+                        "POSITION": positions,
+                        "TEXCOORD_0": uv0,
+                        "TEXCOORD_1": uv1,
+                    },
+                    "material": 0,
+                }],
+            }],
+            "materials": [{
+                "name": "mapped_body",
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": {
+                        "index": 0,
+                        "texCoord": 0,
+                        "extensions": {
+                            "KHR_texture_transform": {
+                                "offset": [0.6, 0.25],
+                                "rotation": std::f32::consts::FRAC_PI_2,
+                                "scale": [0.5, 0.5],
+                                "texCoord": 1,
+                            },
+                        },
+                    },
+                },
+            }],
+            "textures": [{ "source": 0, "sampler": 0 }],
+            "samplers": [{ "wrapS": 10497, "wrapT": 10497 }],
+            "images": [{
+                "bufferView": image_view,
+                "mimeType": "image/png",
+            }],
+        });
+        builder.finish(document)
+    }
+
+    #[test]
+    fn base_colour_uv_mapping_honours_texcoord_transform_and_wrap() {
+        let glb = synthetic_texture_mapping_glb();
+        let (document, buffers, images) = gltf::import_slice(&glb).expect("synthetic GLB import");
+        let scene = document
+            .default_scene()
+            .or_else(|| document.scenes().next())
+            .expect("scene");
+        let primitive = scene
+            .nodes()
+            .next()
+            .and_then(|node| node.mesh())
+            .and_then(|mesh| mesh.primitives().next())
+            .expect("primitive");
+        let mut mesh = empty_mesh();
+        append_primitive(
+            &mut mesh,
+            &primitive,
+            &buffers,
+            &images,
+            Mat4::IDENTITY,
+            None,
+            None,
+        )
+        .expect("append primitive");
+
+        let close = |actual: f32, expected: f32| {
+            assert!(
+                (actual - expected).abs() < 1e-5,
+                "expected {expected}, got {actual}"
+            );
+        };
+        for (actual, expected) in mesh.uvs.iter().zip([[0.6, 0.25], [0.1, 0.75], [0.1, 1.25]]) {
+            close(actual[0], expected[0]);
+            close(actual[1], expected[1]);
+        }
+        let expected_colors = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
+        for (actual, expected) in mesh.colors.iter().zip(expected_colors) {
+            for axis in 0..3 {
+                close(actual[axis], expected[axis]);
+            }
+        }
+    }
+
+    fn synthetic_wheel_atlas_glb() -> Vec<u8> {
+        let mut builder = GlbBuilder::new();
+        let body_positions =
+            builder.add_positions(&[[-1.0, 0.0, -2.0], [1.0, 0.0, -2.0], [0.0, 1.0, 2.0]]);
+        let wheel_positions =
+            builder.add_positions(&[[-0.1, -0.1, 0.0], [0.1, -0.1, 0.0], [0.0, 0.1, 0.0]]);
+        let rim_uvs = builder.add_uvs(&[[0.125, 0.5], [1.375, 0.5], [0.625, 0.5]]);
+        let tyre_uvs = builder.add_uvs(&[[-0.25, 0.5], [0.375, 0.5], [0.625, 0.5]]);
+        let misc_uvs = builder.add_uvs(&[[0.5, 0.5], [0.5, 0.5], [0.5, 0.5]]);
+
+        let mut rim = image::RgbaImage::from_pixel(4, 4, image::Rgba(color_pixel([0, 0, 0])));
+        let rim_colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+        for y in 0..4 {
+            for (x, color) in rim_colors.iter().enumerate() {
+                rim.put_pixel(x as u32, y, image::Rgba(color_pixel(*color)));
+            }
+        }
+        let mut tyre = image::RgbaImage::from_pixel(4, 4, image::Rgba(color_pixel([0, 0, 0])));
+        let tyre_colors = [[255, 255, 0], [255, 0, 255], [0, 255, 255], [255, 255, 255]];
+        for y in 0..4 {
+            for (x, color) in tyre_colors.iter().enumerate() {
+                tyre.put_pixel(x as u32, y, image::Rgba(color_pixel(*color)));
+            }
+        }
+        let rim_view = builder.add_image(&rim);
+        let tyre_view = builder.add_image(&tyre);
+
+        let wheels = [
+            ("WHEEL_FL", [-0.8, 0.3, -1.3]),
+            ("WHEEL_FR", [0.8, 0.3, -1.3]),
+            ("WHEEL_RL", [-0.8, 0.3, 1.3]),
+            ("WHEEL_RR", [0.8, 0.3, 1.3]),
+        ];
+        let nodes: Vec<Value> = std::iter::once(json!({ "name": "BODY", "mesh": 0 }))
+            .chain(wheels.iter().map(|(name, translation)| {
+                json!({
+                    "name": name,
+                    "mesh": 1,
+                    "translation": translation,
+                })
+            }))
+            .collect();
+        let document = json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": (0..nodes.len()).collect::<Vec<_>>() }],
+            "nodes": nodes,
+            "meshes": [
+                {
+                    "name": "body",
+                    "primitives": [{
+                        "attributes": { "POSITION": body_positions },
+                        "material": 0,
+                    }],
+                },
+                {
+                    "name": "wheel",
+                    "primitives": [
+                        {
+                            "attributes": {
+                                "POSITION": wheel_positions,
+                                "TEXCOORD_0": rim_uvs,
+                            },
+                            "material": 1,
+                        },
+                        {
+                            "attributes": {
+                                "POSITION": wheel_positions,
+                                "TEXCOORD_0": tyre_uvs,
+                            },
+                            "material": 2,
+                        },
+                        {
+                            "attributes": {
+                                "POSITION": wheel_positions,
+                                "TEXCOORD_0": misc_uvs,
+                            },
+                            "material": 3,
+                        },
+                    ],
+                },
+            ],
+            "materials": [
+                {
+                    "name": "body_mat",
+                    "pbrMetallicRoughness": { "baseColorFactor": [1.0, 0.0, 0.0, 1.0] },
+                },
+                {
+                    "name": "wheel_rim",
+                    "pbrMetallicRoughness": {
+                        "baseColorTexture": { "index": 0 },
+                    },
+                },
+                {
+                    "name": "wheel_tyre",
+                    "pbrMetallicRoughness": {
+                        "baseColorTexture": { "index": 1 },
+                    },
+                },
+                {
+                    "name": "wheel_misc",
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [0.2, 0.4, 0.6, 1.0],
+                    },
+                },
+            ],
+            "textures": [
+                { "source": 0, "sampler": 0 },
+                { "source": 1, "sampler": 1 },
+            ],
+            "samplers": [
+                { "wrapS": 10497, "wrapT": 10497 },
+                { "wrapS": 33071, "wrapT": 33071 },
+            ],
+            "images": [
+                { "bufferView": rim_view, "mimeType": "image/png" },
+                { "bufferView": tyre_view, "mimeType": "image/png" },
+            ],
+        });
+        builder.finish(document)
+    }
+
+    #[test]
+    fn wheel_texture_atlas_preserves_distinct_images_and_wrap() {
+        let glb = synthetic_wheel_atlas_glb();
+        let dir = std::env::temp_dir().join(format!("lapster-wheel-atlas-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("synthetic-wheel-atlas.glb");
+        std::fs::write(&path, &glb).expect("write GLB");
+        let imported = import_car_with_textures(&path, true).expect("import synthetic car");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+        let visual = imported.visual;
+
+        assert_eq!(
+            visual.textures.len(),
+            1,
+            "all wheel source images must be combined into one atlas texture"
+        );
+        let wheel_mesh_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "wheel_FL")
+            .expect("wheel_FL mesh");
+        let wheel_mesh = &visual.meshes[wheel_mesh_index];
+        let wheel_material = &visual.materials[wheel_mesh.material as usize];
+        assert_eq!(wheel_material.name, "imported_wheel");
+        assert_eq!(wheel_material.base_color_texture, Some(0));
+        let wheel = &visual.mesh_buffers[wheel_mesh_index];
+        assert_eq!(wheel.positions.len(), 9);
+        assert_eq!(wheel.uvs.len(), 9);
+        assert_eq!(wheel.colors.len(), 9);
+        assert!(
+            wheel
+                .uvs
+                .iter()
+                .all(|uv| uv.iter().all(|value| *value >= 0.0 && *value <= 1.0)),
+            "atlas-remapped wheel UVs must stay inside the atlas"
+        );
+        let atlas = &visual.textures[0];
+
+        let rim_expected = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+        for (index, expected) in rim_expected.iter().enumerate() {
+            assert_eq!(
+                sample_atlas(atlas, wheel.uvs[index]),
+                *expected,
+                "rim vertex {index} must sample its source rim image with repeat"
+            );
+            assert_eq!(
+                wheel.colors[index],
+                [1.0, 1.0, 1.0],
+                "textured wheel factor must stay white"
+            );
+        }
+        let tyre_expected = [[255, 255, 0], [255, 0, 255], [0, 255, 255]];
+        for (index, expected) in tyre_expected.iter().enumerate() {
+            let vertex = 3 + index;
+            assert_eq!(
+                sample_atlas(atlas, wheel.uvs[vertex]),
+                *expected,
+                "tyre vertex {index} must sample its source tyre image with clamp"
+            );
+            assert_eq!(wheel.colors[vertex], [1.0, 1.0, 1.0]);
+        }
+        for index in 6..9 {
+            assert_eq!(
+                sample_atlas(atlas, wheel.uvs[index]),
+                [255, 255, 255],
+                "untextured wheel primitive must sample the white atlas patch"
+            );
+            for (actual, expected) in wheel.colors[index].iter().zip([0.2, 0.4, 0.6]) {
+                assert!((actual - expected).abs() < 1e-6);
+            }
+        }
     }
 }

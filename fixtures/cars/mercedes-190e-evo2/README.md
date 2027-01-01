@@ -52,7 +52,7 @@ not imply manufacturer affiliation.
 - ID: `mercedes-190e-evo2`
 - Category: `road`
 - Differential manifest hint: `0.25` (LSD)
-- SHA-256: `e226a474d3995a496dafae15a27e51b7bb14ea7d71b7057305047a7ec96bc532`
+- SHA-256: `f18bc54a35526c3c4123c82c8a050d133dcad83a2beb88c079742c3e8ed7e588`
 - Byte size: 3,226,724 bytes.
 - Schema: 4
 - 39,922 vertices, 38,133 triangles, 8 materials, 1 texture, 11 draw calls.

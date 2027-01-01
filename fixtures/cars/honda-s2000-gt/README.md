@@ -49,7 +49,7 @@ imply manufacturer affiliation.
 - ID: `honda-s2000-gt`
 - Category: `road`
 - Differential manifest hint: `0.50` (LSD)
-- SHA-256: `4f440d66f825bdadeafbf75c330f6578075a964bc07c525c21e29ed1196aa6b5`
+- SHA-256: `87b9f1126b418f7639500400e7039af469c7464994a6e7cf40babc7a47de6b22`
 - Byte size: 3,648,692 bytes.
 - Schema: 4
 - 46,333 vertices, 46,415 triangles, 8 materials, 1 texture, 11 draw calls.

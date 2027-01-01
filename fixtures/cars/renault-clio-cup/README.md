@@ -53,7 +53,7 @@ Lapster does not imply manufacturer affiliation.
 - Category: `road`
 - Differential manifest hint: `0.60` (LSD)
 - Drivetrain layout: `front` (FWD)
-- SHA-256: `15a6246e6eb9ca0ef785e7b92c026056f2b4cf724bf0b1fcd1d475c2fe8c5166`
+- SHA-256: `400b374f9ec975b9b654eebc013a334bc2932ab62787bf7637039097528f1871`
 - Byte size: 3,957,988 bytes.
 - Schema: 4
 - 33,895 vertices, 30,389 triangles, 9 materials, 2 textures, 12 draw calls.
