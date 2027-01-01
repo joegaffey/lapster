@@ -15,7 +15,9 @@ use crate::grass::{
 use crate::particles::{ParticleInstance, MAX_PARTICLES};
 use crate::scene::{LineVertex, MeshData, MeshVertex, OutlineVertex, Scene, SceneTexture};
 use crate::tuning::{GpuTuning, ParticleRenderTuning, ShadowTuning, SkyTuning, TerrainTuning};
-use crate::vegetation::{MassFoliage, MassFoliageInstance};
+use crate::vegetation::{
+    conifer_far_for_distance, ConiferQuality, MassFoliage, MassFoliageInstance,
+};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const GRASS_CHUNK_FADE_MS: f64 = 650.0;
@@ -96,6 +98,8 @@ struct MassUniform {
     max_distance: f32,
     wind_strength: f32,
     pad: f32,
+    /// x = near/far tier enter distance, y = exit distance, zw reserved.
+    tier_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -206,16 +210,154 @@ struct MassFoliageGpu {
     index_buffer: wgpu::Buffer,
     index_count: u32,
     tree_instance_buffer: Option<wgpu::Buffer>,
+    legacy_tree_instance_buffer: Option<wgpu::Buffer>,
     bush_instance_buffer: Option<wgpu::Buffer>,
+    /// Exact conifer instances (kind 0), the default style.
     tree_instance_count: u32,
+    legacy_tree_instance_count: u32,
     bush_instance_count: u32,
+    /// Per-style active draw counts at the selected layer count.
+    conifer_tree_draw_count: u32,
+    legacy_tree_draw_count: u32,
+    /// Active tree draw count/buffer, selected by `tree_style_legacy`.
     tree_draw_count: u32,
     bush_draw_count: u32,
     tree_layer_ends: Vec<u32>,
+    legacy_tree_layer_ends: Vec<u32>,
     bush_layer_ends: Vec<u32>,
+    tree_style_legacy: bool,
+    tree_layers_requested: u32,
+    conifer_active_layers: u32,
+    vegetation_quality: ConiferQuality,
+    /// Authored placements are always active (one layer, not density-scaled).
+    authored_trees: bool,
+    /// CPU copy of conifer instances for per-tree far flag updates (tint.b),
+    /// one far flag per conifer tree (two card instances per tree).
+    conifer_cpu_instances: Vec<MassFoliageInstance>,
+    conifer_far_flags: Vec<bool>,
+    conifer_near_trees: u32,
+    conifer_far_trees: u32,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     texture_bind_group: wgpu::BindGroup,
+}
+
+fn clamp_tree_layers(authored: bool, requested: u32, max_layers: u32) -> u32 {
+    if max_layers == 0 {
+        return 0;
+    }
+    if authored {
+        requested.clamp(1, max_layers)
+    } else {
+        requested.min(max_layers)
+    }
+}
+
+fn effective_conifer_layers(
+    authored: bool,
+    quality: ConiferQuality,
+    requested: u32,
+    max_layers: u32,
+) -> u32 {
+    if max_layers == 0 {
+        return 0;
+    }
+    if authored {
+        max_layers
+    } else {
+        quality
+            .scale_layers(requested.min(max_layers))
+            .min(max_layers)
+    }
+}
+
+impl MassFoliageGpu {
+    fn active_count(layer_ends: &[u32], layers: u32) -> u32 {
+        if layers == 0 {
+            0
+        } else {
+            layer_ends.get(layers as usize - 1).copied().unwrap_or(0)
+        }
+    }
+
+    /// Recompute active instance counts from the requested tree-mass layers
+    /// and the current vegetation quality density scale. Authored trees always
+    /// use their full single layer.
+    fn recompute_tree_counts(&mut self) {
+        let max_layers = self.tree_layer_ends.len() as u32;
+        let requested = self.tree_layers_requested.min(max_layers);
+        let conifer_layers = effective_conifer_layers(
+            self.authored_trees,
+            self.vegetation_quality,
+            requested,
+            max_layers,
+        );
+        self.conifer_active_layers = conifer_layers;
+        self.conifer_tree_draw_count = Self::active_count(&self.tree_layer_ends, conifer_layers);
+        self.legacy_tree_draw_count = Self::active_count(&self.legacy_tree_layer_ends, requested);
+        self.tree_draw_count = if self.tree_style_legacy {
+            self.legacy_tree_draw_count
+        } else {
+            self.conifer_tree_draw_count
+        };
+    }
+
+    /// Update per-tree near/far hysteresis flags from the camera position.
+    /// Each conifer tree has two card instances (card 0 billboard, card 1 fixed
+    /// crossed plane); the flag rides in tint_phase.b on both and is only
+    /// written back when it flips (small 4-byte writes, or one bulk upload
+    /// when >64 trees flip).
+    fn update_tiers(&mut self, queue: &wgpu::Queue, eye: Vec3) {
+        let active_cards =
+            (self.conifer_tree_draw_count as usize).min(self.conifer_cpu_instances.len());
+        let active_trees = (active_cards / 2).min(self.conifer_far_flags.len());
+        let mut flips = Vec::new();
+        let mut near = 0u32;
+        let mut far = 0u32;
+        for tree in 0..active_trees {
+            let center = self.conifer_cpu_instances[tree * 2].center;
+            let dx = center[0] - eye.x;
+            let dz = center[2] - eye.z;
+            let distance = (dx * dx + dz * dz).sqrt();
+            let was_far = self.conifer_far_flags[tree];
+            let now_far = conifer_far_for_distance(was_far, distance, self.vegetation_quality);
+            if now_far != was_far {
+                self.conifer_far_flags[tree] = now_far;
+                let value = if now_far { 1.0f32 } else { 0.0f32 };
+                self.conifer_cpu_instances[tree * 2].tint[2] = value;
+                self.conifer_cpu_instances[tree * 2 + 1].tint[2] = value;
+                flips.push(tree);
+            }
+            if self.conifer_far_flags[tree] {
+                far += 1;
+            } else {
+                near += 1;
+            }
+        }
+        self.conifer_near_trees = near;
+        self.conifer_far_trees = far;
+        if flips.is_empty() {
+            return;
+        }
+        let Some(buffer) = &self.tree_instance_buffer else {
+            return;
+        };
+        if flips.len() > 64 {
+            let bytes = bytemuck::cast_slice(&self.conifer_cpu_instances[..active_cards]);
+            queue.write_buffer(buffer, 0, bytes);
+        } else {
+            const INSTANCE_SIZE: usize = std::mem::size_of::<MassFoliageInstance>();
+            const TINT_FLAG_OFFSET: usize = std::mem::offset_of!(MassFoliageInstance, tint) + 8;
+            for tree in flips {
+                for card in 0..2 {
+                    let index = tree * 2 + card;
+                    let offset = (index * INSTANCE_SIZE + TINT_FLAG_OFFSET) as u64;
+                    let value = self.conifer_cpu_instances[index].tint[2];
+                    queue.write_buffer(buffer, offset, &value.to_ne_bytes());
+                }
+            }
+        }
+    }
 }
 
 struct GpuMesh {
@@ -1709,16 +1851,45 @@ impl Renderer {
     }
 
     pub fn set_tree_mass(&mut self, layers: u32) -> u32 {
+        let eye = Vec3::from_array(self.camera.eye);
+        let queue = &self.queue;
         let Some(mass) = &mut self.mass_foliage else {
             return 0;
         };
-        let clamped = layers.min(mass.tree_layer_ends.len() as u32);
-        mass.tree_draw_count = if clamped == 0 {
-            0
-        } else {
-            mass.tree_layer_ends[clamped as usize - 1]
-        };
+        let max_layers = mass.tree_layer_ends.len() as u32;
+        let clamped = clamp_tree_layers(mass.authored_trees, layers, max_layers);
+        mass.tree_layers_requested = clamped;
+        mass.recompute_tree_counts();
+        mass.update_tiers(queue, eye);
         clamped
+    }
+
+    /// Apply the vegetation quality tier to the conifer mass trees: lower
+    /// tiers reduce density through unique-layer scaling, shorten the draw
+    /// distance, and move the near/far crossed-card threshold closer; trees
+    /// stay card-based, never low-poly geometry.
+    pub fn set_conifer_quality(&mut self, quality: ConiferQuality) {
+        let eye = Vec3::from_array(self.camera.eye);
+        let queue = &self.queue;
+        if let Some(mass) = &mut self.mass_foliage {
+            mass.vegetation_quality = quality;
+            mass.recompute_tree_counts();
+            mass.update_tiers(queue, eye);
+        }
+    }
+
+    /// Switch the active mass-tree style in place. Both instance sets are
+    /// already uploaded; this only changes which buffer/count `encode` draws.
+    pub fn set_tree_style(&mut self, legacy: bool) {
+        let Some(mass) = &mut self.mass_foliage else {
+            return;
+        };
+        mass.tree_style_legacy = legacy;
+        mass.tree_draw_count = if legacy {
+            mass.legacy_tree_draw_count
+        } else {
+            mass.conifer_tree_draw_count
+        };
     }
 
     pub fn set_bush_mass(&mut self, layers: u32) -> u32 {
@@ -1761,6 +1932,13 @@ impl Renderer {
             .unwrap_or(0)
     }
 
+    pub fn legacy_tree_mass_instance_count(&self) -> u32 {
+        self.mass_foliage
+            .as_ref()
+            .map(|mass| mass.legacy_tree_instance_count)
+            .unwrap_or(0)
+    }
+
     pub fn bush_mass_instance_count(&self) -> u32 {
         self.mass_foliage
             .as_ref()
@@ -1780,6 +1958,48 @@ impl Renderer {
             .as_ref()
             .map(|mass| mass.bush_draw_count)
             .unwrap_or(0)
+    }
+
+    pub fn tree_mass_requested_layers(&self) -> u32 {
+        self.mass_foliage
+            .as_ref()
+            .map(|mass| mass.tree_layers_requested)
+            .unwrap_or(0)
+    }
+
+    pub fn conifer_active_layers(&self) -> u32 {
+        self.mass_foliage
+            .as_ref()
+            .map(|mass| mass.conifer_active_layers)
+            .unwrap_or(0)
+    }
+
+    pub fn conifer_active_trees(&self) -> u32 {
+        self.mass_foliage
+            .as_ref()
+            .map(|mass| mass.conifer_near_trees + mass.conifer_far_trees)
+            .unwrap_or(0)
+    }
+
+    pub fn conifer_near_trees(&self) -> u32 {
+        self.mass_foliage
+            .as_ref()
+            .map(|mass| mass.conifer_near_trees)
+            .unwrap_or(0)
+    }
+
+    pub fn conifer_far_trees(&self) -> u32 {
+        self.mass_foliage
+            .as_ref()
+            .map(|mass| mass.conifer_far_trees)
+            .unwrap_or(0)
+    }
+
+    pub fn conifer_quality(&self) -> ConiferQuality {
+        self.mass_foliage
+            .as_ref()
+            .map(|mass| mass.vegetation_quality)
+            .unwrap_or(ConiferQuality::High)
     }
 
     pub fn msaa_samples(&self) -> u32 {
@@ -1891,15 +2111,23 @@ impl Renderer {
         }
 
         let wind_time = ((performance_now() - self.grass_start_ms).max(0.0) / 1000.0) as f32;
-        if let Some(mass) = &self.mass_foliage {
+        let eye = Vec3::from_array(self.camera.eye);
+        let queue = &self.queue;
+        if let Some(mass) = &mut self.mass_foliage {
+            mass.update_tiers(queue, eye);
             let uniform = MassUniform {
                 time: wind_time,
-                max_distance: 90.0,
+                max_distance: mass.vegetation_quality.max_distance(),
                 wind_strength: 1.0,
                 pad: 0.0,
+                tier_params: [
+                    mass.vegetation_quality.far_enter(),
+                    mass.vegetation_quality.far_exit(),
+                    0.0,
+                    0.0,
+                ],
             };
-            self.queue
-                .write_buffer(&mass.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
+            queue.write_buffer(&mass.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         }
         for mesh in self.meshes.iter().filter(|mesh| mesh.foliage) {
             let uniform = ModelUniform {
@@ -2153,7 +2381,12 @@ impl Renderer {
                 pass.set_vertex_buffer(0, mass.vertex_buffer.slice(..));
                 pass.set_index_buffer(mass.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 if mass.tree_draw_count > 0 {
-                    if let Some(buffer) = &mass.tree_instance_buffer {
+                    let tree_buffer = if mass.tree_style_legacy {
+                        &mass.legacy_tree_instance_buffer
+                    } else {
+                        &mass.tree_instance_buffer
+                    };
+                    if let Some(buffer) = tree_buffer {
                         pass.set_vertex_buffer(1, buffer.slice(..));
                         pass.draw_indexed(0..mass.index_count, 0, 0..mass.tree_draw_count);
                         stats.draws += 1;
@@ -4281,7 +4514,10 @@ fn create_mass_foliage(
     format: wgpu::TextureFormat,
     sample_count: u32,
 ) -> Option<MassFoliageGpu> {
-    if mass.tree_instances.is_empty() && mass.bush_instances.is_empty() {
+    if mass.tree_instances.is_empty()
+        && mass.legacy_tree_instances.is_empty()
+        && mass.bush_instances.is_empty()
+    {
         return None;
     }
     let vertices = [
@@ -4320,8 +4556,14 @@ fn create_mass_foliage(
     let tree_instance_buffer = create_mass_instance_buffer(
         device,
         queue,
-        "mass foliage tree instances",
+        "mass foliage conifer tree instances",
         &mass.tree_instances,
+    );
+    let legacy_tree_instance_buffer = create_mass_instance_buffer(
+        device,
+        queue,
+        "mass foliage legacy tree instances",
+        &mass.legacy_tree_instances,
     );
     let bush_instance_buffer = create_mass_instance_buffer(
         device,
@@ -4333,9 +4575,15 @@ fn create_mass_foliage(
         label: Some("mass foliage uniform"),
         contents: bytemuck::bytes_of(&MassUniform {
             time: 0.0,
-            max_distance: 90.0,
+            max_distance: ConiferQuality::High.max_distance(),
             wind_strength: 1.0,
             pad: 0.0,
+            tier_params: [
+                ConiferQuality::High.far_enter(),
+                ConiferQuality::High.far_exit(),
+                0.0,
+                0.0,
+            ],
         }),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
@@ -4382,7 +4630,8 @@ fn create_mass_foliage(
         immediate_size: 0,
     });
     let pipeline = create_mass_foliage_pipeline(device, &shader, &layout, format, sample_count);
-    Some(MassFoliageGpu {
+    let authored_trees = mass.authored_trees > 0;
+    let mut gpu = MassFoliageGpu {
         pipeline,
         layout,
         shader,
@@ -4390,17 +4639,38 @@ fn create_mass_foliage(
         index_buffer,
         index_count: indices.len() as u32,
         tree_instance_buffer,
+        legacy_tree_instance_buffer,
         bush_instance_buffer,
         tree_instance_count: mass.tree_instances.len() as u32,
+        legacy_tree_instance_count: mass.legacy_tree_instances.len() as u32,
         bush_instance_count: mass.bush_instances.len() as u32,
+        conifer_tree_draw_count: 0,
+        legacy_tree_draw_count: 0,
         tree_draw_count: 0,
         bush_draw_count: 0,
         tree_layer_ends: mass.tree_layer_ends.clone(),
+        legacy_tree_layer_ends: mass.legacy_tree_layer_ends.clone(),
         bush_layer_ends: mass.bush_layer_ends.clone(),
+        tree_style_legacy: false,
+        tree_layers_requested: 0,
+        conifer_active_layers: 0,
+        vegetation_quality: ConiferQuality::High,
+        authored_trees,
+        conifer_cpu_instances: mass.tree_instances.clone(),
+        conifer_far_flags: vec![false; mass.tree_instances.len() / 2],
+        conifer_near_trees: 0,
+        conifer_far_trees: 0,
         uniform_buffer,
         bind_group,
         texture_bind_group,
-    })
+    };
+    if authored_trees {
+        // Authored trees are visible from the first frame and use their full
+        // single layer regardless of the page's tree-mass default.
+        gpu.tree_layers_requested = gpu.tree_layer_ends.len() as u32;
+        gpu.recompute_tree_counts();
+    }
+    Some(gpu)
 }
 
 fn create_mass_instance_buffer(
@@ -5184,6 +5454,7 @@ mod tests {
     };
     use crate::camera::Camera;
     use crate::tuning::ShadowTuning;
+    use crate::vegetation::ConiferQuality;
     use glam::{Mat4, Vec3, Vec4};
 
     #[test]
@@ -5372,5 +5643,41 @@ mod tests {
         assert!(evening > noon);
         assert!(evening <= shadow.car_max_extent);
         assert!(noon >= shadow.car_extent);
+    }
+
+    #[test]
+    fn authored_tree_layer_stays_active_across_quality_and_tree_mass() {
+        // One authored layer, any quality tier, even a zero/default tree-mass
+        // request keeps the full authored layer active (not density-scaled).
+        for quality in [
+            ConiferQuality::Low,
+            ConiferQuality::Medium,
+            ConiferQuality::High,
+        ] {
+            assert_eq!(
+                super::effective_conifer_layers(true, quality, 0, 1),
+                1,
+                "authored layer must stay active at {quality:?}"
+            );
+            assert_eq!(super::effective_conifer_layers(true, quality, 12, 1), 1);
+            assert_eq!(super::clamp_tree_layers(true, 0, 1), 1);
+            assert_eq!(super::clamp_tree_layers(true, 12, 1), 1);
+        }
+        // Procedural mass keeps density scaling and explicit zero layers.
+        assert_eq!(
+            super::effective_conifer_layers(false, ConiferQuality::High, 0, 12),
+            0
+        );
+        assert_eq!(
+            super::effective_conifer_layers(false, ConiferQuality::Low, 12, 12),
+            6
+        );
+        assert_eq!(super::clamp_tree_layers(false, 0, 12), 0);
+        assert_eq!(super::clamp_tree_layers(false, 20, 12), 12);
+        assert_eq!(
+            super::effective_conifer_layers(false, ConiferQuality::High, 12, 0),
+            0
+        );
+        assert_eq!(super::clamp_tree_layers(true, 12, 0), 0);
     }
 }

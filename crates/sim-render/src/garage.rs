@@ -37,15 +37,99 @@ impl Scene {
         paintable: &[bool],
         slot_cars: Option<&[usize]>,
     ) -> Result<Scene, String> {
-        if cars.is_empty() {
-            return Err("garage requires at least one car".to_string());
-        }
-        let mut scene = Scene::build(
+        Self::build_garage_internal(
             track_visual,
             track_metadata,
             track_collision,
             track_manifest,
-        )?;
+            cars,
+            car_count,
+            color_offset,
+            static_car_shadows,
+            brake_lights,
+            paintable,
+            slot_cars,
+            false,
+        )
+    }
+
+    /// Drive scene with the pack's `prop_tree_*` visuals omitted and the
+    /// Klamtii conifer card mass foliage attached.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_garage_conifer(
+        track_visual: &TrackVisual,
+        track_metadata: &TrackMetadata,
+        track_collision: &TrackCollision,
+        track_manifest: &AssetManifest,
+        cars: &[GarageCar<'_>],
+        car_count: usize,
+        color_offset: usize,
+        static_car_shadows: bool,
+        brake_lights: bool,
+        paintable: &[bool],
+        slot_cars: Option<&[usize]>,
+    ) -> Result<Scene, String> {
+        Self::build_garage_internal(
+            track_visual,
+            track_metadata,
+            track_collision,
+            track_manifest,
+            cars,
+            car_count,
+            color_offset,
+            static_car_shadows,
+            brake_lights,
+            paintable,
+            slot_cars,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_garage_internal(
+        track_visual: &TrackVisual,
+        track_metadata: &TrackMetadata,
+        track_collision: &TrackCollision,
+        track_manifest: &AssetManifest,
+        cars: &[GarageCar<'_>],
+        car_count: usize,
+        color_offset: usize,
+        static_car_shadows: bool,
+        brake_lights: bool,
+        paintable: &[bool],
+        slot_cars: Option<&[usize]>,
+        conifer_trees: bool,
+    ) -> Result<Scene, String> {
+        if cars.is_empty() {
+            return Err("garage requires at least one car".to_string());
+        }
+        let mut scene = if conifer_trees {
+            Scene::build_drive_conifer(
+                track_visual,
+                track_metadata,
+                track_collision,
+                track_manifest,
+            )?
+        } else {
+            Scene::build(
+                track_visual,
+                track_metadata,
+                track_collision,
+                track_manifest,
+            )?
+        };
+        let authored_trees = scene
+            .mass_foliage
+            .as_ref()
+            .map(|mass| mass.authored_trees)
+            .unwrap_or(0);
+        let tree_mode = if authored_trees > 0 {
+            "authored"
+        } else if conifer_trees {
+            "conifer"
+        } else {
+            "legacy"
+        };
 
         let track_stats = scene.stats;
         let car_transform = car_transform(track_metadata)?;
@@ -309,6 +393,19 @@ impl Scene {
                 "vertices": mesh.vertices.len(),
                 "triangles": mesh.indices.len() / 3,
             })).collect::<Vec<_>>(),
+            "treeMode": tree_mode,
+            "authoredTrees": authored_trees,
+            "massFoliage": scene.mass_foliage.as_ref().map(|mass| json!({
+                "authoredTrees": mass.authored_trees,
+                "trees": {
+                    "instances": mass.tree_instances.len(),
+                    "layers": mass.tree_layer_ends.len(),
+                },
+                "bushes": {
+                    "instances": mass.bush_instances.len(),
+                    "layers": mass.bush_layer_ends.len(),
+                },
+            })),
             "warnings": track_manifest.warnings.iter().chain(
                 cars.iter().flat_map(|car| car.manifest.warnings.iter())
             ).cloned().collect::<Vec<_>>(),
@@ -5417,5 +5514,129 @@ mod tests {
         let repainted = recolored_body_texture(&textured_bay, 7).expect("texture repaints");
         assert_eq!(repainted.rgba8, expected.rgba8);
         assert!(!scene.meshes.is_empty());
+    }
+
+    #[test]
+    fn build_garage_conifer_omits_prop_trees_and_attaches_mass_foliage() {
+        use sim_types::{MaterialRef, SurfaceSpec};
+        let triangle = || MeshBuffers {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0]; 3],
+            colors: Vec::new(),
+            indices: vec![0, 1, 2],
+        };
+        let mesh_ref = |name: &str| MeshRef {
+            name: name.to_string(),
+            vertex_offset: 0,
+            vertex_count: 3,
+            index_offset: 0,
+            index_count: 3,
+            material: 0,
+            bounds: Aabb {
+                min: [0.0; 3],
+                max: [1.0; 3],
+            },
+            lod: 0,
+        };
+        let visual = TrackVisual {
+            meshes: vec![
+                mesh_ref("prop_tree_foliage"),
+                mesh_ref("prop_tree_foliage_gold"),
+                mesh_ref("prop_tree_trunk"),
+                mesh_ref("prop_block"),
+            ],
+            materials: vec![MaterialRef {
+                name: "asphalt".to_string(),
+                base_color: [0.45, 0.55, 0.25, 1.0],
+                metallic: 0.0,
+                roughness: 0.8,
+                base_color_texture: None,
+                outline: false,
+            }],
+            textures: Vec::new(),
+            mesh_buffers: vec![triangle(), triangle(), triangle(), triangle()],
+            instances: Vec::new(),
+        };
+        let metadata = TrackMetadata {
+            name: "conifer-track".to_string(),
+            length: 100.0,
+            spawns: vec![sim_types::SpawnPoint {
+                name: "start".to_string(),
+                position: [0.0, 0.0, 0.0],
+                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            }],
+            start_grid: Vec::new(),
+            pit_boxes: Vec::new(),
+            cameras: Vec::new(),
+            sectors: Vec::new(),
+            surfaces: vec![SurfaceSpec {
+                id: 1,
+                name: "GRASS".to_string(),
+                friction: 1.0,
+                roughness: 0.0,
+            }],
+        };
+        let collision = TrackCollision {
+            vertices: vec![
+                [-500.0, 0.0, -500.0],
+                [-500.0, 0.0, 500.0],
+                [500.0, 0.0, 500.0],
+                [500.0, 0.0, -500.0],
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            surface_ids: vec![1, 1],
+            bounds: Aabb {
+                min: [-500.0, 0.0, -500.0],
+                max: [500.0, 0.0, 500.0],
+            },
+        };
+        let physics = test_car_physics();
+        let car_visual = test_car_visual();
+        let car_manifest = test_manifest("conifer-car");
+        let track_manifest = test_track_manifest();
+        let cars = [GarageCar {
+            physics: &physics,
+            visual: &car_visual,
+            manifest: &car_manifest,
+        }];
+        let scene = Scene::build_garage_conifer(
+            &visual,
+            &metadata,
+            &collision,
+            &track_manifest,
+            &cars,
+            1,
+            0,
+            false,
+            true,
+            &[false],
+            Some(&[0]),
+        )
+        .expect("conifer drive scene");
+        let names = scene
+            .meshes
+            .iter()
+            .map(|mesh| mesh.name.as_str())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"prop_block"), "non-tree props stay");
+        assert!(
+            !names.iter().any(|name| name.starts_with("prop_tree_")),
+            "pack tree visuals must be omitted: {names:?}"
+        );
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.starts_with("style-foliage-") || name.starts_with("style-trunks-")),
+            "legacy static broadleaf meshes must not be added in conifer mode"
+        );
+        let mass = scene.mass_foliage.as_ref().expect("mass foliage attached");
+        assert!(!mass.tree_instances.is_empty());
+        assert!(mass.texture < scene.textures.len());
+        let groups = scene.vegetation.as_ref().expect("vegetation counts");
+        assert!(groups.near.is_empty() && groups.mid.is_empty() && groups.far.is_empty());
+        let debug: serde_json::Value = serde_json::from_str(&scene.debug_info).expect("debug json");
+        assert_eq!(debug["treeMode"], serde_json::json!("conifer"));
+        assert_eq!(debug["authoredTrees"], serde_json::json!(0));
     }
 }

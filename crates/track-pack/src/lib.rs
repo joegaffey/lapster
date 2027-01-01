@@ -43,6 +43,22 @@ struct GlbTrackSource {
     start_grid: Vec<SpawnPoint>,
     #[serde(default)]
     race: Option<RaceData>,
+    /// Optional authored conifer card placements (ADR-0035).
+    #[serde(default)]
+    trees: Vec<GlbTreeSource>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GlbTreeSource {
+    position: [f32; 3],
+    /// Card-0 world yaw in radians.
+    yaw: f32,
+    /// Card width in metres.
+    width: f32,
+    /// Card height in metres.
+    height: f32,
+    /// Klamtii atlas cell (0..=3; 3 is the gold variant).
+    variant: u8,
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,6 +265,10 @@ pub fn import_track_bytes(source_bytes: &[u8], glb_bytes: &[u8]) -> Result<Impor
         bail!("no collision meshes matched the GLB track selectors");
     }
     prune_visual(&mut visual);
+    if !source.trees.is_empty() {
+        let tree_bounds = append_tree_placements(&mut visual, &source.trees);
+        visual_bounds = Some(merge_bounds(visual_bounds, &tree_bounds));
+    }
     collision.bounds = collision_bounds(&collision);
     let bounds = merge_bounds(visual_bounds, &collision.bounds);
 
@@ -478,8 +498,30 @@ fn validate_source(source: &GlbTrackSource) -> Result<()> {
         bail!("default_surface must reference a declared surface");
     }
     validate_start_grid(&source.start_grid)?;
+    validate_trees(&source.trees)?;
     if let Some(race) = &source.race {
         validate_race(race)?;
+    }
+    Ok(())
+}
+
+fn validate_trees(trees: &[GlbTreeSource]) -> Result<()> {
+    for (index, tree) in trees.iter().enumerate() {
+        if tree.position.iter().any(|value| !value.is_finite()) {
+            bail!("tree {index} position must be finite");
+        }
+        if !tree.yaw.is_finite() {
+            bail!("tree {index} yaw must be finite");
+        }
+        if !tree.width.is_finite() || tree.width <= 0.0 {
+            bail!("tree {index} width must be positive and finite");
+        }
+        if !tree.height.is_finite() || tree.height <= 0.0 {
+            bail!("tree {index} height must be positive and finite");
+        }
+        if tree.variant > 3 {
+            bail!("tree {index} variant must be <= 3, got {}", tree.variant);
+        }
     }
     Ok(())
 }
@@ -901,6 +943,37 @@ fn image_to_rgba8(image: &gltf::image::Data) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+fn append_tree_placements(visual: &mut TrackVisual, trees: &[GlbTreeSource]) -> Aabb {
+    let material_index = visual.materials.len() as u16;
+    visual.materials.push(MaterialRef {
+        name: String::from("tree_placements"),
+        base_color: [1.0, 1.0, 1.0, 1.0],
+        metallic: 0.0,
+        roughness: 1.0,
+        base_color_texture: None,
+        outline: false,
+    });
+
+    let mut mesh = empty_mesh();
+    for tree in trees {
+        let base = mesh.positions.len() as u32;
+        for _ in 0..3 {
+            mesh.positions.push(tree.position);
+            mesh.normals
+                .push([tree.width, tree.height, tree.variant as f32]);
+            mesh.uvs.push([tree.yaw, 0.0]);
+            mesh.colors.push([1.0, 1.0, 1.0]);
+        }
+        mesh.indices.extend([base, base + 1, base + 2]);
+    }
+    let mesh_bounds = bounds(&mesh);
+    visual
+        .meshes
+        .push(mesh_ref("tree_placements", &mesh, material_index));
+    visual.mesh_buffers.push(mesh);
+    mesh_bounds
+}
+
 fn prune_visual(visual: &mut TrackVisual) {
     let used_materials = visual
         .meshes
@@ -1121,8 +1194,59 @@ fn start_camera(spawn: &SpawnPoint, scale: f32) -> CameraSpec {
 
 #[cfg(test)]
 mod tests {
-    use super::material_outline;
+    use super::{material_outline, validate_trees, GlbTreeSource};
     use serde_json::value::RawValue;
+
+    fn valid_tree() -> GlbTreeSource {
+        GlbTreeSource {
+            position: [1.0, 2.0, 3.0],
+            yaw: 0.5,
+            width: 3.0,
+            height: 6.0,
+            variant: 3,
+        }
+    }
+
+    #[test]
+    fn validate_trees_accepts_valid_and_rejects_non_finite_values() {
+        assert!(validate_trees(&[valid_tree()]).is_ok());
+
+        let mut nan_position = valid_tree();
+        nan_position.position[1] = f32::NAN;
+        assert!(validate_trees(&[nan_position]).is_err());
+
+        let mut infinite_position = valid_tree();
+        infinite_position.position[0] = f32::INFINITY;
+        assert!(validate_trees(&[infinite_position]).is_err());
+
+        let mut nan_yaw = valid_tree();
+        nan_yaw.yaw = f32::NAN;
+        assert!(validate_trees(&[nan_yaw]).is_err());
+
+        let mut infinite_yaw = valid_tree();
+        infinite_yaw.yaw = f32::INFINITY;
+        assert!(validate_trees(&[infinite_yaw]).is_err());
+
+        let mut nan_width = valid_tree();
+        nan_width.width = f32::NAN;
+        assert!(validate_trees(&[nan_width]).is_err());
+
+        let mut infinite_width = valid_tree();
+        infinite_width.width = f32::INFINITY;
+        assert!(validate_trees(&[infinite_width]).is_err());
+
+        let mut nan_height = valid_tree();
+        nan_height.height = f32::NAN;
+        assert!(validate_trees(&[nan_height]).is_err());
+
+        let mut infinite_height = valid_tree();
+        infinite_height.height = f32::INFINITY;
+        assert!(validate_trees(&[infinite_height]).is_err());
+
+        let mut bad_variant = valid_tree();
+        bad_variant.variant = 4;
+        assert!(validate_trees(&[bad_variant]).is_err());
+    }
 
     #[test]
     fn material_outline_honours_glb_extras() {

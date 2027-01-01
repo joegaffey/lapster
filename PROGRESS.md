@@ -7,6 +7,24 @@ This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
 
+## Conifer card tree promotion (2027-01-01)
+
+- `spike/conifer-cards-klamtii` accepted by the product owner and promoted via
+  ADR-0035 on `feat/conifer-card-trees`: Klamtii graded 512x512 fir/spruce
+  cards (permissive licence, notices added), fixed-90-degree near crossed
+  cards, single far camera-facing billboard with 55/45 m hysteresis, 1-6 m near
+  dither and 98/135/175 m far dither fade, 9% root sink, planted gentle wind,
+  unique 4.6 m placement spacing.
+- Track-ed previews/exports Klamtii card trees as authored `trees` placements
+  (no 3D `prop_tree_*` visuals); `col_prop` trunk collision is retained.
+  `track-pack` encodes placements in a synthetic `tree_placements` mesh (no
+  `SCHEMA_VERSION` change); `sim-render` renders authored cards with the new
+  conifer card system in Drive/TrackViewer; Loop Spline Point Terrain is
+  re-exported and re-baked.
+- Follow-ups: runtime atlas size (~7.7 MB wasm), track-ed preview atlas hash
+  sync, old generated tracks keep 3D trees until re-exported, XR per-eye tier
+  selection.
+
 ## Road car light fixes and attributions (2026-12-31)
 
 - Split source lights into `body_lights` (static textured non-lens lights)

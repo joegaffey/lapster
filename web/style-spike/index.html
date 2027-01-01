@@ -265,8 +265,14 @@
         <dd id="grass">—</dd>
         <dt>tree cards</dt>
         <dd id="tree-cards">—</dd>
+        <dt>tree cards</dt>
+        <dd id="tree-tiers">—</dd>
         <dt>bush cards</dt>
         <dd id="bush-cards">—</dd>
+        <dt>tree style</dt>
+        <dd id="tree-style">—</dd>
+        <dt>tree cards new / old</dt>
+        <dd id="tree-style-cards">—</dd>
         <dt>draws</dt>
         <dd id="draws">—</dd>
         <dt>speed</dt>
@@ -275,9 +281,12 @@
         <dd id="gear">—</dd>
       </dl>
       <p class="muted" style="margin: 10px 0 0">
-        Track and grass/dirt textures are reused from the existing fixtures. Trees and bushes
-        are generated as instanced-scale leaf cards with spherical normals, then merged into
-        tiers so quality can drop without changing the silhouette language.
+        Track and grass/dirt textures are reused from the existing fixtures. Conifers use
+        stylized Klamtii fir/spruce alpha-cutout cards: two crossed cards (camera-facing
+        billboard plus a perpendicular fixed plane) through the shared tree trunk axis for
+        near trees, collapsing to one camera-facing billboard far away, with deduped spaced
+        placement, planted wind and quality tiers reducing density/distance without
+        low-poly tree geometry.
       </p>
     </section>
 
@@ -299,8 +308,17 @@
         <select id="track-select">
           <option value="skidpad">Skidpad 0.5</option>
           <option value="drift">Drift Tracks</option>
+          <option value="spline">Loop Spline Point Terrain</option>
         </select>
       </label>
+      <label>
+        <span>Tree style</span>
+        <select id="tree-style-select">
+          <option value="conifer">Conifer (new)</option>
+          <option value="legacy">Broadleaf (old)</option>
+        </select>
+      </label>
+      <div id="tree-style-value" class="mass-value">conifer</div>
       <label>
         <span>Quality</span>
         <select id="quality-select">

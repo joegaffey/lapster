@@ -83,6 +83,64 @@ impl TreeDetail {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VegetationTier {
+    Low,
+    Medium,
+    High,
+}
+
+impl VegetationTier {
+    fn parse(value: &str) -> Self {
+        match value {
+            "low" => Self::Low,
+            "high" => Self::High,
+            // Preserve the old `set_vegetation_tier` behaviour for unknown
+            // values (medium: near + mid, no far).
+            _ => Self::Medium,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    fn conifer_quality(self) -> crate::vegetation::ConiferQuality {
+        match self {
+            Self::Low => crate::vegetation::ConiferQuality::Low,
+            Self::Medium => crate::vegetation::ConiferQuality::Medium,
+            Self::High => crate::vegetation::ConiferQuality::High,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TreeStyle {
+    Conifer,
+    Legacy,
+}
+
+impl TreeStyle {
+    fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "legacy" | "old" | "broadleaf" => Some(Self::Legacy),
+            "conifer" | "new" => Some(Self::Conifer),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Conifer => "conifer",
+            Self::Legacy => "legacy",
+        }
+    }
+}
+
 fn mesh_index_by_name(scene: &Scene, name: &str) -> Option<usize> {
     scene.meshes.iter().position(|mesh| mesh.name == name)
 }
@@ -131,6 +189,8 @@ pub struct TrackViewer {
     initial_camera: Camera,
     camera: Camera,
     vegetation: Option<scene::VegetationGroups>,
+    vegetation_tier: VegetationTier,
+    tree_style: TreeStyle,
     style_car: Option<StyleCar>,
     style_drive: Option<StyleDrive>,
     tree_high_meshes: Vec<usize>,
@@ -289,12 +349,14 @@ impl TrackViewer {
         } else {
             None
         };
-        Ok(TrackViewer {
+        let mut viewer = TrackViewer {
             renderer,
             debug_info,
             initial_camera: camera,
             camera,
             vegetation,
+            vegetation_tier: VegetationTier::High,
+            tree_style: TreeStyle::Conifer,
             style_car,
             style_drive,
             tree_high_meshes,
@@ -304,7 +366,11 @@ impl TrackViewer {
             track_blend: crate::scene::DEFAULT_TRACK_BLEND,
             racing_line_mesh,
             racing_line_visible: true,
-        })
+        };
+        // The default style is the exact conifer, so hide the old static
+        // near/mid/far broadleaf meshes from the first frame.
+        viewer.apply_vegetation_visibility();
+        Ok(viewer)
     }
 
     pub fn resize(&mut self, width: f32, height: f32) {
@@ -423,20 +489,48 @@ impl TrackViewer {
     }
 
     pub fn set_vegetation_tier(&mut self, tier: &str) {
+        self.vegetation_tier = VegetationTier::parse(tier);
+        self.renderer
+            .set_conifer_quality(self.vegetation_tier.conifer_quality());
+        self.apply_vegetation_visibility();
+    }
+
+    fn apply_vegetation_visibility(&mut self) {
         let Some(groups) = &self.vegetation else {
             return;
         };
-        let medium = tier != "low";
-        let high = tier == "high";
+        // Conifer mode hides the old static near/mid/far broadleaf meshes so
+        // the in-place A/B only compares the two instanced tree styles.
+        let (near, mid, far) = if self.tree_style == TreeStyle::Conifer {
+            (false, false, false)
+        } else {
+            match self.vegetation_tier {
+                VegetationTier::Low => (true, false, false),
+                VegetationTier::Medium => (true, true, false),
+                VegetationTier::High => (true, true, true),
+            }
+        };
         for &index in &groups.near {
-            self.renderer.set_mesh_visible(index, true);
+            self.renderer.set_mesh_visible(index, near);
         }
         for &index in &groups.mid {
-            self.renderer.set_mesh_visible(index, medium);
+            self.renderer.set_mesh_visible(index, mid);
         }
         for &index in &groups.far {
-            self.renderer.set_mesh_visible(index, high);
+            self.renderer.set_mesh_visible(index, far);
         }
+    }
+
+    /// Switch the mass-tree style and the static near/mid/far visibility in
+    /// place (no reload). Accepts `"legacy"`/`"old"`/`"broadleaf"` and
+    /// `"conifer"`/`"new"`.
+    pub fn set_tree_style(&mut self, style: &str) -> Result<(), JsValue> {
+        let style = TreeStyle::parse(style)
+            .ok_or_else(|| JsValue::from_str("expected conifer/new or legacy/old/broadleaf"))?;
+        self.tree_style = style;
+        self.renderer.set_tree_style(style == TreeStyle::Legacy);
+        self.apply_vegetation_visibility();
+        Ok(())
     }
 
     pub fn style_camera_tuning(&self) -> String {
@@ -575,9 +669,25 @@ impl TrackViewer {
     }
 
     pub fn style_info(&self) -> String {
+        let quality = self.renderer.conifer_quality();
+        let active_instances = self.renderer.tree_mass_active_instances();
+        let near_trees = self.renderer.conifer_near_trees();
+        let far_trees = self.renderer.conifer_far_trees();
+        let active_trees = if self.tree_style == TreeStyle::Conifer {
+            near_trees + far_trees
+        } else {
+            0
+        };
+        let visible_triangles = if self.tree_style == TreeStyle::Conifer {
+            near_trees * 4 + far_trees * 2
+        } else {
+            active_instances * 2
+        };
         serde_json::json!({
             "backend": self.renderer.backend(),
             "surfaceFormat": self.renderer.surface_format(),
+            "treeStyle": self.tree_style.as_str(),
+            "vegetationTier": self.vegetation_tier.as_str(),
             "vegetation": self.vegetation.as_ref().map(|groups| serde_json::json!({
                 "trees": groups.trees,
                 "bushes": groups.bushes,
@@ -589,8 +699,23 @@ impl TrackViewer {
             "mass": {
                 "trees": {
                     "maxLayers": self.renderer.tree_mass_max_layers(),
+                    "requestedLayers": self.renderer.tree_mass_requested_layers(),
+                    "coniferActiveLayers": self.renderer.conifer_active_layers(),
+                    "coniferQuality": quality.as_str(),
+                    "maxDistance": quality.max_distance(),
+                    "farEnter": quality.far_enter(),
+                    "farExit": quality.far_exit(),
+                    "nearTrees": near_trees,
+                    "farTrees": far_trees,
+                    "nearCards": near_trees * 2,
+                    "farCards": far_trees,
+                    "activeTrees": active_trees,
+                    "visibleTriangles": visible_triangles,
                     "instances": self.renderer.tree_mass_instance_count(),
-                    "activeInstances": self.renderer.tree_mass_active_instances(),
+                    "coniferInstances": self.renderer.tree_mass_instance_count(),
+                    "legacyInstances": self.renderer.legacy_tree_mass_instance_count(),
+                    "activeInstances": active_instances,
+                    "style": self.tree_style.as_str(),
                 },
                 "bushes": {
                     "maxLayers": self.renderer.bush_mass_max_layers(),
@@ -2286,6 +2411,8 @@ struct DrivePackData {
     car_bay: usize,
     color_offset: usize,
     paint_hints: Vec<bool>,
+    conifer_trees: bool,
+    omitted_prop_tree_meshes: usize,
 }
 
 impl DrivePackData {
@@ -2298,6 +2425,7 @@ impl DrivePackData {
         remote_slots: Option<usize>,
         car_paint: Option<usize>,
         slot_paintable: js_sys::Array,
+        conifer_trees: bool,
     ) -> Result<Self, JsValue> {
         let mut tuning = tuning_json
             .and_then(|json| serde_json::from_str::<TuningConfig>(&json).ok())
@@ -2311,6 +2439,19 @@ impl DrivePackData {
             ));
         }
         let track_visual = track_pack.track_visual_owned().map_err(js_error)?;
+        let has_authored_placements = track_visual
+            .meshes
+            .iter()
+            .any(|mesh| mesh.name == "tree_placements");
+        let omitted_prop_tree_meshes = if conifer_trees || has_authored_placements {
+            track_visual
+                .meshes
+                .iter()
+                .filter(|mesh| mesh.name.starts_with("prop_tree_"))
+                .count()
+        } else {
+            0
+        };
         let track_metadata = track_pack.track_metadata_owned().map_err(js_error)?;
         let track_collision = track_pack.track_collision_owned().map_err(js_error)?;
         let race = track_pack.track_race_owned().map_err(js_error)?;
@@ -2416,6 +2557,8 @@ impl DrivePackData {
             car_bay,
             color_offset,
             paint_hints,
+            conifer_trees,
+            omitted_prop_tree_meshes,
         })
     }
 
@@ -2429,7 +2572,12 @@ impl DrivePackData {
                 manifest: &pack.manifest,
             })
             .collect::<Vec<_>>();
-        let mut scene = Scene::build_garage(
+        let build = if self.conifer_trees {
+            Scene::build_garage_conifer
+        } else {
+            Scene::build_garage
+        };
+        let mut scene = build(
             &self.track_visual,
             &self.track_metadata,
             &self.track_collision,
@@ -2496,6 +2644,10 @@ pub struct DriveViewer {
     tree_low_meshes: Vec<usize>,
     tree_card_meshes: Vec<usize>,
     tree_detail: TreeDetail,
+    conifer_trees: bool,
+    authored_trees: usize,
+    omitted_prop_tree_meshes: usize,
+    legacy_static_tree_meshes: usize,
     racing_line_mesh: Option<usize>,
     racing_line_visible: bool,
     collision_box: CollisionBox,
@@ -2537,6 +2689,43 @@ impl DriveViewer {
             slot_paintable,
             false,
             false,
+            false,
+        )
+        .await
+    }
+
+    /// Build the production Drive viewer with optional conifer card trees.
+    /// `tree_mode = "conifer"` asks for the procedural Klamtii mass foliage
+    /// (authored `tree_placements` still take precedence when present); every
+    /// other value keeps the legacy scene unless the pack has authored trees.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_with_trees(
+        canvas: web_sys::HtmlCanvasElement,
+        track_pack_bytes: js_sys::Uint8Array,
+        slot_car_packs: js_sys::Array,
+        car_bay: Option<usize>,
+        tuning_json: Option<String>,
+        remote_slots: Option<usize>,
+        car_paint: Option<usize>,
+        slot_paintable: js_sys::Array,
+        tree_mode: Option<String>,
+    ) -> Result<DriveViewer, JsValue> {
+        let conifer_trees = tree_mode
+            .as_deref()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("conifer"));
+        Self::create_internal(
+            canvas,
+            None,
+            track_pack_bytes,
+            slot_car_packs,
+            car_bay,
+            tuning_json,
+            remote_slots,
+            car_paint,
+            slot_paintable,
+            false,
+            false,
+            conifer_trees,
         )
         .await
     }
@@ -2573,6 +2762,7 @@ impl DriveViewer {
             slot_paintable,
             false,
             true,
+            false,
         )
         .await
     }
@@ -2594,6 +2784,7 @@ impl DriveViewer {
         slot_paintable: js_sys::Array,
         external: bool,
         dual: bool,
+        conifer_trees: bool,
     ) -> Result<DriveViewer, JsValue> {
         let data = DrivePackData::parse(
             track_pack_bytes,
@@ -2603,6 +2794,7 @@ impl DriveViewer {
             remote_slots,
             car_paint,
             slot_paintable,
+            conifer_trees,
         )?;
         let mut scene = data.build_scene()?;
         // The external backend consumes its own GPU scene, so the dual viewer
@@ -2629,6 +2821,7 @@ impl DriveViewer {
             collision_box,
             car_bay,
             color_offset,
+            omitted_prop_tree_meshes,
             ..
         } = data;
         let track_source_hash = track_manifest.source_hash;
@@ -2640,6 +2833,18 @@ impl DriveViewer {
             return Err(JsValue::from_str("scene did not build enough car rigs"));
         }
         rigs.truncate(slot_count);
+        let authored_trees = scene
+            .mass_foliage
+            .as_ref()
+            .map(|mass| mass.authored_trees)
+            .unwrap_or(0);
+        let legacy_static_tree_meshes = scene
+            .meshes
+            .iter()
+            .filter(|mesh| {
+                mesh.name.starts_with("style-foliage-") || mesh.name.starts_with("style-trunks-")
+            })
+            .count();
         let (tree_high_meshes, tree_low_meshes, tree_card_meshes) = tree_mesh_indices(&scene);
         let mut info = scene.debug_info.clone();
         if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&info) {
@@ -2748,6 +2953,14 @@ impl DriveViewer {
             renderers.set_external_lines_visible(false);
         }
         renderers.set_baked_region(track_shadow_center, baked_half_extent, ground_y);
+        if conifer_trees || authored_trees > 0 {
+            // Drive conifer mode / authored card trees default to high quality
+            // and the 12-layer mass used by the look test; authored trees
+            // clamp to their single always-enabled layer. Pages can still
+            // override via set_tree_mass / set_vegetation_tier.
+            renderers.set_conifer_quality(crate::vegetation::ConiferQuality::High);
+            renderers.set_tree_mass(12);
+        }
         set_tree_visibility(
             &mut renderers,
             &tree_high_meshes,
@@ -2808,6 +3021,10 @@ impl DriveViewer {
             tree_low_meshes,
             tree_card_meshes,
             tree_detail: TreeDetail::High,
+            conifer_trees,
+            authored_trees,
+            omitted_prop_tree_meshes,
+            legacy_static_tree_meshes,
             racing_line_mesh,
             racing_line_visible: true,
             collision_box,
@@ -2875,6 +3092,75 @@ impl DriveViewer {
         if let Some(index) = self.racing_line_mesh {
             self.renderers.set_mesh_visible(index, visible);
         }
+    }
+
+    pub fn set_tree_mass(&mut self, layers: u32) -> u32 {
+        self.renderers.set_tree_mass(layers)
+    }
+
+    pub fn set_tree_style(&mut self, style: &str) -> Result<(), JsValue> {
+        let style = TreeStyle::parse(style)
+            .ok_or_else(|| JsValue::from_str("expected conifer/new or legacy/old/broadleaf"))?;
+        self.renderers.set_tree_style(style == TreeStyle::Legacy);
+        Ok(())
+    }
+
+    pub fn set_vegetation_tier(&mut self, tier: &str) {
+        self.renderers
+            .set_conifer_quality(VegetationTier::parse(tier).conifer_quality());
+    }
+
+    /// Tree rendering status for validation and the Drive page: tree mode
+    /// (authored/conifer/legacy), omitted pack tree count, quality, max
+    /// distance, and mass counts.
+    pub fn tree_info(&self) -> String {
+        let quality = self.renderers.conifer_quality();
+        let near_trees = self.renderers.conifer_near_trees();
+        let far_trees = self.renderers.conifer_far_trees();
+        let active_trees = self.renderers.conifer_active_trees();
+        let active_instances = self.renderers.tree_mass_active_instances();
+        let card_mode = self.conifer_trees || self.authored_trees > 0;
+        let visible_triangles = if card_mode {
+            near_trees * 4 + far_trees * 2
+        } else {
+            active_instances * 2
+        };
+        let mode = if self.authored_trees > 0 {
+            "authored"
+        } else if self.conifer_trees {
+            "conifer"
+        } else {
+            "legacy"
+        };
+        serde_json::json!({
+            "mode": mode,
+            "treeMode": mode,
+            "treeStyle": if card_mode { "conifer" } else { "legacy" },
+            "authoredTrees": self.authored_trees,
+            "authoredCards": self.authored_trees * 2,
+            "coniferQuality": quality.as_str(),
+            "maxDistance": quality.max_distance(),
+            "farEnter": quality.far_enter(),
+            "farExit": quality.far_exit(),
+            "propTreeMeshesOmitted": self.omitted_prop_tree_meshes,
+            "legacyStaticTreeMeshes": self.legacy_static_tree_meshes,
+            "mass": {
+                "maxLayers": self.renderers.tree_mass_max_layers(),
+                "requestedLayers": self.renderers.tree_mass_requested_layers(),
+                "coniferActiveLayers": self.renderers.conifer_active_layers(),
+                "nearTrees": near_trees,
+                "farTrees": far_trees,
+                "nearCards": near_trees * 2,
+                "farCards": far_trees,
+                "activeTrees": active_trees,
+                "visibleTriangles": visible_triangles,
+                "instances": self.renderers.tree_mass_instance_count(),
+                "coniferInstances": self.renderers.tree_mass_instance_count(),
+                "legacyInstances": self.renderers.legacy_tree_mass_instance_count(),
+                "activeInstances": active_instances,
+            },
+        })
+        .to_string()
     }
 
     /// Overrides the local car's effective planar collision box. Values are
@@ -4395,6 +4681,7 @@ impl DriveViewer {
             slot_paintable,
             true,
             false,
+            false,
         )
         .await
     }
@@ -4428,6 +4715,7 @@ impl DriveViewer {
             remote_slots,
             car_paint,
             slot_paintable,
+            false,
         )?;
         // Same parsed inputs and order as the flat scene, so mesh indices are
         // identical and the shared `CarRig`s drive both backends.

@@ -329,7 +329,7 @@ impl Scene {
         collision: &TrackCollision,
         manifest: &AssetManifest,
     ) -> Result<Scene, String> {
-        Self::build_internal(visual, metadata, collision, manifest, false)
+        Self::build_internal(visual, metadata, collision, manifest, false, false)
     }
 
     pub fn build_style_spike(
@@ -338,7 +338,7 @@ impl Scene {
         collision: &TrackCollision,
         manifest: &AssetManifest,
     ) -> Result<Scene, String> {
-        Self::build_internal(visual, metadata, collision, manifest, true)
+        Self::build_internal(visual, metadata, collision, manifest, true, false)
     }
 
     pub fn build_style_spike_with_car(
@@ -348,7 +348,7 @@ impl Scene {
         manifest: &AssetManifest,
         car_visual: &CarVisual,
     ) -> Result<Scene, String> {
-        let mut scene = Self::build_internal(visual, metadata, collision, manifest, true)?;
+        let mut scene = Self::build_internal(visual, metadata, collision, manifest, true, false)?;
         let texture_base = scene.textures.len();
         for texture in &car_visual.textures {
             scene.textures.push(scene_texture(texture)?);
@@ -378,12 +378,25 @@ impl Scene {
         Ok(scene)
     }
 
+    /// Production Drive scene with the Klamtii conifer card mass foliage and
+    /// the track pack's own `prop_tree_*` visuals omitted. Car meshes are added
+    /// afterwards by `Scene::build_garage_conifer`.
+    pub(crate) fn build_drive_conifer(
+        visual: &TrackVisual,
+        metadata: &TrackMetadata,
+        collision: &TrackCollision,
+        manifest: &AssetManifest,
+    ) -> Result<Scene, String> {
+        Self::build_internal(visual, metadata, collision, manifest, false, true)
+    }
+
     fn build_internal(
         visual: &TrackVisual,
         metadata: &TrackMetadata,
         collision: &TrackCollision,
         manifest: &AssetManifest,
         style_spike: bool,
+        conifer_trees: bool,
     ) -> Result<Scene, String> {
         if visual.meshes.len() != visual.mesh_buffers.len() {
             return Err(format!(
@@ -392,6 +405,14 @@ impl Scene {
                 visual.mesh_buffers.len()
             ));
         }
+
+        let authored_placements = if style_spike {
+            Vec::new()
+        } else {
+            crate::vegetation::parse_tree_placements(visual)
+        };
+        let has_authored_trees = !authored_placements.is_empty();
+        let omit_legacy_tree_meshes = conifer_trees || has_authored_trees;
 
         let mut textures = visual
             .textures
@@ -419,6 +440,15 @@ impl Scene {
             .zip(visual.mesh_buffers.iter())
             .enumerate()
         {
+            if !style_spike && mesh_ref.name == "tree_placements" {
+                continue;
+            }
+            if omit_legacy_tree_meshes
+                && (mesh_ref.name.starts_with("prop_tree_")
+                    || mesh_ref.name.starts_with("tree_cards"))
+            {
+                continue;
+            }
             if buffers.positions.is_empty() || buffers.indices.is_empty() {
                 continue;
             }
@@ -563,10 +593,9 @@ impl Scene {
             }
         }
 
-        stats.textures = textures.len() as u32;
-
         let mut vegetation = None;
         let mut mass_foliage = None;
+        let mut authored_tree_count = 0usize;
         if style_spike {
             let seed = manifest.id.bytes().fold(0x9e37_79b9_u64, |hash, byte| {
                 hash.wrapping_mul(0x100_0000_01b3).wrapping_add(byte as u64)
@@ -609,7 +638,43 @@ impl Scene {
             }
             vegetation = Some(groups);
             mass_foliage = Some(mass);
+        } else if has_authored_trees {
+            // Authored tree placements take precedence over procedural mass
+            // conifers; the synthetic tree_placements mesh is not drawable.
+            let mut mass = crate::vegetation::build_authored_mass(&authored_placements);
+            let texture_index = textures.len();
+            textures.push(crate::vegetation::foliage_atlas());
+            mass.texture = texture_index;
+            authored_tree_count = mass.authored_trees;
+            mass_foliage = Some(mass);
+        } else if conifer_trees {
+            // Procedural conifer mode for tracks without authored placements.
+            // Static near/mid/far legacy broadleaf meshes are not added.
+            let seed = manifest.id.bytes().fold(0x9e37_79b9_u64, |hash, byte| {
+                hash.wrapping_mul(0x100_0000_01b3).wrapping_add(byte as u64)
+            });
+            let built = crate::vegetation::build(visual, metadata, collision, seed);
+            let texture_index = textures.len();
+            textures.push(built.texture);
+            let mut mass = built.mass;
+            mass.texture = texture_index;
+            let groups = VegetationGroups {
+                trees: built.trees,
+                bushes: built.bushes,
+                candidates: built.candidates,
+                collision_candidates: built.collision_candidates,
+                visual_candidates: built.visual_candidates,
+                near_candidates: built.near_candidates,
+                mid_candidates: built.mid_candidates,
+                far_candidates: built.far_candidates,
+                min_candidate_distance: built.min_candidate_distance,
+                sample_candidate: built.sample_candidate,
+                ..VegetationGroups::default()
+            };
+            vegetation = Some(groups);
+            mass_foliage = Some(mass);
         }
+        stats.textures = textures.len() as u32;
 
         let mut lines = Vec::new();
         add_axes(&mut lines);
@@ -650,12 +715,22 @@ impl Scene {
                 "target": camera.target,
                 "fovY": camera.fov_y,
             })).collect::<Vec<_>>(),
-            "meshes": visual.meshes.iter().map(|mesh| json!({
-                "name": mesh.name,
-                "vertices": mesh.vertex_count,
-                "triangles": mesh.index_count / 3,
-                "material": mesh.material,
-            })).collect::<Vec<_>>(),
+            "treeMode": if authored_tree_count > 0 {
+                "authored"
+            } else if conifer_trees {
+                "conifer"
+            } else {
+                "legacy"
+            },
+            "authoredTrees": authored_tree_count,
+            "meshes": visual.meshes.iter()
+                .filter(|mesh| style_spike || mesh.name != "tree_placements")
+                .map(|mesh| json!({
+                    "name": mesh.name,
+                    "vertices": mesh.vertex_count,
+                    "triangles": mesh.index_count / 3,
+                    "material": mesh.material,
+                })).collect::<Vec<_>>(),
             "vegetation": vegetation.as_ref().map(|groups| json!({
                 "trees": groups.trees,
                 "bushes": groups.bushes,
@@ -672,6 +747,7 @@ impl Scene {
                 "farMeshes": groups.far.len(),
             })),
             "massFoliage": mass_foliage.as_ref().map(|mass| json!({
+                "authoredTrees": mass.authored_trees,
                 "trees": {
                     "instances": mass.tree_instances.len(),
                     "layers": mass.tree_layer_ends.len(),
@@ -2293,5 +2369,147 @@ mod tests {
             .expect("other mesh");
         assert!(!other.racing_line);
         assert_eq!(other.alpha, 1.0);
+    }
+
+    fn add_synthetic_tree_placements(visual: &mut TrackVisual) {
+        use sim_types::{Aabb, MaterialRef};
+
+        let trees = [
+            ([5.0, 1.0, 4.0], 0.25, 3.0, 7.0, 1.0),
+            ([-6.0, 0.5, -3.0], -0.75, 2.5, 6.0, 3.0),
+        ];
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uvs = Vec::new();
+        let mut colors = Vec::new();
+        let mut indices = Vec::new();
+        for (position, yaw, width, height, variant) in trees {
+            let base = positions.len() as u32;
+            for _ in 0..3 {
+                positions.push(position);
+                normals.push([width, height, variant]);
+                uvs.push([yaw, 0.0]);
+                colors.push([1.0, 1.0, 1.0]);
+            }
+            indices.extend([base, base + 1, base + 2]);
+        }
+        let material = visual.materials.len() as u16;
+        visual.materials.push(MaterialRef {
+            name: "tree_placements".to_string(),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 1.0,
+            base_color_texture: None,
+            outline: false,
+        });
+        visual.meshes.push(MeshRef {
+            name: "tree_placements".to_string(),
+            vertex_offset: 0,
+            vertex_count: positions.len() as u32,
+            index_offset: 0,
+            index_count: indices.len() as u32,
+            material,
+            bounds: Aabb {
+                min: [-6.0, 0.5, -3.0],
+                max: [5.0, 1.0, 4.0],
+            },
+            lod: 0,
+        });
+        visual.mesh_buffers.push(MeshBuffers {
+            positions,
+            normals,
+            uvs,
+            colors,
+            indices,
+        });
+    }
+
+    #[test]
+    fn authored_tree_placements_build_mass_cards_and_are_not_drawable() {
+        let metadata = terrain_test_metadata();
+        let collision = TrackCollision {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            surface_ids: Vec::new(),
+            bounds: sim_types::Aabb {
+                min: [-50.0, 0.0, -10.0],
+                max: [50.0, 10.0, 50.0],
+            },
+        };
+        let manifest = terrain_test_manifest();
+        let baseline_visual = terrain_test_track(40.0, 40.0);
+        let baseline = Scene::build(&baseline_visual, &metadata, &collision, &manifest)
+            .expect("baseline scene");
+
+        let mut visual = terrain_test_track(40.0, 40.0);
+        add_synthetic_tree_placements(&mut visual);
+        let scene = Scene::build(&visual, &metadata, &collision, &manifest).expect("scene");
+
+        assert!(
+            !scene
+                .meshes
+                .iter()
+                .any(|mesh| mesh.name == "tree_placements"),
+            "synthetic placements mesh must not be drawn"
+        );
+        assert_eq!(
+            scene.stats.vertices, baseline.stats.vertices,
+            "tree_placements must not count in scene stats"
+        );
+        assert_eq!(scene.stats.triangles, baseline.stats.triangles);
+        assert_eq!(scene.stats.draw_calls, baseline.stats.draw_calls);
+        assert_eq!(scene.stats.textures, baseline.stats.textures + 1);
+
+        let mass = scene
+            .mass_foliage
+            .as_ref()
+            .expect("authored mass foliage attached");
+        assert_eq!(mass.authored_trees, 2);
+        assert_eq!(mass.tree_instances.len(), 4, "two cards per authored tree");
+        assert_eq!(mass.tree_layer_ends, vec![4], "one authored layer");
+        assert!(mass.legacy_tree_instances.is_empty());
+        assert!(mass.legacy_tree_layer_ends.is_empty());
+        assert!(mass.bush_instances.is_empty());
+        assert!(mass.bush_layer_ends.is_empty());
+        assert!(mass.texture < scene.textures.len());
+        assert_eq!(
+            (scene.textures[mass.texture].width * scene.textures[mass.texture].height * 4) as usize,
+            scene.textures[mass.texture].rgba8.len()
+        );
+        // No procedural tree generation: the exact authored yaws/variants and
+        // cards are the only conifer instances.
+        for (tree, (base, yaw, width, height, variant)) in [
+            ([5.0, 1.0, 4.0], 0.25, 3.0, 7.0, 1.0),
+            ([-6.0, 0.5, -3.0], -0.75, 2.5, 6.0, 3.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let card0 = &mass.tree_instances[tree * 2];
+            let card1 = &mass.tree_instances[tree * 2 + 1];
+            assert_eq!(card0.center, card1.center);
+            assert!((card0.center[0] - base[0]).abs() < 1e-5);
+            assert!((card0.center[2] - base[2]).abs() < 1e-5);
+            let expected_y = base[1] + height * 0.5 - height * 0.09;
+            assert!((card0.center[1] - expected_y).abs() < 1e-5);
+            assert_eq!(card0.shape[0], width);
+            assert_eq!(card0.shape[1], height);
+            assert_eq!(card0.shape[2], yaw);
+            assert_eq!(card1.shape[2], yaw + std::f32::consts::FRAC_PI_2);
+            assert_eq!(card0.tint[0], yaw);
+            assert_eq!(card0.tint[3], variant);
+            assert_eq!(card1.tint[3], variant);
+            assert_eq!(card0.tint[2], 0.0);
+            assert_eq!(card1.tint[2], 0.0);
+        }
+
+        let debug: serde_json::Value = serde_json::from_str(&scene.debug_info).expect("debug json");
+        assert_eq!(debug["treeMode"], serde_json::json!("authored"));
+        assert_eq!(debug["authoredTrees"], serde_json::json!(2));
+        assert!(debug["meshes"]
+            .as_array()
+            .expect("mesh list")
+            .iter()
+            .all(|mesh| mesh["name"] != serde_json::json!("tree_placements")));
     }
 }

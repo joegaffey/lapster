@@ -131,6 +131,30 @@ SOFTWARE.
   (https://creativecommons.org/publicdomain/zero/1.0/)
 - Purpose: Source art for the track editor's cross-quad conifer cards.
 
+## Klamtii Tree Sprites
+
+- Source: https://klamtii.itch.io/tree-sprites
+- Author: klamtii
+- Used in: `crates/sim-render/assets/conifer_klamtii/` (source PNGs,
+  `conifer_atlas_left.rgba`) and the track-ed preview atlas copy
+- License: custom permissive license (copy, modify, distribute and derive works
+  including commercial use without asking permission; credit appreciated but
+  not required; no warranty or liability)
+- Purpose: Stylized semi-realistic fir/spruce billboard card source art for
+  authored and mass conifer trees.
+
+License text:
+
+```text
+License for the Tree Sprite package, (c) 2026 by klamtii.itch.io
+
+You can copy, modify, distribute or derive works of the images, even for commercial purposes,
+all without asking permission. There is no waranty or liability for this work and all its uses.
+It would be nice, if you give credit or donate on itch.io, but you don't have to.
+
+The official website is: http(s)://klamtii.itch.io/tree-sprites
+```
+
 ## Drift Tracks
 
 - Source: https://sketchfab.com/3d-models/drift-tracks-90a78772873b462aab3ed5fc5fc0c65e

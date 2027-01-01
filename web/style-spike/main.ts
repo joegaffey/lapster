@@ -28,15 +28,18 @@ const TIME_KEY = "lapster.styleSpike.time.v1";
 const GRASS_KEY = "lapster.styleSpike.grass.v1";
 const TREE_MASS_KEY = "lapster.styleSpike.treeMass.v1";
 const BUSH_MASS_KEY = "lapster.styleSpike.bushMass.v1";
+const TREE_STYLE_KEY = "lapster.styleSpike.treeStyle.v1";
 const MOBILE_QUERY = "(pointer: coarse), (max-width: 760px)";
 
 const TRACKS: Record<string, string> = {
   drift: "../../fixtures/tracks/drift-sketchfab/pack.sima",
   skidpad: "../../fixtures/tracks/skidpad05/pack.sima",
+  spline: "../../fixtures/tracks/loop-spline-point-terrain/pack.sima",
 };
 const CAR_URL = "../../fixtures/cars/minimal/pack.sima";
 
 type CameraMode = "orbit" | "chase" | "bonnet" | "cockpit" | "isometric" | "fly";
+type TreeStyle = "conifer" | "legacy";
 type Vec3 = [number, number, number];
 
 interface StyleCarInfo {
@@ -175,6 +178,7 @@ const treesLabel = document.querySelector<HTMLElement>("#trees")!;
 const bushesLabel = document.querySelector<HTMLElement>("#bushes")!;
 const grassLabel = document.querySelector<HTMLElement>("#grass")!;
 const treeCardsLabel = document.querySelector<HTMLElement>("#tree-cards")!;
+const treeTiersLabel = document.querySelector<HTMLElement>("#tree-tiers")!;
 const bushCardsLabel = document.querySelector<HTMLElement>("#bush-cards")!;
 const drawsLabel = document.querySelector<HTMLElement>("#draws")!;
 const speedLabel = document.querySelector<HTMLElement>("#speed")!;
@@ -189,6 +193,10 @@ const grassSlider = document.querySelector<HTMLInputElement>("#grass-density")!;
 const grassValue = document.querySelector<HTMLElement>("#grass-value")!;
 const treeMassSlider = document.querySelector<HTMLInputElement>("#tree-mass-slider")!;
 const treeMassValue = document.querySelector<HTMLElement>("#tree-mass-value")!;
+const treeStyleSelect = document.querySelector<HTMLSelectElement>("#tree-style-select")!;
+const treeStyleValue = document.querySelector<HTMLElement>("#tree-style-value")!;
+const treeStyleLabel = document.querySelector<HTMLElement>("#tree-style")!;
+const treeStyleCardsLabel = document.querySelector<HTMLElement>("#tree-style-cards")!;
 const bushMassSlider = document.querySelector<HTMLInputElement>("#bush-mass-slider")!;
 const bushMassValue = document.querySelector<HTMLElement>("#bush-mass-value")!;
 const hud = document.querySelector<HTMLElement>("#hud")!;
@@ -208,6 +216,7 @@ let lastQualityCheck = 0;
 let appliedGrass = 100;
 let appliedTreeMass = 0;
 let appliedBushMass = 0;
+let treeStyle: TreeStyle = "conifer";
 let grassOverride = false;
 let cameraController: OrbitCameraController | undefined;
 let initialOrbitHome: CameraInfo | null = null;
@@ -608,8 +617,43 @@ function initialAutoTier(): AppliedTier {
   return "gpu" in navigator ? "high" : "medium";
 }
 
+function loadTreeStyle(): TreeStyle {
+  const param = new URLSearchParams(window.location.search).get("treeStyle");
+  if (param === "legacy" || param === "old" || param === "broadleaf") {
+    return "legacy";
+  }
+  if (param === "conifer" || param === "new") {
+    return "conifer";
+  }
+  try {
+    const stored = localStorage.getItem(TREE_STYLE_KEY);
+    if (stored === "legacy" || stored === "conifer") {
+      return stored;
+    }
+  } catch {
+  }
+  return "conifer";
+}
+
+function saveTreeStyle(style: TreeStyle): void {
+  try {
+    localStorage.setItem(TREE_STYLE_KEY, style);
+  } catch {
+  }
+}
+
+function applyTreeStyle(style: TreeStyle): void {
+  treeStyle = style;
+  treeStyleSelect.value = style;
+  viewer?.set_tree_style(style);
+  updateStats();
+}
+
 function currentTrackKey(): string {
   const track = new URLSearchParams(window.location.search).get("track") ?? "";
+  if (track.includes("loop-spline") || track.includes("spline")) {
+    return "spline";
+  }
   return track.includes("drift") ? "drift" : "skidpad";
 }
 
@@ -696,9 +740,29 @@ function updateStats(): void {
   }
   const info = JSON.parse(viewer.style_info()) as {
     backend: string;
+    treeStyle?: TreeStyle;
     vegetation: { trees: number; bushes: number } | null;
     mass: {
-      trees: { maxLayers: number; instances: number; activeInstances: number };
+      trees: {
+        maxLayers: number;
+        requestedLayers?: number;
+        coniferActiveLayers?: number;
+        coniferQuality?: AppliedTier;
+        maxDistance?: number;
+        farEnter?: number;
+        farExit?: number;
+        nearTrees?: number;
+        farTrees?: number;
+        nearCards?: number;
+        farCards?: number;
+        activeTrees?: number;
+        visibleTriangles?: number;
+        instances: number;
+        coniferInstances?: number;
+        legacyInstances?: number;
+        activeInstances: number;
+        style?: TreeStyle;
+      };
       bushes: { maxLayers: number; instances: number; activeInstances: number };
     };
   };
@@ -711,7 +775,26 @@ function updateStats(): void {
   grassLabel.textContent =
     appliedGrass > 0 ? String(debug.stats.grassBlades ?? 0) : "off";
   treeCardsLabel.textContent = info.mass.trees.activeInstances.toLocaleString();
+  const nearTrees = info.mass.trees.nearTrees ?? 0;
+  const farTrees = info.mass.trees.farTrees ?? 0;
+  const farEnter = info.mass.trees.farEnter;
+  const farExit = info.mass.trees.farExit;
+  const tierRange =
+    farEnter !== undefined && farExit !== undefined
+      ? ` · ${farExit.toFixed(0)}/${farEnter.toFixed(0)} m`
+      : "";
+  treeTiersLabel.textContent =
+    `${nearTrees.toLocaleString()} near ×2 · ${farTrees.toLocaleString()} far ×1` +
+    ` · ${(info.mass.trees.visibleTriangles ?? 0).toLocaleString()} tris${tierRange}`;
   bushCardsLabel.textContent = info.mass.bushes.activeInstances.toLocaleString();
+  const activeStyle = info.treeStyle ?? info.mass.trees.style ?? treeStyle;
+  const coniferInstances =
+    info.mass.trees.coniferInstances ?? info.mass.trees.instances;
+  const legacyInstances = info.mass.trees.legacyInstances ?? 0;
+  const styleCards = `${coniferInstances.toLocaleString()} / ${legacyInstances.toLocaleString()}`;
+  treeStyleLabel.textContent = activeStyle;
+  treeStyleCardsLabel.textContent = styleCards;
+  treeStyleValue.textContent = `${activeStyle} · ${styleCards} cards`;
   grassValue.textContent = `${appliedGrass}%`;
   treeMassValue.textContent = `${appliedTreeMass} / ${info.mass.trees.maxLayers} layers · ${info.mass.trees.activeInstances.toLocaleString()} cards`;
   bushMassValue.textContent = `${appliedBushMass} / ${info.mass.bushes.maxLayers} layers · ${info.mass.bushes.activeInstances.toLocaleString()} cards`;
@@ -833,6 +916,9 @@ async function boot(): Promise<void> {
   );
   applyTreeMass();
   applyBushMass();
+  const initialTreeStyle = loadTreeStyle();
+  treeStyleSelect.value = initialTreeStyle;
+  applyTreeStyle(initialTreeStyle);
   setCameraMode("orbit");
   frameTimes = [];
   lastQualityCheck = performance.now();
@@ -865,6 +951,7 @@ async function boot(): Promise<void> {
       frames = 0;
       accumulated = 0;
       frameTime = 0;
+      updateStats();
     }
     perhapsAdjustAutoQuality(now);
     const deltaSeconds = Math.min(delta / 1000, 0.05);
@@ -910,6 +997,12 @@ async function boot(): Promise<void> {
   bushMassSlider.addEventListener("input", () => {
     applyBushMass();
     saveNumber(BUSH_MASS_KEY, appliedBushMass);
+  });
+  treeStyleSelect.addEventListener("change", () => {
+    const style: TreeStyle =
+      treeStyleSelect.value === "legacy" ? "legacy" : "conifer";
+    applyTreeStyle(style);
+    saveTreeStyle(style);
   });
   cameraSelect.addEventListener("change", () => {
     setCameraMode(cameraSelect.value as CameraMode);
