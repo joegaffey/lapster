@@ -3,7 +3,12 @@
 export const REMOTE_REFERENCE_DISTANCE = 25;
 export const REMOTE_MAX_DISTANCE = 250;
 // Keep AI engines audible under the player engine without dominating the mix.
-const REMOTE_MASTER_GAIN = 0.35;
+export const REMOTE_MASTER_GAIN = 0.42;
+
+// Remote tyre squeal and rolling noise, kept about half the earlier levels so
+// opponent engines stay clear of the player's engine mix.
+export const REMOTE_TIRE_SQUEAL_GAIN = 0.45;
+export const REMOTE_ROAD_GAIN = 0.08;
 
 /** Distance falloff for a remote car; zero at or beyond the audible radius. */
 export function distanceGain(distance: number): number {

@@ -11,7 +11,7 @@
 //   ?sampleRateMin=0.7         override the lowest playback rate
 //   ?sampleRateMax=1.5         override the highest playback rate
 //   ?sampleGain=0.3            override the master gain
-//   ?sampleEngineGain=0.55     engine trim against the noise bus
+//   ?sampleEngineGain=0.75     engine trim against the noise bus
 
 import { SurfaceAudio, type SurfaceTireWheel } from "./surface-audio.ts";
 import { distanceGain } from "./remote-engine-mix.ts";
@@ -68,81 +68,83 @@ interface SampleMapping {
   loadGain: number;
 }
 
-const CAR_MAPPINGS: Record<string, SampleMapping> = {
+export const CAR_MAPPINGS: Record<string, SampleMapping> = {
   "mazda-rx7": {
     rpmLow: 900, rpmHigh: 8000,
     rateLow: 0.3, rateHigh: 0.8, curve: 2.4,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "mazda-rx7-drift": {
     rpmLow: 900, rpmHigh: 8500,
     rateLow: 0.3, rateHigh: 0.85, curve: 2.4,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "sc-deckard-conejo": {
     rpmLow: 1000, rpmHigh: 6930,
     rateLow: 0.6, rateHigh: 2, curve: 1.75,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   skort: {
     rpmLow: 1100, rpmHigh: 8500,
     rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "mercedes-190e-evo2": {
     rpmLow: 900, rpmHigh: 7500,
     rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "shelby-gt500": {
     rpmLow: 750, rpmHigh: 6000,
     rateLow: 0.35, rateHigh: 1.1, curve: 2.2,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "honda-s2000-gt": {
     rpmLow: 900, rpmHigh: 8300,
     rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "renault-clio-cup": {
     rpmLow: 1000, rpmHigh: 8000,
     rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "lotus-3-eleven": {
+    // Supercharged 3.5 V6: higher playback rates than the V8-based cars so the
+    // baked v6 loop sings to its 7500 rpm redline instead of burbling.
     rpmLow: 1000, rpmHigh: 7500,
-    rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
-    gain: 0.28, loadGain: 0.35,
+    rateLow: 0.45, rateHigh: 1.45, curve: 2.2,
+    gain: 0.38, loadGain: 0.35,
   },
   "67gp-cavallo-123": {
     rpmLow: 1000, rpmHigh: 10000,
     rateLow: 0.5, rateHigh: 2, curve: 2.05,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "67gp-guthrie-eagle": {
     rpmLow: 1000, rpmHigh: 9500,
     rateLow: 0.5, rateHigh: 1.4, curve: 2.45,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "67gp-kuiper-t81": {
     rpmLow: 1000, rpmHigh: 10000,
     rateLow: 0.5, rateHigh: 1.4, curve: 2.45,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "67gp-murasama-37a": {
     rpmLow: 1000, rpmHigh: 10000,
     rateLow: 0.5, rateHigh: 2, curve: 2.05,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "67gp-mango-ms7": {
     rpmLow: 1000, rpmHigh: 10000,
     rateLow: 0.6, rateHigh: 2, curve: 1.75,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
   "67gp-upping-ut19": {
     rpmLow: 1000, rpmHigh: 9000,
     rateLow: 0.5, rateHigh: 1.4, curve: 2.45,
-    gain: 0.28, loadGain: 0.35,
+    gain: 0.38, loadGain: 0.35,
   },
 };
 
@@ -174,8 +176,10 @@ const SAMPLE_DEFS: Record<string, SampleDef> = {
     rateMax: 1.45,
   },
   v6: {
-    recorded: "speed-dreams/v8-ears68.wav",
-    fallback: "fallback/v8cross.wav",
+    // There is no Speed Dreams V6 recording; both sources use the loop baked
+    // offline from EngineSim's own v6 profile.
+    recorded: "fallback/v6.wav",
+    fallback: "fallback/v6.wav",
     refRpm: 3000,
     rateMin: 0.75,
     rateMax: 1.45,
@@ -218,7 +222,7 @@ const CAR_DEFS: Record<string, CarDef> = {
     rateMin: 0.35,
     rateMax: 1.05,
   },
-  "lotus-3-eleven": { recorded: "speed-dreams/v8-ears68.wav" },
+  "lotus-3-eleven": { recorded: "fallback/v6.wav" },
   "mazda-rx7": { recorded: "speed-dreams/rotary2.wav" },
   "mazda-rx7-drift": { recorded: "speed-dreams/rotary2.wav" },
   "67gp-cavallo-123": { recorded: "speed-dreams/cars/f123bis.wav" },
@@ -247,16 +251,16 @@ const rateMaxOverride = Number(query.get("sampleRateMax"));
 const gainOverride = Number(query.get("sampleGain"));
 const engineGainOverride = Number(query.get("sampleEngineGain"));
 const engineTrimOverride = Number(query.get("sampleEngineTrim"));
-const MASTER_GAIN =
+export const MASTER_GAIN =
   Number.isFinite(gainOverride) && gainOverride > 0 ? gainOverride : 0.22;
-const SAMPLE_ENGINE_TRIM =
+export const SAMPLE_ENGINE_TRIM =
   Number.isFinite(engineTrimOverride) && engineTrimOverride > 0
     ? engineTrimOverride
-    : 1.5;
-const ENGINE_TRIM =
+    : 1.7;
+export const ENGINE_TRIM =
   Number.isFinite(engineGainOverride) && engineGainOverride > 0
     ? engineGainOverride
-    : 0.55;
+    : 0.75;
 const REMOTE_MASTER = 1.0;
 const LIMITER_PULSE_HZ = 7;
 
@@ -277,6 +281,15 @@ function sampleDef(car: string | undefined, engine: string | undefined): SampleD
     rateMin: carDef.rateMin ?? base.rateMin,
     rateMax: carDef.rateMax ?? base.rateMax,
   };
+}
+
+// Pure helper for tests: resolves the recorded and fallback sample URLs.
+export function sampleSourcePaths(
+  car: string | undefined,
+  engine: string | undefined,
+): { recorded: string; fallback: string } {
+  const def = sampleDef(car, engine);
+  return { recorded: def.recorded, fallback: def.fallback };
 }
 
 function refRpmFor(car: string | undefined, engine: string | undefined): number {
@@ -397,6 +410,19 @@ function limiter(context: AudioContext): DynamicsCompressorNode {
   return node;
 }
 
+// Pure helper for tests: engine-bus gain for a car/engine at a throttle load.
+export function sampleEngineGain(
+  car: string | undefined,
+  load: number,
+): number {
+  const mapping = mappingFor(car);
+  if (mapping) {
+    const gainFactor = 1 + mapping.loadGain * ((0.35 + 0.65 * clamp(load, 0, 1)) - 1);
+    return mapping.gain * clamp(gainFactor, 0.2, 1.2);
+  }
+  return ENGINE_TRIM * (0.45 + 0.55 * clamp(load, 0, 1));
+}
+
 export class SampleEngineAudio {
   status: "off" | "starting" | "running" | "error" = "off";
   error = "";
@@ -514,12 +540,7 @@ export class SampleEngineAudio {
   }
 
   private engineTarget(load: number): number {
-    const mapping = mappingFor(this.carId);
-    if (mapping) {
-      const gainFactor = 1 + mapping.loadGain * ((0.35 + 0.65 * clamp(load, 0, 1)) - 1);
-      return mapping.gain * clamp(gainFactor, 0.2, 1.2);
-    }
-    return ENGINE_TRIM * (0.45 + 0.55 * clamp(load, 0, 1));
+    return sampleEngineGain(this.carId, load);
   }
 
   update(

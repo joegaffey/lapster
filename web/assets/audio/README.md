@@ -31,9 +31,27 @@ licensing before merging.
 
 ## Baked fallback (`fallback/`)
 
-Generated offline from the vendored Engine_Sim (MIT) using the study bake tool
-on `spike/audio-study`, at 4800 rpm and 0.9 load. Used only if a recorded sample
-fails to load.
+Generated offline from the vendored Engine_Sim model (MIT; see
+`web/src/audio/engine-sim/LICENSE` and `web/src/audio/engine-sim/NOTICE.md`) using the study bake tool on
+`spike/audio-study`, at 4800 rpm and 0.9 load. These loops are derived from the
+Engine_Sim synthesis model and contain no third-party recording. They are used
+when a recorded sample is absent or fails to load.
+
+- `fallback/rotary2.wav` — EngineSim `rotary2`/`sports`
+- `fallback/v8cross.wav` — EngineSim `v8cross`/`sports`
+- `fallback/v12.wav` — EngineSim `v12`/`sports`
+- `fallback/v6.wav` — EngineSim `v6`/`sports`; this is the Lotus 3-Eleven/V6
+  loop because there is no Speed Dreams V6 recording. EngineSim's `v6` profile
+  also remains the generated path for V6 cars.
+
+Bake method: a headless Chromium page runs EngineSim in an
+`OfflineAudioContext` with its documented wavetable fallback
+(`wavetables: true`; the combustion AudioWorklet cannot complete its realtime
+handshake offline). One 1.5 s render at 48 kHz is trimmed to a 0.625 s steady
+loop of whole 720-degree engine cycles (30,000 frames, 48 kHz mono 16-bit PCM),
+seam-crossfaded over 12 ms, and normalized to 0.9 peak. The method is
+reproducible with `docs/spikes/audio-study/bake.js` on `spike/audio-study`
+(no production bake CLI is shipped).
 
 ## Test URL knobs
 
@@ -42,5 +60,5 @@ fails to load.
 - `?sampleRefRpm=3500` overrides the sample reference RPM.
 - `?sampleRateMin=0.7&sampleRateMax=1.5` overrides the playback-rate range.
 - `?sampleGain=0.3` overrides the master gain.
-- `?sampleEngineGain=0.55` trims the engine against the noise bus.
+- `?sampleEngineGain=0.75` trims the engine against the noise bus.
 - `?sampleNoiseGain=1.6` trims tyre/road noise.

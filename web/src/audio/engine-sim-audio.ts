@@ -19,9 +19,9 @@ export interface AudioTuning extends SurfaceTuning {
   maxAudioRpm: number;
 }
 
-const DEFAULT_AUDIO_TUNING: AudioTuning = {
+export const DEFAULT_AUDIO_TUNING: AudioTuning = {
   ...DEFAULT_SURFACE_TUNING,
-  masterGain: 0.35,
+  masterGain: 0.45,
   transmissionMix: 0,
   rpmTau: 0.06,
   loadAttack: 0.04,
