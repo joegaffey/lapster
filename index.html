@@ -340,7 +340,8 @@
           align-items: end;
         }
         .launch-panel .panel-head,
-        .launch-panel .panel-note {
+        .launch-panel .panel-note,
+        .launch-panel button.primary {
           grid-column: 1 / -1;
         }
         .launch-panel .car-summary {
@@ -414,23 +415,6 @@
             <h2 id="race-heading">Race</h2>
           </div>
           <div class="field">
-            <label for="race-laps">Laps</label>
-            <div class="select-wrap">
-              <select id="race-laps" name="laps">
-                <option value="1">1</option>
-                <option value="2">2</option>
-                <option value="3" selected>3</option>
-                <option value="4">4</option>
-                <option value="5">5</option>
-                <option value="6">6</option>
-                <option value="7">7</option>
-                <option value="8">8</option>
-                <option value="9">9</option>
-                <option value="10">10</option>
-              </select>
-            </div>
-          </div>
-          <div class="field">
             <label for="race-category">Category</label>
             <div class="select-wrap">
               <select id="race-category" name="category" data-category-select>
@@ -450,6 +434,29 @@
             <strong data-selected-car-name>Mazda RX-7</strong>
             <span class="car-action">Change car →</span>
           </a>
+          <div class="field">
+            <label for="race-track">Track</label>
+            <div class="select-wrap">
+              <select id="race-track" name="track"></select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="race-laps">Laps</label>
+            <div class="select-wrap">
+              <select id="race-laps" name="laps">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3" selected>3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+                <option value="6">6</option>
+                <option value="7">7</option>
+                <option value="8">8</option>
+                <option value="9">9</option>
+                <option value="10">10</option>
+              </select>
+            </div>
+          </div>
           <div class="field">
             <label for="race-ai">AI drivers</label>
             <div class="select-wrap">
@@ -473,12 +480,6 @@
                 <option value="category" selected>Category</option>
                 <option value="same">Same car</option>
               </select>
-            </div>
-          </div>
-          <div class="field">
-            <label for="race-track">Track</label>
-            <div class="select-wrap">
-              <select id="race-track" name="track"></select>
             </div>
           </div>
           <button class="primary" id="race-submit" type="submit">Race</button>
