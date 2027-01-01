@@ -749,8 +749,6 @@ function updateStats(): void {
         coniferActiveLayers?: number;
         coniferQuality?: AppliedTier;
         maxDistance?: number;
-        farEnter?: number;
-        farExit?: number;
         nearTrees?: number;
         farTrees?: number;
         nearCards?: number;
@@ -775,17 +773,10 @@ function updateStats(): void {
   grassLabel.textContent =
     appliedGrass > 0 ? String(debug.stats.grassBlades ?? 0) : "off";
   treeCardsLabel.textContent = info.mass.trees.activeInstances.toLocaleString();
-  const nearTrees = info.mass.trees.nearTrees ?? 0;
-  const farTrees = info.mass.trees.farTrees ?? 0;
-  const farEnter = info.mass.trees.farEnter;
-  const farExit = info.mass.trees.farExit;
-  const tierRange =
-    farEnter !== undefined && farExit !== undefined
-      ? ` · ${farExit.toFixed(0)}/${farEnter.toFixed(0)} m`
-      : "";
+  const activeTrees = info.mass.trees.activeTrees ?? 0;
   treeTiersLabel.textContent =
-    `${nearTrees.toLocaleString()} near ×2 · ${farTrees.toLocaleString()} far ×1` +
-    ` · ${(info.mass.trees.visibleTriangles ?? 0).toLocaleString()} tris${tierRange}`;
+    `${activeTrees.toLocaleString()} crossed ×2` +
+    ` · ${(info.mass.trees.visibleTriangles ?? 0).toLocaleString()} tris`;
   bushCardsLabel.textContent = info.mass.bushes.activeInstances.toLocaleString();
   const activeStyle = info.treeStyle ?? info.mass.trees.style ?? treeStyle;
   const coniferInstances =

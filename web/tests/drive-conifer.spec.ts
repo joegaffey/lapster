@@ -63,9 +63,8 @@ test("drive default renders authored Klamtii card trees on Loop Spline", async (
     state.tree.mass.nearTrees + state.tree.mass.farTrees,
   );
   expect(state.tree.mass.activeInstances).toBe(state.tree.mass.activeTrees * 2);
-  expect(state.tree.mass.visibleTriangles).toBe(
-    state.tree.mass.nearTrees * 4 + state.tree.mass.farTrees * 2,
-  );
+  expect(state.tree.mass.visibleTriangles).toBe(state.tree.mass.activeInstances * 2);
+  expect(state.tree.mass.farTrees).toBe(0);
   expect(state.tree.propTreeMeshesOmitted).toBe(0);
   // Authored card trees replace the old 3D tree visuals; the synthetic
   // placement mesh is never drawable.
@@ -136,14 +135,14 @@ test("drive trees=conifer uses authored placements and falls back procedurally",
     procedural.tree.mass.activeTrees * 2,
   );
   expect(procedural.tree.mass.visibleTriangles).toBe(
-    procedural.tree.mass.nearTrees * 4 + procedural.tree.mass.farTrees * 2,
+    procedural.tree.mass.activeInstances * 2,
   );
+  expect(procedural.tree.mass.farTrees).toBe(0);
 
   await page.evaluate(() => (window as any).__driveViewer.set_vegetation_tier("low"));
   const low = await driveState(page);
   expect(low.tree.coniferQuality).toBe("low");
   expect(low.tree.maxDistance).toBeLessThan(procedural.tree.maxDistance);
-  expect(low.tree.farEnter).toBeLessThan(procedural.tree.farEnter);
   expect(low.tree.mass.activeInstances).toBeGreaterThan(0);
   expect(low.tree.mass.activeInstances).toBeLessThan(
     procedural.tree.mass.activeInstances,

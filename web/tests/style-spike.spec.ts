@@ -109,7 +109,6 @@ test("style spike exposes independent grass, tree, and bush controls", async ({ 
   expect(state.style.mass.trees.instances).toBeGreaterThan(0);
   expect(state.style.mass.trees.coniferQuality).toBe("medium");
   expect(state.style.mass.trees.maxDistance).toBeGreaterThan(0);
-  expect(state.style.mass.trees.farEnter).toBeGreaterThan(state.style.mass.trees.farExit);
   expect(state.style.mass.trees.activeTrees).toBe(
     state.style.mass.trees.nearTrees + state.style.mass.trees.farTrees,
   );
@@ -117,8 +116,9 @@ test("style spike exposes independent grass, tree, and bush controls", async ({ 
     state.style.mass.trees.activeTrees * 2,
   );
   expect(state.style.mass.trees.visibleTriangles).toBe(
-    state.style.mass.trees.nearTrees * 4 + state.style.mass.trees.farTrees * 2,
+    state.style.mass.trees.activeInstances * 2,
   );
+  expect(state.style.mass.trees.farTrees).toBe(0);
   // Both styles are uploaded; the legacy broadleaf set has more cards per tree.
   expect(state.style.mass.trees.legacyInstances).toBeGreaterThan(
     state.style.mass.trees.instances,
@@ -335,9 +335,8 @@ test("style spike quality controls drop vegetation tiers", async ({ page }) => {
   expect(high.trees.activeInstances).toBeGreaterThan(0);
   expect(high.trees.activeTrees).toBe(high.trees.nearTrees + high.trees.farTrees);
   expect(high.trees.activeInstances).toBe(high.trees.activeTrees * 2);
-  expect(high.trees.visibleTriangles).toBe(
-    high.trees.nearTrees * 4 + high.trees.farTrees * 2,
-  );
+  expect(high.trees.visibleTriangles).toBe(high.trees.activeInstances * 2);
+  expect(high.trees.farTrees).toBe(0);
 
   await page.selectOption("#quality-select", "low");
   await page.waitForFunction(
@@ -370,19 +369,17 @@ test("style spike quality controls drop vegetation tiers", async ({ page }) => {
   expect(state.error).toBeUndefined();
   expect(state.tier).toContain("low");
   expect(state.trees.coniferQuality).toBe("low");
-  // Low quality reduces density, draw distance, and switches to the far
-  // single Y-billboard tier earlier; still card-based, never low-poly trees.
+  // Low quality reduces density and draw distance; trees stay the fixed
+  // two-card crossed pair, never low-poly geometry.
   expect(state.trees.activeInstances).toBeGreaterThan(0);
   expect(state.trees.activeInstances).toBeLessThan(high.trees.activeInstances);
   expect(state.trees.coniferActiveLayers).toBeLessThan(high.trees.coniferActiveLayers);
   expect(state.trees.maxDistance).toBeLessThan(high.trees.maxDistance);
-  expect(state.trees.farEnter).toBeLessThan(high.trees.farEnter);
   expect(state.trees.activeTrees).toBe(state.trees.nearTrees + state.trees.farTrees);
   expect(state.trees.activeInstances).toBe(state.trees.activeTrees * 2);
-  expect(state.trees.visibleTriangles).toBe(
-    state.trees.nearTrees * 4 + state.trees.farTrees * 2,
-  );
-  expect(state.tiersLabel).toContain("near");
+  expect(state.trees.visibleTriangles).toBe(state.trees.activeInstances * 2);
+  expect(state.trees.farTrees).toBe(0);
+  expect(state.tiersLabel).toContain("crossed");
   expect(errors).toEqual([]);
 });
 
