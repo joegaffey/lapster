@@ -60,6 +60,16 @@ and this file before continuing. Detailed history is archived in
   Yellow, Metallic Green, Montego Blue Mica; Mazda RX-7 and Skort are now
   explicit catalog paintable entries). Scoped render tests, web node tests,
   and focused viewer specs pass.
+- Added an icon-only fullscreen toggle beside the hamburger menu on Drive,
+  Garage, and Track Viewer via shared `setupMenu()` (`#fullscreen-open`,
+  enter/exit SVG states, `aria-label`/`title` and `aria-pressed` synced on
+  `fullscreenchange`, safe rejected-promise handling). It hides when the
+  Fullscreen API is unavailable and when running as an installed PWA
+  (standalone/minimal-ui/window-controls-overlay display modes, iOS
+  `navigator.standalone`, Android TWA referrer) via JS plus CSS media-query
+  fallback. Updated/focused `menu-ui` and `mobile-ui` specs pass (12 viewer
+  tests) plus 211 web node tests; visual check confirmed the button beside the
+  menu at local Vite `:3004`.
 - Added `web/vite.config.ts` and `npm --prefix web run dev` for the LAN Vite
   dev preview on `0.0.0.0:3004` (dev-only; live viewer `main.ts` and
   `physics-worker.ts`, no-cache self-unregistering `/web/sw.js` stub, repo-root

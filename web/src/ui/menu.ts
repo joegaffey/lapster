@@ -6,7 +6,8 @@ import {
 const STYLE_ID = "lapster-app-menu-style";
 
 const STYLE = `
-#viewer-controls > #menu-open {
+#viewer-controls > #menu-open,
+#viewer-controls > #fullscreen-open {
   display: grid;
   place-items: center;
   min-width: 44px;
@@ -22,12 +23,38 @@ const STYLE = `
   line-height: 1;
   cursor: pointer;
 }
-#viewer-controls > #menu-open:hover {
+#viewer-controls > #fullscreen-open {
+  padding: 0;
+}
+#viewer-controls > #menu-open:hover,
+#viewer-controls > #fullscreen-open:hover {
   background: #1c2430;
 }
-#viewer-controls > #menu-open:focus-visible {
+#viewer-controls > #menu-open:focus-visible,
+#viewer-controls > #fullscreen-open:focus-visible {
   outline: 2px solid #38bdf8;
   outline-offset: 2px;
+}
+#viewer-controls > #fullscreen-open[hidden] {
+  display: none !important;
+}
+#viewer-controls > #fullscreen-open svg {
+  width: 18px;
+  height: 18px;
+}
+#viewer-controls > #fullscreen-open .fullscreen-icon-exit {
+  display: none;
+}
+#viewer-controls > #fullscreen-open[aria-pressed="true"] .fullscreen-icon-enter {
+  display: none;
+}
+#viewer-controls > #fullscreen-open[aria-pressed="true"] .fullscreen-icon-exit {
+  display: block;
+}
+@media (display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay) {
+  #viewer-controls > #fullscreen-open {
+    display: none !important;
+  }
 }
 #app-menu {
   width: min(360px, calc(100vw - 24px));
@@ -190,6 +217,114 @@ interface NavButtons {
   b: boolean;
 }
 
+const FULLSCREEN_ICON_ENTER = `
+  <svg class="fullscreen-icon-enter" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+    <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+    <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+    <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+  </svg>`;
+
+const FULLSCREEN_ICON_EXIT = `
+  <svg class="fullscreen-icon-exit" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+    <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+    <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+    <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+  </svg>`;
+
+const PWA_DISPLAY_MODES = [
+  "(display-mode: standalone)",
+  "(display-mode: minimal-ui)",
+  "(display-mode: window-controls-overlay)",
+];
+
+function isFullscreenSupported(): boolean {
+  return (
+    typeof document.documentElement.requestFullscreen === "function" &&
+    document.fullscreenEnabled !== false
+  );
+}
+
+function isInstalledPwa(): boolean {
+  const standaloneNavigator = navigator as Navigator & {
+    standalone?: boolean;
+  };
+  if (standaloneNavigator.standalone === true) {
+    return true;
+  }
+  if (
+    typeof document.referrer === "string" &&
+    document.referrer.startsWith("android-app://")
+  ) {
+    return true;
+  }
+  if (typeof window.matchMedia === "function") {
+    for (const query of PWA_DISPLAY_MODES) {
+      if (window.matchMedia(query).matches) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function createFullscreenButton(): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.id = "fullscreen-open";
+  button.type = "button";
+  button.setAttribute("data-menu-static", "");
+  button.setAttribute("data-testid", "fullscreen-open");
+  button.innerHTML = `${FULLSCREEN_ICON_ENTER}${FULLSCREEN_ICON_EXIT}`;
+
+  const sync = () => {
+    const active = Boolean(document.fullscreenElement);
+    button.setAttribute("aria-pressed", String(active));
+    const label = active ? "Exit full screen" : "Full screen";
+    button.setAttribute("aria-label", label);
+    button.setAttribute("title", label);
+  };
+
+  const updateVisibility = () => {
+    button.hidden = !isFullscreenSupported() || isInstalledPwa();
+  };
+
+  button.addEventListener("click", () => {
+    if (!isFullscreenSupported()) {
+      return;
+    }
+    let result: Promise<void> | undefined;
+    try {
+      result = document.fullscreenElement
+        ? document.exitFullscreen()
+        : document.documentElement.requestFullscreen();
+    } catch {
+      sync();
+      return;
+    }
+    if (result && typeof result.catch === "function") {
+      result.catch(() => sync());
+    }
+  });
+
+  document.addEventListener("fullscreenchange", sync);
+
+  if (typeof window.matchMedia === "function") {
+    for (const query of PWA_DISPLAY_MODES) {
+      const media = window.matchMedia(query);
+      if (typeof media.addEventListener === "function") {
+        media.addEventListener("change", updateVisibility);
+      } else if (typeof media.addListener === "function") {
+        media.addListener(updateVisibility);
+      }
+    }
+  }
+
+  sync();
+  updateVisibility();
+  return button;
+}
+
 /**
  * Collapse the viewer controls into a single hamburger button that opens a
  * native menu dialog. Existing controls keep their IDs and handlers; they are
@@ -242,6 +377,9 @@ export function setupMenu(
 
   dialog.append(header, body);
   document.body.append(dialog);
+
+  const fullscreenButton = createFullscreenButton();
+  controls.append(fullscreenButton);
 
   const openButton = document.createElement("button");
   openButton.id = "menu-open";
@@ -478,7 +616,7 @@ export function setupMenu(
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       for (const node of Array.from(mutation.addedNodes)) {
-        if (node === openButton) {
+        if (node === openButton || node === fullscreenButton) {
           continue;
         }
         if (node instanceof Element && node.hasAttribute("data-menu-static")) {

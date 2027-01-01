@@ -39,7 +39,7 @@ test.describe("drive app menu", () => {
         .filter((element) => (element as HTMLElement).getClientRects().length > 0)
         .map((element) => (element as HTMLElement).id),
     );
-    expect(visibleChildren).toEqual(["menu-open"]);
+    expect(visibleChildren).toEqual(["fullscreen-open", "menu-open"]);
 
     await openMenu(page);
     await expect(page.locator("#app-menu")).toBeVisible();
@@ -76,6 +76,249 @@ test.describe("drive app menu", () => {
     await expect(page.locator(".hud-exit")).toBeVisible();
     await expect(page.locator(".hud-exit")).toHaveAttribute("href", "../../");
     await closeMenu(page);
+  });
+});
+
+test.describe("drive fullscreen control", () => {
+  test.use({ viewport: { width: 1280, height: 720 } });
+
+  test("sits beside the menu and stays synced with fullscreen", async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.goto(
+      "/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=menu-fullscreen",
+    );
+    await waitForDrive(page);
+
+    const button = page.locator("#fullscreen-open");
+    await expect(button).toBeVisible();
+    await expect(button).toHaveAttribute("data-menu-static", "");
+    await expect(button).toHaveAttribute("aria-label", "Full screen");
+    await expect(button).toHaveAttribute("title", "Full screen");
+    await expect(button).toHaveAttribute("aria-pressed", "false");
+    await expect(button.locator("svg.fullscreen-icon-enter")).toHaveCount(1);
+    await expect(button.locator("svg.fullscreen-icon-exit")).toHaveCount(1);
+
+    const placement = await page.evaluate(() => {
+      const controls = document.querySelector<HTMLElement>("#viewer-controls");
+      const fullscreen = document.querySelector<HTMLElement>("#fullscreen-open");
+      const menu = document.querySelector<HTMLElement>("#menu-open");
+      if (!controls || !fullscreen || !menu) {
+        return null;
+      }
+      const ids = Array.from(controls.children).map((element) => element.id);
+      const fullscreenRect = fullscreen.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const enter = fullscreen.querySelector<SVGElement>(".fullscreen-icon-enter");
+      const exit = fullscreen.querySelector<SVGElement>(".fullscreen-icon-exit");
+      return {
+        ids,
+        nextIsMenu: fullscreen.nextElementSibling === menu,
+        parent: fullscreen.parentElement?.id ?? "",
+        insideMenu: Boolean(fullscreen.closest("#app-menu")),
+        besideMenu:
+          Math.abs(fullscreenRect.top - menuRect.top) <= 2 &&
+          Math.abs(fullscreenRect.right + 6 - menuRect.left) <= 3,
+        enterDisplay: enter ? getComputedStyle(enter).display : "",
+        exitDisplay: exit ? getComputedStyle(exit).display : "",
+      };
+    });
+    expect(placement).not.toBeNull();
+    if (!placement) {
+      return;
+    }
+    expect(placement.ids.slice(-2)).toEqual(["fullscreen-open", "menu-open"]);
+    expect(placement.nextIsMenu).toBe(true);
+    expect(placement.parent).toBe("viewer-controls");
+    expect(placement.insideMenu).toBe(false);
+    expect(placement.besideMenu).toBe(true);
+    expect(placement.enterDisplay).not.toBe("none");
+    expect(placement.exitDisplay).toBe("none");
+
+    const iconState = () =>
+      page.evaluate(() => {
+        const enter = document.querySelector<SVGElement>("#fullscreen-open .fullscreen-icon-enter");
+        const exit = document.querySelector<SVGElement>("#fullscreen-open .fullscreen-icon-exit");
+        return {
+          enter: enter ? getComputedStyle(enter).display : "",
+          exit: exit ? getComputedStyle(exit).display : "",
+        };
+      });
+
+    await page.evaluate(() => {
+      let element: Element | null = null;
+      Object.defineProperty(document, "fullscreenElement", {
+        configurable: true,
+        get: () => element,
+      });
+      Object.defineProperty(document, "fullscreenEnabled", {
+        configurable: true,
+        get: () => true,
+      });
+      Object.defineProperty(document.documentElement, "requestFullscreen", {
+        configurable: true,
+        writable: true,
+        value: () => {
+          element = document.documentElement;
+          document.dispatchEvent(new Event("fullscreenchange"));
+          return Promise.resolve();
+        },
+      });
+      Object.defineProperty(document, "exitFullscreen", {
+        configurable: true,
+        writable: true,
+        value: () => {
+          element = null;
+          document.dispatchEvent(new Event("fullscreenchange"));
+          return Promise.resolve();
+        },
+      });
+    });
+
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(button).toHaveAttribute("aria-label", "Exit full screen");
+    await expect(button).toHaveAttribute("title", "Exit full screen");
+    expect(await iconState()).toEqual({ enter: "none", exit: "block" });
+
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "false");
+    await expect(button).toHaveAttribute("aria-label", "Full screen");
+    await expect(button).toHaveAttribute("title", "Full screen");
+    expect((await iconState()).enter).not.toBe("none");
+    expect((await iconState()).exit).toBe("none");
+
+    await page.evaluate(() => {
+      Object.defineProperty(document.documentElement, "requestFullscreen", {
+        configurable: true,
+        writable: true,
+        value: () => Promise.reject(new Error("fullscreen blocked")),
+      });
+    });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "false");
+    await expect(button).toHaveAttribute("aria-label", "Full screen");
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("hides in installed PWA modes while the menu stays usable", async ({ context }) => {
+    const cases: Array<{
+      name: string;
+      init: () => void;
+    }> = [
+      {
+        name: "standalone",
+        init: () => {
+          const original = window.matchMedia.bind(window);
+          window.matchMedia = ((query: string) => {
+            if (query === "(display-mode: standalone)") {
+              return {
+                matches: true,
+                media: query,
+                onchange: null,
+                addEventListener() {},
+                removeEventListener() {},
+                addListener() {},
+                removeListener() {},
+                dispatchEvent: () => false,
+              } as unknown as MediaQueryList;
+            }
+            return original(query);
+          }) as typeof window.matchMedia;
+        },
+      },
+      {
+        name: "minimal-ui",
+        init: () => {
+          const original = window.matchMedia.bind(window);
+          window.matchMedia = ((query: string) => {
+            if (query === "(display-mode: minimal-ui)") {
+              return {
+                matches: true,
+                media: query,
+                onchange: null,
+                addEventListener() {},
+                removeEventListener() {},
+                addListener() {},
+                removeListener() {},
+                dispatchEvent: () => false,
+              } as unknown as MediaQueryList;
+            }
+            return original(query);
+          }) as typeof window.matchMedia;
+        },
+      },
+      {
+        name: "window-controls-overlay",
+        init: () => {
+          const original = window.matchMedia.bind(window);
+          window.matchMedia = ((query: string) => {
+            if (query === "(display-mode: window-controls-overlay)") {
+              return {
+                matches: true,
+                media: query,
+                onchange: null,
+                addEventListener() {},
+                removeEventListener() {},
+                addListener() {},
+                removeListener() {},
+                dispatchEvent: () => false,
+              } as unknown as MediaQueryList;
+            }
+            return original(query);
+          }) as typeof window.matchMedia;
+        },
+      },
+      {
+        name: "ios standalone",
+        init: () => {
+          Object.defineProperty(navigator, "standalone", {
+            configurable: true,
+            get: () => true,
+          });
+        },
+      },
+      {
+        name: "android twa referrer",
+        init: () => {
+          Object.defineProperty(document, "referrer", {
+            configurable: true,
+            get: () => "android-app://com.example.lapster/",
+          });
+        },
+      },
+    ];
+
+    for (const entry of cases) {
+      const page = await context.newPage();
+      await page.addInitScript(entry.init);
+      await page.goto(
+        `/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=menu-pwa-${entry.name.replace(/\s+/g, "-")}`,
+      );
+      await waitForDrive(page);
+      await expect(page.locator("#fullscreen-open")).toBeHidden();
+      await expect(page.locator("#menu-open")).toBeVisible();
+      await openMenu(page);
+      await expect(page.locator("#app-menu")).toBeVisible();
+      await closeMenu(page);
+      await page.close();
+    }
+  });
+
+  test("hides when the Fullscreen API is unavailable", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(Element.prototype, "requestFullscreen", {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+    });
+    await page.goto(
+      "/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=menu-no-fullscreen",
+    );
+    await waitForDrive(page);
+    await expect(page.locator("#fullscreen-open")).toBeHidden();
+    await expect(page.locator("#menu-open")).toBeVisible();
   });
 });
 
