@@ -468,10 +468,151 @@ test("race over draws the shared overlay and restart hides it", async ({
 
   await page.getByTestId("race-results-restart").click();
   await expect(page.locator("#race-results")).toBeHidden();
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  // The start button leads the pre-race dialog, before the field list.
+  const readyBeforeField = await page.evaluate(() => {
+    const ready = document.querySelector("#race-ready");
+    const field = document.querySelector("#race-prerace-field");
+    if (!ready || !field) {
+      return false;
+    }
+    return Boolean(
+      ready.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+  expect(readyBeforeField).toBe(true);
   await readyRace(page);
   await waitForCountdown(page);
   await expect(page.locator("#race-lap")).toHaveText("1/1");
   await expect(page.locator("#race-position")).toHaveText(/^P\d+\/2$/);
+  expect(pageErrors).toEqual([]);
+});
+
+test("restarting a finished race hides results once and shows the ready gate", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/web/drive/?track=race-loop&ai=1&laps=1&overlayTest=1");
+  await waitForDrive(page);
+  await expect(page.locator("#viewer-loading")).toBeHidden();
+  await readyRace(page);
+  await waitForCountdownFinished(page);
+
+  // Finish the player through the race director; the next HUD frame opens the
+  // results through the normal updateRaceHud path.
+  await page.evaluate(() => {
+    const overlay = (window as any).__driveRaceOverlay;
+    if (!overlay?.finishPlayer()) {
+      throw new Error("player finish hook missing");
+    }
+  });
+  await expect(page.locator("#race-results")).toBeVisible();
+
+  // Watch for the results reopening during the asynchronous worker pause and
+  // grid placement that follows the first Restart click.
+  await page.evaluate(() => {
+    const results = document.querySelector<HTMLElement>("#race-results")!;
+    const watch = { sawHidden: false, reopened: false };
+    (window as any).__restartResultsWatch = watch;
+    const check = () => {
+      if (results.hidden) {
+        watch.sawHidden = true;
+      } else if (watch.sawHidden) {
+        watch.reopened = true;
+      }
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(results, {
+      attributes: true,
+      attributeFilter: ["hidden"],
+    });
+    (window as any).__restartResultsObserver = observer;
+    check();
+  });
+
+  await page.getByTestId("race-results-restart").click();
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await expect(page.locator("#race-results")).toBeHidden();
+  await page.waitForTimeout(500);
+  await expect(page.locator("#race-results")).toBeHidden();
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  const watch = await page.evaluate(() => {
+    const api = window as any;
+    api.__restartResultsObserver?.disconnect();
+    delete api.__restartResultsObserver;
+    const result = api.__restartResultsWatch;
+    delete api.__restartResultsWatch;
+    return result;
+  });
+  expect(watch.sawHidden).toBe(true);
+  expect(watch.reopened).toBe(false);
+
+  await readyRace(page);
+  await waitForCountdown(page);
+  await expect(page.locator("#race-overlay")).toHaveAttribute(
+    "data-state",
+    /^(1|2|3|4|5|GO)$/,
+  );
+  expect(pageErrors).toEqual([]);
+});
+
+test("pre-race Ready / Start stays at the top on a small viewport", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.setViewportSize({ width: 390, height: 560 });
+  await page.goto("/web/drive/?track=race-loop&ai=9");
+  await waitForDrive(page);
+  await expect(page.locator("#viewer-loading")).toBeHidden();
+  await expect(page.locator("#race-prerace")).toBeVisible();
+  await expect(
+    page.locator("#race-prerace-field [data-testid=race-prerace-row]"),
+  ).toHaveCount(10);
+
+  const readyBeforeField = await page.evaluate(() => {
+    const ready = document.querySelector("#race-ready");
+    const field = document.querySelector("#race-prerace-field");
+    if (!ready || !field) {
+      return false;
+    }
+    return Boolean(
+      ready.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+  expect(readyBeforeField).toBe(true);
+  await expect(page.locator("#race-ready")).toBeInViewport();
+
+  const geometry = await page.evaluate(() => {
+    const dialog = document.querySelector<HTMLElement>("#race-prerace")!;
+    const ready = document.querySelector<HTMLElement>("#race-ready")!;
+    const field = document.querySelector<HTMLElement>("#race-prerace-field")!;
+    const dialogRect = dialog.getBoundingClientRect();
+    const readyRect = ready.getBoundingClientRect();
+    const fieldRect = field.getBoundingClientRect();
+    return {
+      scrollTop: dialog.scrollTop,
+      dialogTop: dialogRect.top,
+      dialogBottom: dialogRect.bottom,
+      readyTop: readyRect.top,
+      readyBottom: readyRect.bottom,
+      fieldTop: fieldRect.top,
+      viewportHeight: window.innerHeight,
+    };
+  });
+  expect(geometry.scrollTop).toBe(0);
+  expect(geometry.readyTop).toBeGreaterThanOrEqual(geometry.dialogTop);
+  expect(geometry.readyBottom).toBeLessThanOrEqual(geometry.dialogBottom);
+  expect(geometry.readyTop).toBeGreaterThanOrEqual(0);
+  expect(geometry.readyBottom).toBeLessThanOrEqual(geometry.viewportHeight);
+  expect(geometry.readyBottom).toBeLessThanOrEqual(geometry.fieldTop + 0.5);
+
+  await page.locator("#race-ready").click();
+  await expect(page.locator("#race-prerace")).toBeHidden();
+  await waitForCountdown(page);
   expect(pageErrors).toEqual([]);
 });
 

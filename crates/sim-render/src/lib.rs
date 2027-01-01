@@ -3397,6 +3397,18 @@ impl DriveViewer {
         self.vehicle.state.tick as u32
     }
 
+    /// Renders the current scene and camera without stepping physics or
+    /// updating state.
+    ///
+    /// The page calls this after changing camera mode while the flat Drive
+    /// loop is paused (for example while the in-game menu is open), so the new
+    /// view appears immediately. It uses the same flat render path as the drive
+    /// loop; while an external/XR target is active that path is gated and XR
+    /// keeps its own rendering loop.
+    pub fn render_current(&mut self) -> Result<(), JsValue> {
+        self.renderers.render()
+    }
+
     pub fn render_remote(&mut self, frame: &[f32]) -> Result<(), JsValue> {
         let remote = state_from_frame(frame)?;
         // The worker/SAB path replaces the whole state each frame, so capture the
@@ -6476,6 +6488,13 @@ mod tests {
         assert!((number("centerX") + 0.04).abs() < 1e-5);
         assert!((number("centerZ") - 0.07).abs() < 1e-5);
         assert!(value.get("half_width").is_none());
+    }
+
+    #[test]
+    fn drive_viewer_exposes_render_current_with_flat_signature() {
+        let render_current: fn(&mut DriveViewer) -> Result<(), JsValue> =
+            DriveViewer::render_current;
+        let _ = render_current;
     }
 
     #[test]
