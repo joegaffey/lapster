@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { clickMenuControl } from "./menu-helpers";
+import { clickMenuControl, clickMenuKeepOpenControl } from "./menu-helpers";
 
 test("drive camera cycles through chase, bonnet, cockpit, and isometric", async ({ page }) => {
   await page.goto(
@@ -19,20 +19,20 @@ test("drive camera cycles through chase, bonnet, cockpit, and isometric", async 
     await page.evaluate(() => JSON.parse((window as any).__driveViewer.telemetry()).cameraMode),
   ).toBe("chase");
 
-  await clickMenuControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
   await expect(camera).toHaveText("Camera: Bonnet");
   await expect(body).toHaveText("Body: Visible");
   expect(
     await page.evaluate(() => JSON.parse((window as any).__driveViewer.telemetry()).cameraMode),
   ).toBe("bonnet");
 
-  await clickMenuControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
   await expect(camera).toHaveText("Camera: Cockpit");
   expect(
     await page.evaluate(() => JSON.parse((window as any).__driveViewer.telemetry()).cameraMode),
   ).toBe("cockpit");
 
-  await clickMenuControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
   await expect(camera).toHaveText("Camera: Isometric");
   expect(
     await page.evaluate(() => JSON.parse((window as any).__driveViewer.telemetry()).cameraMode),
@@ -65,8 +65,8 @@ test("drive camera mode persists across reloads", async ({ page }) => {
   await waitForReady();
 
   const camera = page.locator("#camera-mode");
-  await clickMenuControl(page, "#camera-mode");
-  await clickMenuControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
   await expect(camera).toHaveText("Camera: Cockpit");
 
   await page.reload();

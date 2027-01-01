@@ -78,6 +78,17 @@ test("race launcher offers the race-ready tracks and an AI drivers selector", as
   await expect(raceAi.locator("option")).toHaveCount(9);
   await expect(raceAi.locator('option[value="9"]')).toHaveCount(1);
 
+  const raceOpponents = page.locator("#race-opponents");
+  await expect(raceOpponents).toBeVisible();
+  await expect(raceOpponents).toHaveValue("category");
+  await expect(raceOpponents.locator("option")).toHaveCount(2);
+  await expect(raceOpponents.locator('option[value="category"]')).toHaveText(
+    "Category",
+  );
+  await expect(raceOpponents.locator('option[value="same"]')).toHaveText(
+    "Same car",
+  );
+
   const raceTrack = page.locator("#race-track");
   await expect(raceTrack).toBeVisible();
   const values = await raceTrack
@@ -137,6 +148,7 @@ test("drive launcher starts a solo drive on the drift tracks", async ({ page }) 
   const url = new URL(page.url());
   expect(url.searchParams.get("track")).toBe("drift-sketchfab");
   expect(url.searchParams.get("race")).toBe("0");
+  expect(url.searchParams.has("opponents")).toBe(false);
   expect(await page.evaluate(() => localStorage.getItem("lapster.track.v1"))).toBe(
     "drift-sketchfab",
   );
@@ -170,6 +182,7 @@ test("race launcher starts a three-AI race on the loop", async ({ page }) => {
   expect(url.searchParams.get("race")).toBe("1");
   expect(url.searchParams.get("ai")).toBe("3");
   expect(url.searchParams.get("laps")).toBe("3");
+  expect(url.searchParams.get("opponents")).toBe("category");
   expect(
     await page.evaluate(() => localStorage.getItem("lapster.race.track.v1")),
   ).toBe("loop-spline-point-terrain");
@@ -233,6 +246,52 @@ test("race launcher uses the selected AI driver count", async ({ page }) => {
   }));
   expect(drive.error).toBeUndefined();
   expect(drive.telemetry.aiCount).toBe(5);
+  expect(pageErrors).toEqual([]);
+});
+
+test("race launcher persists the opponents mode and launches same-car AI", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/");
+  const opponents = page.locator("#race-opponents");
+  await expect(opponents).toHaveValue("category");
+  expect(
+    await page.evaluate(() => localStorage.getItem("lapster.race.opponents.v1")),
+  ).toBe("category");
+
+  await opponents.selectOption("same");
+  expect(
+    await page.evaluate(() => localStorage.getItem("lapster.race.opponents.v1")),
+  ).toBe("same");
+
+  await page.reload();
+  await expect(page.locator("#race-opponents")).toHaveValue("same");
+
+  await page.locator("#race-track").selectOption("loop-spline-point-terrain");
+  await page.locator("#race-ai").selectOption("2");
+  await page.locator("#race-form button[type=submit]").click();
+  await page.waitForURL(/\/web\/drive\//);
+
+  const url = new URL(page.url());
+  expect(url.searchParams.get("race")).toBe("1");
+  expect(url.searchParams.get("ai")).toBe("2");
+  expect(url.searchParams.get("opponents")).toBe("same");
+
+  await waitForDrive(page);
+  await expect(page.locator("#viewer-loading")).toBeHidden();
+  const drive = await page.evaluate(() => ({
+    error: (window as any).__driveViewerError,
+    info: JSON.parse((window as any).__driveViewer.info()),
+    telemetry: JSON.parse((window as any).__driveViewer.telemetry()),
+  }));
+  expect(drive.error).toBeUndefined();
+  expect(drive.info.slots).toHaveLength(3);
+  expect(drive.info.slots[0]).toBe(drive.telemetry.car);
+  expect(new Set(drive.info.slots).size).toBe(1);
+  expect(drive.telemetry.aiCount).toBe(2);
   expect(pageErrors).toEqual([]);
 });
 

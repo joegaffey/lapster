@@ -77,6 +77,45 @@ test.describe("drive app menu", () => {
     await expect(page.locator(".hud-exit")).toHaveAttribute("href", "../../");
     await closeMenu(page);
   });
+
+  test("cycles camera views while the app menu stays open", async ({ page }) => {
+    await page.goto(
+      "/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=menu-camera",
+    );
+    await waitForDrive(page);
+
+    const camera = page.locator("#camera-mode");
+    await expect(camera).toHaveText("Camera: Chase");
+    await expect(camera).toHaveAttribute("data-menu-keep-open", "");
+
+    await openMenu(page);
+    const menu = page.locator("#app-menu");
+    await expect(menu).toBeVisible();
+
+    const expected: Array<[string, string]> = [
+      ["Bonnet", "bonnet"],
+      ["Cockpit", "cockpit"],
+      ["Isometric", "isometric"],
+      ["Chase", "chase"],
+    ];
+    for (const [label, mode] of expected) {
+      await camera.click();
+      await expect(camera).toHaveText(`Camera: ${label}`);
+      await expect(menu).toBeVisible();
+      expect(
+        await page.evaluate(
+          () => JSON.parse((window as any).__driveViewer.telemetry()).cameraMode,
+        ),
+      ).toBe(mode);
+    }
+
+    // Regular menu buttons still close the menu and open their dialogs.
+    await clickMenuControl(page, "#setup-open");
+    await expect(menu).toBeHidden();
+    await expect(page.locator("#car-setup-dialog")).toHaveAttribute("open", "");
+    await page.locator("#car-setup-close").click();
+    await expect(page.locator("#car-setup-dialog")).toBeHidden();
+  });
 });
 
 test.describe("drive fullscreen control", () => {

@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { clickMenuControl, openMenu } from "./menu-helpers";
+import {
+  clickMenuControl,
+  clickMenuKeepOpenControl,
+  openMenu,
+} from "./menu-helpers";
 
 const DRIVE_URL =
   "/web/drive/?track=../../fixtures/tracks/minimal/pack.sima&car=../../fixtures/cars/minimal/pack.sima&v=xr";
@@ -279,7 +283,7 @@ test("Drive XR boots flat, attaches on first Enter VR, and reuses the renderer",
 
   // Pick a non-default camera so the exit path proves it restores the prior
   // presentation instead of merely resetting to chase.
-  await clickMenuControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
   await expect(page.locator("#camera-mode")).toHaveText("Camera: Bonnet");
   expect((await xrState(page)).cameraMode).toBe("bonnet");
 
@@ -363,10 +367,10 @@ test("Drive XR failure after entering restores the flat presentation", async ({ 
   await waitForReady(page);
   await waitForEnterVr(page, "available");
 
-  await clickMenuControl(page, "#camera-mode");
-  await clickMenuControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
   await expect(page.locator("#camera-mode")).toHaveText("Camera: Cockpit");
-  await clickMenuControl(page, "#camera-mode");
+  await clickMenuKeepOpenControl(page, "#camera-mode");
   await expect(page.locator("#camera-mode")).toHaveText("Camera: Isometric");
   expect((await xrState(page)).cameraMode).toBe("isometric");
 

@@ -603,6 +603,12 @@ export function setupMenu(
       if (target.closest("#menu-close")) {
         return;
       }
+      // Opt-out controls (for example the camera toggle) act in place while
+      // the menu stays open. Gamepad activation uses .click(), so it follows
+      // the same rule.
+      if (target.closest("[data-menu-keep-open]")) {
+        return;
+      }
       if (target.closest("a, button")) {
         close();
       }
