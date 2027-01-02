@@ -173,14 +173,16 @@ The official website is: http(s)://klamtii.itch.io/tree-sprites
 - Download: https://disk.yandex.ru/d/yle9A7wvWehbjQ
   (`Lancia delta integrale HF Evo 2.zip`, sha256
   `2e7c783a38e003886aaa24367b99cb523a5f84d1c0d540d295dbd38839fd0013`)
-- Used in: `fixtures/cars/lancia-delta-evo2/lod/`
+- Used in: `fixtures/cars/lancia-delta-evo2/` (LOD GLBs under `lod/` and the
+  LOD0 20k baked `lancia-delta-evo2.sima` game pack)
 - License: Creative Commons Attribution 4.0 (CC BY 4.0)
   (https://creativecommons.org/licenses/by/4.0/)
 - Modifications: studio props removed; livery, decals, badges and image
   textures stripped; geometry normalized; canonical wheel simplified to the
   source rear-rim style; minimal exhaust pipe added; multi-LOD GLBs generated
-  from the high-poly master. Original attribution is retained here and in the
-  fixture README.
+  from the high-poly master; LOD0 20k baked into a single-LOD road pack with
+  a vertex-coloured paint body and generic AWD physics setup. Original
+  attribution is retained here and in the fixture README.
 
 Lancia, Delta and HF Integrale are trademarks of their respective owners.
 Lapster does not imply manufacturer affiliation.

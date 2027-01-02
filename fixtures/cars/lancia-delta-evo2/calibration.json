@@ -1,0 +1,28 @@
+{
+  "cockpit_camera": {
+    "eye": [-0.35, 1.08, 0.20],
+    "target": [-0.35, 1.00, -20.0],
+    "fov_y": 1.0
+  },
+  "bonnet_camera": {
+    "eye": [0.0, 1.15, -0.55],
+    "target": [0.0, 0.95, -20.0],
+    "fov_y": 1.0
+  },
+  "dash": {
+    "speed": [0.0, 0.0, 0.0],
+    "rpm": [0.0, 0.0, 0.0],
+    "gear": [0.0, 0.0, 0.0]
+  },
+  "collision_box": {
+    "half_width": 0.8761,
+    "half_length": 1.9838,
+    "center_x": 0.0,
+    "center_z": -0.0002
+  },
+  "steering_wheel": {
+    "position": [-0.35, 0.86, -0.16],
+    "rotation_deg": [-18.0, 0.0, 0.0],
+    "scale": 1.0
+  }
+}

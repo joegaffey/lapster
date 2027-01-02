@@ -67,6 +67,13 @@ test("Renault Clio Cup maps idle and redline", () => {
   assert.ok(samplePlaybackRate("renault-clio-cup", "i4", 4500) < 1.05);
 });
 
+test("Lancia Delta HF Integrale Evo 2 inline-4 maps idle and redline", () => {
+  approx(samplePlaybackRate("lancia-delta-evo2", "i4", 900), 0.35);
+  approx(samplePlaybackRate("lancia-delta-evo2", "i4", 6500), 1.05);
+  assert.ok(samplePlaybackRate("lancia-delta-evo2", "i4", 3500) > 0.35);
+  assert.ok(samplePlaybackRate("lancia-delta-evo2", "i4", 3500) < 1.05);
+});
+
 test("Lotus 3-Eleven maps idle and redline to a high-revving V6 range", () => {
   approx(samplePlaybackRate("lotus-3-eleven", "v6", 1000), 0.45);
   approx(samplePlaybackRate("lotus-3-eleven", "v6", 7500), 1.45);

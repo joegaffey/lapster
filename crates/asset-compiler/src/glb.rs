@@ -291,6 +291,7 @@ impl WheelMeshData {
             .pbr_metallic_roughness()
             .base_color_factor();
         let factor_color = [factor[0], factor[1], factor[2]];
+        let vertex_colors = read_vertex_colors(primitive, buffers);
         let start = self.mesh.positions.len();
         append_primitive(
             &mut self.mesh,
@@ -312,7 +313,15 @@ impl WheelMeshData {
         for index in start..end {
             self.uv_sources.push(source);
             let color = if source.is_some() {
-                factor_color
+                let vertex = vertex_colors
+                    .get(index - start)
+                    .copied()
+                    .unwrap_or([1.0; 3]);
+                [
+                    factor_color[0] * vertex[0],
+                    factor_color[1] * vertex[1],
+                    factor_color[2] * vertex[2],
+                ]
             } else {
                 self.mesh.colors[index]
             };
@@ -385,6 +394,48 @@ fn append_mesh(output: &mut MeshBuffers, input: &MeshBuffers) {
     output
         .indices
         .extend(input.indices.iter().map(|index| base + index));
+}
+
+/// Generic LOD fixtures can reference one shared `WHEEL` mesh from all four
+/// `WHEEL_*` nodes. Nodes with the same orientation yield identical centred
+/// geometry up to floating-point rounding; share that mesh in the baked pack
+/// instead of duplicating it per corner, while keeping left/right orientation
+/// variants (e.g. a 180-degree Y rotation) as distinct shared meshes.
+fn meshes_share_wheel_geometry(a: &MeshBuffers, b: &MeshBuffers) -> bool {
+    if a.positions.len() != b.positions.len()
+        || a.normals.len() != b.normals.len()
+        || a.uvs.len() != b.uvs.len()
+        || a.colors.len() != b.colors.len()
+        || a.indices != b.indices
+    {
+        return false;
+    }
+    let close3 = |left: [f32; 3], right: [f32; 3]| {
+        left.iter()
+            .zip(right.iter())
+            .all(|(x, y)| (x - y).abs() <= 1e-4)
+    };
+    let close2 = |left: [f32; 2], right: [f32; 2]| {
+        left.iter()
+            .zip(right.iter())
+            .all(|(x, y)| (x - y).abs() <= 1e-4)
+    };
+    a.positions
+        .iter()
+        .zip(&b.positions)
+        .all(|(left, right)| close3(*left, *right))
+        && a.normals
+            .iter()
+            .zip(&b.normals)
+            .all(|(left, right)| close3(*left, *right))
+        && a.uvs
+            .iter()
+            .zip(&b.uvs)
+            .all(|(left, right)| close2(*left, *right))
+        && a.colors
+            .iter()
+            .zip(&b.colors)
+            .all(|(left, right)| close3(*left, *right))
 }
 
 /// Nodes split into `body_glass`. Side-mirror glass is opaque body geometry and
@@ -1013,6 +1064,7 @@ pub fn import_car_with_textures_scaled(
     let dashboard_material = glass_material + 1;
     let mut wheel_visuals = Vec::with_capacity(4);
     let mut world_bounds = Some(body_bounds);
+    let first_wheel_mesh = meshes.len();
 
     for wheel in wheels {
         let wheel_bounds = bounds(&wheel.data.mesh);
@@ -1031,13 +1083,21 @@ pub fn import_car_with_textures_scaled(
             (false, true) => "RL",
             (false, false) => "RR",
         };
-        let mesh_index = meshes.len();
-        meshes.push(mesh_ref(
-            &format!("wheel_{label}"),
-            &wheel.data.mesh,
-            wheel_material,
-        ));
-        mesh_buffers.push(wheel.data.mesh.clone());
+        let mesh_index = (first_wheel_mesh..meshes.len())
+            .find(|&index| {
+                meshes[index].material == wheel_material
+                    && meshes_share_wheel_geometry(&mesh_buffers[index], &wheel.data.mesh)
+            })
+            .unwrap_or_else(|| {
+                let index = meshes.len();
+                meshes.push(mesh_ref(
+                    &format!("wheel_{label}"),
+                    &wheel.data.mesh,
+                    wheel_material,
+                ));
+                mesh_buffers.push(wheel.data.mesh.clone());
+                index
+            });
         wheel_visuals.push(WheelVisual {
             name: label.to_string(),
             mesh: mesh_index as u32,
@@ -1779,6 +1839,15 @@ pub(crate) fn append_primitive(
         .read_tex_coords(mapping.uv_set)
         .map(|uvs| uvs.into_f32().collect::<Vec<_>>())
         .unwrap_or_default();
+    let vertex_colors = reader
+        .read_colors(0)
+        .map(|colors| {
+            colors
+                .into_rgba_f32()
+                .map(|color| [color[0], color[1], color[2]])
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let normal_matrix = Mat3::from_mat4(matrix).inverse().transpose();
     let base = output.positions.len() as u32;
     let offset = center.unwrap_or(Vec3::ZERO);
@@ -1803,13 +1872,13 @@ pub(crate) fn append_primitive(
                 uv[1]
             },
         ];
+        let source_color = vertex_colors.get(index).copied().unwrap_or([1.0, 1.0, 1.0]);
         output.positions.push(world.to_array());
         output.normals.push(normal.normalize_or_zero().to_array());
         output.uvs.push(stored_uv);
-        output.colors.push(
-            vertex_color
-                .unwrap_or_else(|| material_color(&primitive.material(), images, uv, &mapping)),
-        );
+        output.colors.push(vertex_color.unwrap_or_else(|| {
+            material_color(&primitive.material(), images, uv, &mapping, source_color)
+        }));
     }
     push_triangle_indices(&mut output.indices, &indices, base, flip_winding);
     Ok(())
@@ -1834,11 +1903,28 @@ fn push_triangle_indices(output: &mut Vec<u32>, indices: &[u32], base: u32, flip
     }
 }
 
+fn read_vertex_colors(
+    primitive: &gltf::Primitive<'_>,
+    buffers: &[gltf::buffer::Data],
+) -> Vec<[f32; 3]> {
+    let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()].0));
+    reader
+        .read_colors(0)
+        .map(|colors| {
+            colors
+                .into_rgba_f32()
+                .map(|color| [color[0], color[1], color[2]])
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn material_color(
     material: &gltf::Material<'_>,
     images: &[gltf::image::Data],
     uv: [f32; 2],
     mapping: &TextureMapping,
+    vertex_color: [f32; 3],
 ) -> [f32; 3] {
     let pbr = material.pbr_metallic_roughness();
     let factor = pbr.base_color_factor();
@@ -1846,6 +1932,12 @@ fn material_color(
     if material.name() == Some("Body_paint") {
         color = BODY_PAINT;
     }
+    // glTF COLOR_0 is a linear per-vertex multiplier on the base-colour
+    // factor (and texture sample). Generic LOD fixtures use it to carry trim,
+    // wheel and glass colours without any textures.
+    color[0] *= vertex_color[0];
+    color[1] *= vertex_color[1];
+    color[2] *= vertex_color[2];
     if let Some(info) = pbr.base_color_texture() {
         if let Some(image) = images.get(info.texture().source().index()) {
             let sample = sample_image(image, uv, mapping.wrap_s, mapping.wrap_t);
@@ -3641,6 +3733,24 @@ mod texture_mapping_tests {
             self.accessors.len() - 1
         }
 
+        fn add_colors(&mut self, colors: &[[f32; 3]]) -> usize {
+            let mut bytes = Vec::with_capacity(colors.len() * 16);
+            for color in colors {
+                bytes.extend_from_slice(&color[0].to_le_bytes());
+                bytes.extend_from_slice(&color[1].to_le_bytes());
+                bytes.extend_from_slice(&color[2].to_le_bytes());
+                bytes.extend_from_slice(&1.0f32.to_le_bytes());
+            }
+            let view = self.add_view(&bytes);
+            self.accessors.push(json!({
+                "bufferView": view,
+                "componentType": 5126,
+                "count": colors.len(),
+                "type": "VEC4",
+            }));
+            self.accessors.len() - 1
+        }
+
         fn finish(self, mut document: Value) -> Vec<u8> {
             let object = document.as_object_mut().expect("glTF object");
             object.insert("bufferViews".into(), Value::Array(self.views));
@@ -4063,6 +4173,178 @@ mod texture_mapping_tests {
                 "tyre vertex {index} must sample its remapped wheel atlas tile"
             );
         }
+    }
+
+    #[test]
+    fn generic_lod_node_layout_uses_vertex_colours_and_shares_wheel_mesh() {
+        let mut builder = GlbBuilder::new();
+        let body_positions =
+            builder.add_positions(&[[-0.8, 0.2, -1.9], [0.8, 0.2, -1.9], [0.0, 1.2, 1.9]]);
+        let details_positions =
+            builder.add_positions(&[[-0.4, 0.3, -1.0], [0.4, 0.3, -1.0], [0.0, 0.5, 1.0]]);
+        let glass_positions =
+            builder.add_positions(&[[-0.6, 0.8, -1.0], [0.6, 0.8, -1.0], [0.0, 1.2, 0.6]]);
+        let wheel_positions =
+            builder.add_positions(&[[-0.1, -0.1, -0.3], [0.1, -0.1, -0.3], [0.0, 0.1, 0.3]]);
+        let white = builder.add_colors(&[[1.0, 1.0, 1.0]; 3]);
+        let trim = builder.add_colors(&[[0.5, 0.25, 0.125]; 3]);
+        let dark_glass = builder.add_colors(&[[0.02, 0.03, 0.04]; 3]);
+        let wheel_color = builder.add_colors(&[[0.2, 0.21, 0.23]; 3]);
+        let document = json!({
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0, 1, 2, 3, 4, 5, 6] }],
+            "nodes": [
+                { "name": "BODY_PAINT", "mesh": 0 },
+                { "name": "DETAILS", "mesh": 1 },
+                { "name": "GLASS", "mesh": 2 },
+                { "name": "WHEEL_FL", "mesh": 3, "translation": [0.7, 0.3, 1.15] },
+                { "name": "WHEEL_FR", "mesh": 3, "translation": [-0.7, 0.3, 1.15] },
+                { "name": "WHEEL_RL", "mesh": 3, "translation": [0.7, 0.3, -1.32] },
+                { "name": "WHEEL_RR", "mesh": 3, "translation": [-0.7, 0.3, -1.32] },
+            ],
+            "meshes": [
+                {
+                    "name": "BODY_PAINT",
+                    "primitives": [{
+                        "attributes": { "POSITION": body_positions, "COLOR_0": white },
+                        "material": 0,
+                    }],
+                },
+                {
+                    "name": "DETAILS",
+                    "primitives": [{
+                        "attributes": { "POSITION": details_positions, "COLOR_0": trim },
+                        "material": 3,
+                    }],
+                },
+                {
+                    "name": "GLASS",
+                    "primitives": [{
+                        "attributes": { "POSITION": glass_positions, "COLOR_0": dark_glass },
+                        "material": 2,
+                    }],
+                },
+                {
+                    "name": "WHEEL",
+                    "primitives": [{
+                        "attributes": { "POSITION": wheel_positions, "COLOR_0": wheel_color },
+                        "material": 1,
+                    }],
+                },
+            ],
+            "materials": [
+                {
+                    "name": "paint",
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [0.42, 0.015, 0.015, 1.0],
+                    },
+                },
+                {
+                    "name": "wheel",
+                    "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0] },
+                },
+                {
+                    "name": "glass",
+                    "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 0.35] },
+                    "alphaMode": "BLEND",
+                    "doubleSided": true,
+                },
+                {
+                    "name": "details",
+                    "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0] },
+                },
+            ],
+        });
+        let glb = builder.finish(document);
+        let dir =
+            std::env::temp_dir().join(format!("lapster-generic-layout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("generic-layout.glb");
+        std::fs::write(&path, &glb).expect("write GLB");
+        let imported = import_car(&path).expect("import generic car");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+        let visual = imported.visual;
+
+        let close = |actual: f32, expected: f32| {
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "expected {expected}, got {actual}"
+            );
+        };
+        let body_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body")
+            .expect("body mesh");
+        let body = &visual.mesh_buffers[body_index];
+        assert_eq!(
+            body.colors.len(),
+            6,
+            "paint and details merge into one body"
+        );
+        let has_color = |expected: [f32; 3]| {
+            body.colors.iter().any(|color| {
+                color
+                    .iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| (actual - expected).abs() < 1e-4)
+            })
+        };
+        assert!(
+            has_color([0.42, 0.015, 0.015]),
+            "BODY_PAINT must keep the red paint factor"
+        );
+        assert!(
+            has_color([0.5, 0.25, 0.125]),
+            "DETAILS COLOR_0 vertex colours must survive the bake"
+        );
+
+        let glass_index = visual
+            .meshes
+            .iter()
+            .position(|mesh| mesh.name == "body_glass")
+            .expect("body_glass mesh");
+        assert_eq!(
+            visual.materials[visual.meshes[glass_index].material as usize].name,
+            "imported_glass"
+        );
+        for color in &visual.mesh_buffers[glass_index].colors {
+            for (actual, expected) in color.iter().zip([0.035, 0.045, 0.055]) {
+                close(*actual, expected);
+            }
+        }
+
+        assert_eq!(visual.wheels.len(), 4);
+        let wheel_indices: Vec<u32> = visual.wheels.iter().map(|wheel| wheel.mesh).collect();
+        assert!(
+            wheel_indices.iter().all(|index| *index == wheel_indices[0]),
+            "four WHEEL_* nodes sharing one source mesh should share one baked wheel mesh"
+        );
+        let wheel_meshes = visual
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.name.starts_with("wheel_"))
+            .count();
+        assert_eq!(wheel_meshes, 1, "shared source wheel emits one wheel mesh");
+        let wheel = &visual.mesh_buffers[visual.wheels[0].mesh as usize];
+        assert!(
+            wheel
+                .colors
+                .iter()
+                .all(|color| (color[0] - 0.2).abs() < 1e-4),
+            "wheel COLOR_0 vertex colours must survive the bake"
+        );
+        assert!(
+            imported.physics.wheels[0].is_front && imported.physics.wheels[0].position[2] < 0.0,
+            "front wheels face -Z after the importer yaw flip"
+        );
+        assert!(
+            !imported.physics.wheels[2].is_front && imported.physics.wheels[2].position[2] > 0.0,
+            "rear wheels sit at +Z after the importer yaw flip"
+        );
+        assert!((imported.physics.wheelbase - 2.47).abs() < 0.01);
     }
 
     #[test]

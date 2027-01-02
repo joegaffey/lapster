@@ -314,6 +314,14 @@ derived LOD GLBs, `lod-report.json`, provenance and attribution are committed.
   layout. Teach `asset-compiler` (and its tests) the generic node roles and
   material slots above, including shared `WHEEL` meshes, or add a documented
   fixture preparation step; do not rename/repaint in the pipeline.
+- The GLB importer supports this generic layout directly: it multiplies glTF
+  `COLOR_0` vertex colours into the baked vertex colours (with the base-colour
+  factor and optional texture), maps `GLASS` nodes to standard dark/translucent
+  `body_glass`, recognizes `wheel` material / `WHEEL_*` nodes as road wheels,
+  and shares baked wheel geometry when source nodes produce identical centred
+  geometry (left/right orientation variants stay distinct). `DETAILS` stays in
+  the merged body unless the fixture has separate light-role nodes. See
+  `fixtures/cars/lancia-delta-evo2/` for a reference fixture.
 - Keep car-specific behaviour out of shared code: no car-id/name branches in
   `asset-compiler`, `sim-render`, `web`, `sim-core` or physics. Use
   `setup.json`, `calibration.json`, manifest/catalog metadata and existing

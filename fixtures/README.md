@@ -22,11 +22,14 @@ safe to commit except where noted.
   `body_lens` on the lights atlas while `HOOD_mm_lights` stays static in
   `body_lights`; see its README for attribution, source shas, normalization, and
   rebuild steps.
-- `cars/lancia-delta-evo2/`: Lancia Delta HF Integrale Evo 2 road-car LOD assets
-  (Hero 40k / LOD0 20k / LOD1 10k in `lod/`, plus `lod-report.json`) by
-  TARANTULA (Sketchfab, CC BY 4.0); livery stripped, exterior-only, generic
-  node/material layout; setup/calibration/bake pending import (see its README
-  and `docs/features/lancia-delta-evo2-import.md`).
+- `cars/lancia-delta-evo2/`: Lancia Delta HF Integrale Evo 2 road car by
+  TARANTULA (Sketchfab, CC BY 4.0), baked from the signed-off LOD0 20k GLB with
+  AWD road/sport setup, Car Calibration export in `calibration.json`,
+  vertex-painted paintable body, generic LOD node/material layout
+  (`BODY_PAINT`/`DETAILS`/`GLASS`/`WHEEL_*`, 0 textures, `COLOR_0` vertex
+  colours, shared `WHEEL` mesh), exterior-only source using the synthetic
+  cockpit; Hero 40k / LOD0 20k / LOD1 10k GLBs stay under `lod/` for future
+  runtime LOD support; see its README for attribution and rebuild steps.
 - `cars/shelby-gt500/`: 1967 Shelby GT500 road car by OUTPISTON (Sketchfab, CC BY-NC-SA
   non-commercial), with a road/sport setup, Car Calibration export in `calibration.json`,
   vertex-painted paintable body, separate `body_lens`/`body_lens_2` lamp meshes, and
@@ -144,6 +147,12 @@ cargo run -p asset-compiler -- bake-glb \
   fixtures/cars/lotus-3-eleven/lotus-3-eleven.sima \
   --id lotus-3-eleven --setup fixtures/cars/lotus-3-eleven/setup.json \
   --category road --calibration fixtures/cars/lotus-3-eleven/calibration.json
+cargo run -p asset-compiler -- bake-glb \
+  fixtures/cars/lancia-delta-evo2/lod/lancia-delta-evo2_lod0_20k.glb \
+  fixtures/cars/lancia-delta-evo2/lancia-delta-evo2.sima \
+  --id lancia-delta-evo2 --setup fixtures/cars/lancia-delta-evo2/setup.json \
+  --category road --drive-layout all \
+  --calibration fixtures/cars/lancia-delta-evo2/calibration.json
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/drift-sketchfab
 cargo run -p asset-compiler -- bake-glb-track fixtures/tracks/race-loop
 tools/speed-dreams/build-car.sh fixtures/sources/cars/sc-deckard-conejo \
