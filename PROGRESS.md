@@ -1,11 +1,34 @@
 # Project Progress
 
-Last updated: 2027-01-01
+Last updated: 2027-01-02
 Current phase: **Additional road car imports (Shelby, S2000, Clio Cup, Lotus 3-Eleven)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Car reverse-engineering spike closed (2027-01-02)
+
+- `spike/car-reverse-blender` wrapped up at architect request: `671a0c0`
+  (20,679-tri Blender 190E Evo II GLB, renders, build/measure scripts, viewer)
+  and `884f953` (report + manifest), with architect sign-off `0dd2240` and
+  `6a11eff` removing an erroneous spike self-sign-off. Report:
+  `docs/spikes/car-reverse-blender.md`.
+- Architect verification: re-ran `compare.py` (IoU side 0.9796, front 0.9933,
+  top 0.9977; bbox delta <= 1.1 mm; wheels <= 0.4 mm; 20,679 tris),
+  `git diff --check`, and `check-agent-sync.py`; only `docs/spikes/**` changed;
+  branch not pushed.
+- Decision: model not promoted and no test share; branch/worktree parked
+  locally. Retain the measurement, compare, render, and viewer harness
+  (`extract.py`, `compare.py`, `render_glb.py`, `viewer.*`) for the new car LOD
+  pipeline.
+- Next: build a broad car set with consistent LODs from permissively licensed
+  high-poly masters (planned tiers: Hero 35-45k high-end only; LOD0 20k;
+  LOD1 10k; LOD2 5k; optional LOD3 2k). Runtime LOD support is a future
+  feature. Candidate masters to confirm with the product owner: Lancia Delta HF
+  Integrale Evo 2 (CC BY 4.0, 149.6k tris), BMW M3 E30 (CC BY 4.0, 460.9k
+  tris), BMW 3-Series E30 (CC BY 4.0, 652.5k tris), Toyota AE86 (CC BY 4.0),
+  and Khronos CarConcept (CC BY 4.0, pipeline smoke test).
 
 ## Conifer card tree promotion (2027-01-01)
 
