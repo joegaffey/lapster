@@ -1,0 +1,1291 @@
+{
+ "spike": "car-lod-lancia",
+ "source": {
+  "title": "FREE Lancia Delta HF Integrale evo 2",
+  "author": "TARANTULA (@begemot.988888)",
+  "license": "CC BY 4.0",
+  "sketchfab": "https://sketchfab.com/3d-models/free-lancia-delta-hf-integrale-evo-2-85614131e0dc4613a948472aaa935fc7",
+  "note": "Geometry derived from the CC BY 4.0 master; Martini/racing livery, decals and third-party branding stripped; textures removed; flat vertex-colour materials."
+ },
+ "generated": "2027-01-02T16:47:13",
+ "master": {
+  "path": "/tmp/opencode/lancia-lod-work/master-clean.glb",
+  "triangles": 142850,
+  "vertices": 80515,
+  "unique_triangles": 105416,
+  "unique_vertices": 60355,
+  "bbox_min": [
+   -0.8560574650764465,
+   0.0,
+   -1.9640454053878784
+  ],
+  "bbox_max": [
+   0.8560574650764465,
+   1.7238494157791138,
+   1.9640454053878784
+  ],
+  "wheel_centres": {
+   "WHEEL_FL": [
+    0.7000996470451355,
+    0.2967655658721924,
+    1.1555464267730713
+   ],
+   "WHEEL_FR": [
+    -0.7004162073135376,
+    0.2967655658721924,
+    1.156727910041809
+   ],
+   "WHEEL_RL": [
+    0.7000742554664612,
+    0.296572208404541,
+    -1.3212324380874634
+   ],
+   "WHEEL_RR": [
+    -0.7005927562713623,
+    0.296572208404541,
+    -1.3212324380874634
+   ]
+  },
+  "wheel_radius": {
+   "WHEEL_FL": 0.29742,
+   "WHEEL_FR": 0.29742,
+   "WHEEL_RL": 0.29742,
+   "WHEEL_RR": 0.29742
+  },
+  "wheelbase_m": 2.47737,
+  "track_m": 1.40059,
+  "materials": [
+   "paint",
+   "wheel",
+   "glass",
+   "details"
+  ],
+  "textures": 0,
+  "validation_errors": [],
+  "topology": {
+   "weld_tolerance_m": 1e-05,
+   "triangles": 105416,
+   "boundary_edges": 13464,
+   "nonmanifold_edges": 0,
+   "zero_area_triangles": 0,
+   "duplicate_faces": 0,
+   "components": 427,
+   "welded_vertices": 59529,
+   "watertight": false,
+   "by_mesh": {
+    "BODY_PAINT": {
+     "weld_tolerance_m": 1e-05,
+     "triangles": 28420,
+     "boundary_edges": 2436,
+     "nonmanifold_edges": 0,
+     "zero_area_triangles": 0,
+     "duplicate_faces": 0,
+     "components": 25,
+     "welded_vertices": 15407,
+     "watertight": false
+    },
+    "DETAILS": {
+     "weld_tolerance_m": 1e-05,
+     "triangles": 63786,
+     "boundary_edges": 9848,
+     "nonmanifold_edges": 0,
+     "zero_area_triangles": 0,
+     "duplicate_faces": 0,
+     "components": 385,
+     "welded_vertices": 36948,
+     "watertight": false
+    },
+    "GLASS": {
+     "weld_tolerance_m": 1e-05,
+     "triangles": 732,
+     "boundary_edges": 164,
+     "nonmanifold_edges": 0,
+     "zero_area_triangles": 0,
+     "duplicate_faces": 0,
+     "components": 6,
+     "welded_vertices": 454,
+     "watertight": false
+    },
+    "WHEEL": {
+     "weld_tolerance_m": 1e-05,
+     "triangles": 12478,
+     "boundary_edges": 1016,
+     "nonmanifold_edges": 0,
+     "zero_area_triangles": 0,
+     "duplicate_faces": 0,
+     "components": 11,
+     "welded_vertices": 6720,
+     "watertight": false
+    }
+   }
+  },
+  "silhouette_px": {
+   "side": 961027,
+   "front": 509350,
+   "top": 1619984
+  }
+ },
+ "thresholds": {
+  "bbox_delta_mm": 2.0,
+  "wheel_delta_mm": 2.0,
+  "vertex_cap_ratio": 1.5,
+  "iou_min": {
+   "hero_40k": {
+    "side": 0.99,
+    "front": 0.99,
+    "top": 0.99
+   },
+   "lod0_20k": {
+    "side": 0.985,
+    "front": 0.985,
+    "top": 0.985
+   },
+   "lod1_10k": {
+    "side": 0.96,
+    "front": 0.96,
+    "top": 0.96
+   }
+  }
+ },
+ "lods": {
+  "hero_40k": {
+   "file": "lancia-delta-evo2_hero_40k.glb",
+   "size_bytes": 916520,
+   "path": "docs/spikes/car-lod-lancia/lod/lancia-delta-evo2_hero_40k.glb",
+   "target": 40000,
+   "range": [
+    35000,
+    45000
+   ],
+   "cap": 50000,
+   "triangles": 39650,
+   "vertices": 23807,
+   "unique_triangles": 36068,
+   "unique_vertices": 21734,
+   "vertex_to_triangle_ratio": 0.6,
+   "materials": [
+    "paint",
+    "wheel",
+    "glass",
+    "details"
+   ],
+   "material_slots": 4,
+   "textures": 0,
+   "images": 0,
+   "draws": {
+    "material_batches": 4,
+    "unique_mesh_primitives": 4,
+    "node_draw_instances": 7,
+    "wheel_shared_mesh": true,
+    "note": "4 material batches; wheels share one WHEEL mesh/material; node instances: body+details+glass+4 wheels = 7 (no cabin in master; optional cabin omitted)"
+   },
+   "nodes": [
+    {
+     "name": "BODY_PAINT",
+     "mesh": "BODY_PAINT",
+     "tris": 22999,
+     "verts": 12623,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "DETAILS",
+     "mesh": "DETAILS",
+     "tris": 11143,
+     "verts": 7966,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "GLASS",
+     "mesh": "GLASS",
+     "tris": 732,
+     "verts": 454,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "WHEEL_FL",
+     "mesh": "WHEEL",
+     "tris": 1194,
+     "verts": 691,
+     "translation": [
+      0.7000996470451355,
+      0.2967655658721924,
+      1.1555464267730713
+     ]
+    },
+    {
+     "name": "WHEEL_FR",
+     "mesh": "WHEEL",
+     "tris": 1194,
+     "verts": 691,
+     "translation": [
+      -0.7004162073135376,
+      0.2967655658721924,
+      1.156727910041809
+     ]
+    },
+    {
+     "name": "WHEEL_RL",
+     "mesh": "WHEEL",
+     "tris": 1194,
+     "verts": 691,
+     "translation": [
+      0.7000742554664612,
+      0.296572208404541,
+      -1.3212324380874634
+     ]
+    },
+    {
+     "name": "WHEEL_RR",
+     "mesh": "WHEEL",
+     "tris": 1194,
+     "verts": 691,
+     "translation": [
+      -0.7005927562713623,
+      0.296572208404541,
+      -1.3212324380874634
+     ]
+    }
+   ],
+   "bbox_min": [
+    -0.8560574650764465,
+    -0.0008238255977630615,
+    -1.9640454053878784
+   ],
+   "bbox_max": [
+    0.8560574650764465,
+    1.7238494157791138,
+    1.9640454053878784
+   ],
+   "bbox_delta_mm": 0.8238,
+   "bbox_delta_axis_mm": [
+    0.0,
+    0.8238,
+    0.0
+   ],
+   "bbox": {
+    "min": [
+     -0.8561,
+     -0.0008,
+     -1.964
+    ],
+    "max": [
+     0.8561,
+     1.7238,
+     1.964
+    ]
+   },
+   "wheels": {
+    "centre_delta_mm": 0.0,
+    "radius_delta_mm": 0.0215,
+    "width_delta_mm": 0.0,
+    "wheelbase_delta_mm": 0.0,
+    "track_delta_mm": 0.0,
+    "radius_m": 0.2974,
+    "wheelbase_m": 2.47737,
+    "track_m": 1.40059,
+    "centres_gltf": {
+     "WHEEL_FL": [
+      0.7001,
+      0.29677,
+      1.15555
+     ],
+     "WHEEL_FR": [
+      -0.70042,
+      0.29677,
+      1.15673
+     ],
+     "WHEEL_RL": [
+      0.70007,
+      0.29657,
+      -1.32123
+     ],
+     "WHEEL_RR": [
+      -0.70059,
+      0.29657,
+      -1.32123
+     ]
+    }
+   },
+   "wheel_delta_mm": 0.0215,
+   "silhouette_iou_vs_master": {
+    "side": 0.99422,
+    "front": 0.9912,
+    "top": 0.99983
+   },
+   "iou_min": {
+    "side": 0.99,
+    "front": 0.99,
+    "top": 0.99
+   },
+   "silhouette_px": {
+    "side": 960673,
+    "front": 505897,
+    "top": 1619977
+   },
+   "validation_errors": [],
+   "topology": {
+    "weld_tolerance_m": 1e-05,
+    "triangles": 36068,
+    "boundary_edges": 6910,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 430,
+    "welded_vertices": 21706,
+    "watertight": false,
+    "by_mesh": {
+     "BODY_PAINT": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 22999,
+      "boundary_edges": 2289,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 25,
+      "welded_vertices": 12623,
+      "watertight": false
+     },
+     "DETAILS": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 11143,
+      "boundary_edges": 4215,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 388,
+      "welded_vertices": 7938,
+      "watertight": false
+     },
+     "GLASS": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 732,
+      "boundary_edges": 164,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 6,
+      "welded_vertices": 454,
+      "watertight": false
+     },
+     "WHEEL": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 1194,
+      "boundary_edges": 242,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 11,
+      "welded_vertices": 691,
+      "watertight": false
+     }
+    }
+   },
+   "exhaust": {
+    "triangles": 60,
+    "region_bbox_gltf": {
+     "min": [
+      0.48,
+      0.24,
+      -1.93
+     ],
+     "max": [
+      0.62,
+      0.38,
+      -1.81
+     ]
+    },
+    "colors_linear": {
+     "pipe": [
+      0.18,
+      0.18,
+      0.2
+     ],
+     "rim": [
+      0.28,
+      0.28,
+      0.31
+     ],
+     "recess": [
+      0.004,
+      0.004,
+      0.005
+     ]
+    },
+    "tip_center_gltf": [
+     0.5455,
+     0.3086,
+     -1.9042
+    ],
+    "tip_center_blender_norm": [
+     0.5455,
+     1.9042,
+     0.3086
+    ],
+    "bbox_gltf": {
+     "min": [
+      0.4999,
+      0.2714,
+      -1.9042
+     ],
+     "max": [
+      0.5911,
+      0.3458,
+      -1.8302
+     ]
+    }
+   },
+   "checks": {
+    "tris_in_range": true,
+    "tris_under_cap": true,
+    "verts_within_1_5x": true,
+    "exhaust_tris_24_80": true,
+    "bbox_le_2mm": true,
+    "wheels_le_2mm": true,
+    "silhouette_iou": true,
+    "materials_ok": true,
+    "no_textures": true,
+    "validation_clean": true,
+    "draws_material_batches_le_6": true
+   },
+   "passed": true,
+   "cabin": "not present in master (no interior geometry; optional cabin omitted)"
+  },
+  "lod0_20k": {
+   "file": "lancia-delta-evo2_lod0_20k.glb",
+   "size_bytes": 473656,
+   "path": "docs/spikes/car-lod-lancia/lod/lancia-delta-evo2_lod0_20k.glb",
+   "target": 19000,
+   "range": [
+    18000,
+    20000
+   ],
+   "cap": 22000,
+   "triangles": 19369,
+   "vertices": 12925,
+   "unique_triangles": 16984,
+   "unique_vertices": 11473,
+   "vertex_to_triangle_ratio": 0.667,
+   "materials": [
+    "paint",
+    "wheel",
+    "glass",
+    "details"
+   ],
+   "material_slots": 4,
+   "textures": 0,
+   "images": 0,
+   "draws": {
+    "material_batches": 4,
+    "unique_mesh_primitives": 4,
+    "node_draw_instances": 7,
+    "wheel_shared_mesh": true,
+    "note": "4 material batches; wheels share one WHEEL mesh/material; node instances: body+details+glass+4 wheels = 7 (no cabin in master; optional cabin omitted)"
+   },
+   "nodes": [
+    {
+     "name": "BODY_PAINT",
+     "mesh": "BODY_PAINT",
+     "tris": 6999,
+     "verts": 4189,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "DETAILS",
+     "mesh": "DETAILS",
+     "tris": 8690,
+     "verts": 6467,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "GLASS",
+     "mesh": "GLASS",
+     "tris": 500,
+     "verts": 333,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "WHEEL_FL",
+     "mesh": "WHEEL",
+     "tris": 795,
+     "verts": 484,
+     "translation": [
+      0.7000996470451355,
+      0.2967655658721924,
+      1.1555464267730713
+     ]
+    },
+    {
+     "name": "WHEEL_FR",
+     "mesh": "WHEEL",
+     "tris": 795,
+     "verts": 484,
+     "translation": [
+      -0.7004162073135376,
+      0.2967655658721924,
+      1.156727910041809
+     ]
+    },
+    {
+     "name": "WHEEL_RL",
+     "mesh": "WHEEL",
+     "tris": 795,
+     "verts": 484,
+     "translation": [
+      0.7000742554664612,
+      0.296572208404541,
+      -1.3212324380874634
+     ]
+    },
+    {
+     "name": "WHEEL_RR",
+     "mesh": "WHEEL",
+     "tris": 795,
+     "verts": 484,
+     "translation": [
+      -0.7005927562713623,
+      0.296572208404541,
+      -1.3212324380874634
+     ]
+    }
+   ],
+   "bbox_min": [
+    -0.8560574650764465,
+    -0.0008238255977630615,
+    -1.9636112451553345
+   ],
+   "bbox_max": [
+    0.8560574650764465,
+    1.7238494157791138,
+    1.9640454053878784
+   ],
+   "bbox_delta_mm": 0.8238,
+   "bbox_delta_axis_mm": [
+    0.0,
+    0.8238,
+    0.4342
+   ],
+   "bbox": {
+    "min": [
+     -0.8561,
+     -0.0008,
+     -1.9636
+    ],
+    "max": [
+     0.8561,
+     1.7238,
+     1.964
+    ]
+   },
+   "wheels": {
+    "centre_delta_mm": 0.0,
+    "radius_delta_mm": 0.0215,
+    "width_delta_mm": 0.0,
+    "wheelbase_delta_mm": 0.0,
+    "track_delta_mm": 0.0,
+    "radius_m": 0.2974,
+    "wheelbase_m": 2.47737,
+    "track_m": 1.40059,
+    "centres_gltf": {
+     "WHEEL_FL": [
+      0.7001,
+      0.29677,
+      1.15555
+     ],
+     "WHEEL_FR": [
+      -0.70042,
+      0.29677,
+      1.15673
+     ],
+     "WHEEL_RL": [
+      0.70007,
+      0.29657,
+      -1.32123
+     ],
+     "WHEEL_RR": [
+      -0.70059,
+      0.29657,
+      -1.32123
+     ]
+    }
+   },
+   "wheel_delta_mm": 0.0215,
+   "silhouette_iou_vs_master": {
+    "side": 0.99322,
+    "front": 0.991,
+    "top": 0.99938
+   },
+   "iou_min": {
+    "side": 0.985,
+    "front": 0.985,
+    "top": 0.985
+   },
+   "silhouette_px": {
+    "side": 959805,
+    "front": 505756,
+    "top": 1619364
+   },
+   "validation_errors": [],
+   "topology": {
+    "weld_tolerance_m": 1e-05,
+    "triangles": 16984,
+    "boundary_edges": 5472,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 432,
+    "welded_vertices": 11449,
+    "watertight": false,
+    "by_mesh": {
+     "BODY_PAINT": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 6999,
+      "boundary_edges": 1421,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 25,
+      "welded_vertices": 4189,
+      "watertight": false
+     },
+     "DETAILS": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 8690,
+      "boundary_edges": 3670,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 390,
+      "welded_vertices": 6443,
+      "watertight": false
+     },
+     "GLASS": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 500,
+      "boundary_edges": 154,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 6,
+      "welded_vertices": 333,
+      "watertight": false
+     },
+     "WHEEL": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 795,
+      "boundary_edges": 227,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 11,
+      "welded_vertices": 484,
+      "watertight": false
+     }
+    }
+   },
+   "exhaust": {
+    "triangles": 60,
+    "region_bbox_gltf": {
+     "min": [
+      0.48,
+      0.24,
+      -1.93
+     ],
+     "max": [
+      0.62,
+      0.38,
+      -1.81
+     ]
+    },
+    "colors_linear": {
+     "pipe": [
+      0.18,
+      0.18,
+      0.2
+     ],
+     "rim": [
+      0.28,
+      0.28,
+      0.31
+     ],
+     "recess": [
+      0.004,
+      0.004,
+      0.005
+     ]
+    },
+    "tip_center_gltf": [
+     0.5455,
+     0.3086,
+     -1.9045
+    ],
+    "tip_center_blender_norm": [
+     0.5455,
+     1.9045,
+     0.3086
+    ],
+    "bbox_gltf": {
+     "min": [
+      0.4999,
+      0.2714,
+      -1.9045
+     ],
+     "max": [
+      0.5911,
+      0.3458,
+      -1.8305
+     ]
+    }
+   },
+   "checks": {
+    "tris_in_range": true,
+    "tris_under_cap": true,
+    "verts_within_1_5x": true,
+    "exhaust_tris_24_80": true,
+    "bbox_le_2mm": true,
+    "wheels_le_2mm": true,
+    "silhouette_iou": true,
+    "materials_ok": true,
+    "no_textures": true,
+    "validation_clean": true,
+    "draws_material_batches_le_6": true
+   },
+   "passed": true,
+   "cabin": "not present in master (no interior geometry; optional cabin omitted)"
+  },
+  "lod1_10k": {
+   "file": "lancia-delta-evo2_lod1_10k.glb",
+   "size_bytes": 250068,
+   "path": "docs/spikes/car-lod-lancia/lod/lancia-delta-evo2_lod1_10k.glb",
+   "target": 9000,
+   "range": [
+    8000,
+    10000
+   ],
+   "cap": 11000,
+   "triangles": 9755,
+   "vertices": 7063,
+   "unique_triangles": 8264,
+   "unique_vertices": 6121,
+   "vertex_to_triangle_ratio": 0.724,
+   "materials": [
+    "paint",
+    "wheel",
+    "glass",
+    "details"
+   ],
+   "material_slots": 4,
+   "textures": 0,
+   "images": 0,
+   "draws": {
+    "material_batches": 4,
+    "unique_mesh_primitives": 4,
+    "node_draw_instances": 7,
+    "wheel_shared_mesh": true,
+    "note": "4 material batches; wheels share one WHEEL mesh/material; node instances: body+details+glass+4 wheels = 7 (no cabin in master; optional cabin omitted)"
+   },
+   "nodes": [
+    {
+     "name": "BODY_PAINT",
+     "mesh": "BODY_PAINT",
+     "tris": 3397,
+     "verts": 2138,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "DETAILS",
+     "mesh": "DETAILS",
+     "tris": 4110,
+     "verts": 3462,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "GLASS",
+     "mesh": "GLASS",
+     "tris": 260,
+     "verts": 207,
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "name": "WHEEL_FL",
+     "mesh": "WHEEL",
+     "tris": 497,
+     "verts": 314,
+     "translation": [
+      0.7000996470451355,
+      0.2967655658721924,
+      1.1555464267730713
+     ]
+    },
+    {
+     "name": "WHEEL_FR",
+     "mesh": "WHEEL",
+     "tris": 497,
+     "verts": 314,
+     "translation": [
+      -0.7004162073135376,
+      0.2967655658721924,
+      1.156727910041809
+     ]
+    },
+    {
+     "name": "WHEEL_RL",
+     "mesh": "WHEEL",
+     "tris": 497,
+     "verts": 314,
+     "translation": [
+      0.7000742554664612,
+      0.296572208404541,
+      -1.3212324380874634
+     ]
+    },
+    {
+     "name": "WHEEL_RR",
+     "mesh": "WHEEL",
+     "tris": 497,
+     "verts": 314,
+     "translation": [
+      -0.7005927562713623,
+      0.296572208404541,
+      -1.3212324380874634
+     ]
+    }
+   ],
+   "bbox_min": [
+    -0.8560574650764465,
+    -0.0008238255977630615,
+    -1.9634089469909668
+   ],
+   "bbox_max": [
+    0.8560574650764465,
+    1.7238494157791138,
+    1.9640454053878784
+   ],
+   "bbox_delta_mm": 0.8238,
+   "bbox_delta_axis_mm": [
+    0.0,
+    0.8238,
+    0.6365
+   ],
+   "bbox": {
+    "min": [
+     -0.8561,
+     -0.0008,
+     -1.9634
+    ],
+    "max": [
+     0.8561,
+     1.7238,
+     1.964
+    ]
+   },
+   "wheels": {
+    "centre_delta_mm": 0.0,
+    "radius_delta_mm": 0.0215,
+    "width_delta_mm": 0.0,
+    "wheelbase_delta_mm": 0.0,
+    "track_delta_mm": 0.0,
+    "radius_m": 0.2974,
+    "wheelbase_m": 2.47737,
+    "track_m": 1.40059,
+    "centres_gltf": {
+     "WHEEL_FL": [
+      0.7001,
+      0.29677,
+      1.15555
+     ],
+     "WHEEL_FR": [
+      -0.70042,
+      0.29677,
+      1.15673
+     ],
+     "WHEEL_RL": [
+      0.70007,
+      0.29657,
+      -1.32123
+     ],
+     "WHEEL_RR": [
+      -0.70059,
+      0.29657,
+      -1.32123
+     ]
+    }
+   },
+   "wheel_delta_mm": 0.0215,
+   "silhouette_iou_vs_master": {
+    "side": 0.98642,
+    "front": 0.98466,
+    "top": 0.99879
+   },
+   "iou_min": {
+    "side": 0.96,
+    "front": 0.96,
+    "top": 0.96
+   },
+   "silhouette_px": {
+    "side": 960891,
+    "front": 503047,
+    "top": 1619123
+   },
+   "validation_errors": [],
+   "topology": {
+    "weld_tolerance_m": 1e-05,
+    "triangles": 8264,
+    "boundary_edges": 3558,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 385,
+    "welded_vertices": 6097,
+    "watertight": false,
+    "by_mesh": {
+     "BODY_PAINT": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 3397,
+      "boundary_edges": 921,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 25,
+      "welded_vertices": 2138,
+      "watertight": false
+     },
+     "DETAILS": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 4110,
+      "boundary_edges": 2308,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 344,
+      "welded_vertices": 3438,
+      "watertight": false
+     },
+     "GLASS": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 260,
+      "boundary_edges": 142,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 6,
+      "welded_vertices": 207,
+      "watertight": false
+     },
+     "WHEEL": {
+      "weld_tolerance_m": 1e-05,
+      "triangles": 497,
+      "boundary_edges": 187,
+      "nonmanifold_edges": 0,
+      "zero_area_triangles": 0,
+      "duplicate_faces": 0,
+      "components": 10,
+      "welded_vertices": 314,
+      "watertight": false
+     }
+    }
+   },
+   "exhaust": {
+    "triangles": 60,
+    "region_bbox_gltf": {
+     "min": [
+      0.48,
+      0.24,
+      -1.93
+     ],
+     "max": [
+      0.62,
+      0.38,
+      -1.81
+     ]
+    },
+    "colors_linear": {
+     "pipe": [
+      0.18,
+      0.18,
+      0.2
+     ],
+     "rim": [
+      0.28,
+      0.28,
+      0.31
+     ],
+     "recess": [
+      0.004,
+      0.004,
+      0.005
+     ]
+    },
+    "tip_center_gltf": [
+     0.5444,
+     0.3034,
+     -1.9049
+    ],
+    "tip_center_blender_norm": [
+     0.5444,
+     1.9049,
+     0.3034
+    ],
+    "bbox_gltf": {
+     "min": [
+      0.4989,
+      0.266,
+      -1.9049
+     ],
+     "max": [
+      0.5899,
+      0.3407,
+      -1.8309
+     ]
+    }
+   },
+   "checks": {
+    "tris_in_range": true,
+    "tris_under_cap": true,
+    "verts_within_1_5x": true,
+    "exhaust_tris_24_80": true,
+    "bbox_le_2mm": true,
+    "wheels_le_2mm": true,
+    "silhouette_iou": true,
+    "materials_ok": true,
+    "no_textures": true,
+    "validation_clean": true,
+    "draws_material_batches_le_6": true
+   },
+   "passed": true,
+   "cabin": "not present in master (no interior geometry; optional cabin omitted)"
+  }
+ },
+ "topology_summary": {
+  "weld_tolerance_m": 1e-05,
+  "rows": [
+   {
+    "model": "master",
+    "mesh": "BODY_PAINT",
+    "triangles": 28420,
+    "welded_vertices": 15407,
+    "boundary_edges": 2436,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 25,
+    "watertight": false
+   },
+   {
+    "model": "master",
+    "mesh": "DETAILS",
+    "triangles": 63786,
+    "welded_vertices": 36948,
+    "boundary_edges": 9848,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 385,
+    "watertight": false
+   },
+   {
+    "model": "master",
+    "mesh": "GLASS",
+    "triangles": 732,
+    "welded_vertices": 454,
+    "boundary_edges": 164,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 6,
+    "watertight": false
+   },
+   {
+    "model": "master",
+    "mesh": "WHEEL",
+    "triangles": 12478,
+    "welded_vertices": 6720,
+    "boundary_edges": 1016,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 11,
+    "watertight": false
+   },
+   {
+    "model": "hero_40k",
+    "mesh": "BODY_PAINT",
+    "triangles": 22999,
+    "welded_vertices": 12623,
+    "boundary_edges": 2289,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 25,
+    "watertight": false
+   },
+   {
+    "model": "hero_40k",
+    "mesh": "DETAILS",
+    "triangles": 11143,
+    "welded_vertices": 7938,
+    "boundary_edges": 4215,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 388,
+    "watertight": false
+   },
+   {
+    "model": "hero_40k",
+    "mesh": "GLASS",
+    "triangles": 732,
+    "welded_vertices": 454,
+    "boundary_edges": 164,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 6,
+    "watertight": false
+   },
+   {
+    "model": "hero_40k",
+    "mesh": "WHEEL",
+    "triangles": 1194,
+    "welded_vertices": 691,
+    "boundary_edges": 242,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 11,
+    "watertight": false
+   },
+   {
+    "model": "lod0_20k",
+    "mesh": "BODY_PAINT",
+    "triangles": 6999,
+    "welded_vertices": 4189,
+    "boundary_edges": 1421,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 25,
+    "watertight": false
+   },
+   {
+    "model": "lod0_20k",
+    "mesh": "DETAILS",
+    "triangles": 8690,
+    "welded_vertices": 6443,
+    "boundary_edges": 3670,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 390,
+    "watertight": false
+   },
+   {
+    "model": "lod0_20k",
+    "mesh": "GLASS",
+    "triangles": 500,
+    "welded_vertices": 333,
+    "boundary_edges": 154,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 6,
+    "watertight": false
+   },
+   {
+    "model": "lod0_20k",
+    "mesh": "WHEEL",
+    "triangles": 795,
+    "welded_vertices": 484,
+    "boundary_edges": 227,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 11,
+    "watertight": false
+   },
+   {
+    "model": "lod1_10k",
+    "mesh": "BODY_PAINT",
+    "triangles": 3397,
+    "welded_vertices": 2138,
+    "boundary_edges": 921,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 25,
+    "watertight": false
+   },
+   {
+    "model": "lod1_10k",
+    "mesh": "DETAILS",
+    "triangles": 4110,
+    "welded_vertices": 3438,
+    "boundary_edges": 2308,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 344,
+    "watertight": false
+   },
+   {
+    "model": "lod1_10k",
+    "mesh": "GLASS",
+    "triangles": 260,
+    "welded_vertices": 207,
+    "boundary_edges": 142,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 6,
+    "watertight": false
+   },
+   {
+    "model": "lod1_10k",
+    "mesh": "WHEEL",
+    "triangles": 497,
+    "welded_vertices": 314,
+    "boundary_edges": 187,
+    "nonmanifold_edges": 0,
+    "zero_area_triangles": 0,
+    "duplicate_faces": 0,
+    "components": 10,
+    "watertight": false
+   }
+  ]
+ }
+}

@@ -102,6 +102,7 @@ test("catalog filters by category in CAR_OPTIONS order", () => {
       "honda-s2000-gt",
       "renault-clio-cup",
       "lotus-3-eleven",
+      "lancia-delta-evo2",
     ],
   );
   assert.deepEqual(
@@ -153,7 +154,7 @@ test("drift RX-7 is paintable with default paint 1", () => {
   assert.equal(mercedes?.defaultPaint, 0);
 });
 
-test("all nine recolorable cars have distinct non-white default paints", () => {
+test("all ten recolorable cars have distinct non-white default paints", () => {
   const expected = [
     ["mazda-rx7", 0],
     ["mazda-rx7-drift", 1],
@@ -164,6 +165,7 @@ test("all nine recolorable cars have distinct non-white default paints", () => {
     ["honda-s2000-gt", 0],
     ["renault-clio-cup", 1],
     ["lotus-3-eleven", 0],
+    ["lancia-delta-evo2", 0],
   ] as const;
   for (const [id, paint] of expected) {
     const car = findCar(id);
@@ -183,6 +185,7 @@ test("new road cars are paintable with engine profiles", () => {
     ["honda-s2000-gt", "2009 Honda S2000 GT", "i4", 0],
     ["renault-clio-cup", "2013 Renault Clio Cup", "i4", 1],
     ["lotus-3-eleven", "2015 Lotus 3-Eleven", "v6", 0],
+    ["lancia-delta-evo2", "Lancia Delta HF Integrale Evo 2", "i4", 0],
   ] as const;
   for (const [id, name, engine, paint] of expected) {
     const car = findCarInCategory(id, "road");
@@ -226,7 +229,8 @@ test("bay normalisation uses the filtered category count", () => {
   assert.equal(normalizeBay(-1, 2), 1);
   assert.equal(normalizeBay(5, 6), 5);
   assert.equal(normalizeBay(7, 0), 7 % 10);
-  assert.equal(normalizeBay(15), 0);
+  assert.equal(normalizeBay(16), 0);
+  assert.equal(normalizeBay(15), 15);
   assert.equal(normalizeBay(14), 14);
 
   assert.equal(bayFromQuery("?bay=2", 2), 1);

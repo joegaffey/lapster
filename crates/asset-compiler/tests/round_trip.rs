@@ -785,6 +785,7 @@ fn checked_in_car_fixtures_include_steering_wheels() {
         "fixtures/cars/honda-s2000-gt/honda-s2000-gt.sima",
         "fixtures/cars/renault-clio-cup/renault-clio-cup.sima",
         "fixtures/cars/lotus-3-eleven/lotus-3-eleven.sima",
+        "fixtures/cars/lancia-delta-evo2/lancia-delta-evo2.sima",
         "fixtures/cars/skort/skort.sima",
         "fixtures/cars/sc-deckard-conejo/sc-deckard-conejo.sima",
         "fixtures/cars/67gp-cavallo-123/67gp-cavallo-123.sima",
@@ -1531,6 +1532,146 @@ fn lotus_3_eleven_fixture_is_paintable_and_complete() {
         0.35,
         0.30,
     );
+}
+
+#[test]
+fn lancia_delta_evo2_fixture_uses_generic_vertex_colour_layout() {
+    let path = fixture_dir("fixtures/cars/lancia-delta-evo2/lancia-delta-evo2.sima");
+    let bytes = std::fs::read(&path).expect("lancia fixture pack");
+    let pack = Pack::from_bytes(&bytes).expect("lancia pack failed validation");
+    let manifest = pack.manifest();
+    assert_eq!(manifest.id, "lancia-delta-evo2");
+    assert_eq!(manifest.category, Some(CarCategory::Road));
+    assert_eq!(manifest.differential, Some(0.45));
+    assert_eq!(manifest.stats.textures, 0);
+    let calibration = manifest
+        .calibration
+        .as_ref()
+        .expect("lancia calibration must be baked");
+    assert!(calibration.cockpit_camera.is_some());
+    assert!(calibration.bonnet_camera.is_some());
+    assert!(calibration.collision_box.is_some());
+    assert!(calibration.steering_wheel.is_some());
+
+    let physics = pack.car_physics_owned().expect("lancia physics");
+    assert_eq!(physics.mass, 1340.0);
+    assert_eq!(physics.drivetrain.drive_layout, DriveLayout::All);
+    assert_eq!(
+        physics.drivetrain.gear_ratios,
+        vec![3.5, 2.176, 1.523, 1.156, 0.916]
+    );
+    assert_eq!(physics.drivetrain.final_drive, 3.111);
+    assert_eq!(physics.engine.redline_rpm, 6500.0);
+    assert_eq!(physics.wheels.len(), 4);
+    assert!(physics.wheels.iter().all(|wheel| wheel.driven));
+    assert!(physics.wheels[0].is_front && physics.wheels[1].is_front);
+    assert!(!physics.wheels[2].is_front && !physics.wheels[3].is_front);
+    assert!(physics.wheels[0].position[0] < 0.0 && physics.wheels[1].position[0] > 0.0);
+    assert!(physics.wheels[0].position[2] < 0.0 && physics.wheels[2].position[2] > 0.0);
+    assert!((physics.wheelbase - 2.47737).abs() < 0.01);
+    assert!((physics.track_width[0] - 1.4006).abs() < 0.01);
+    assert!((physics.track_width[1] - 1.4006).abs() < 0.01);
+    for wheel in &physics.wheels {
+        assert!(
+            wheel.radius >= 0.29 && wheel.radius <= 0.30,
+            "wheel {} radius {} should match the 0.297 m wheel",
+            wheel.name,
+            wheel.radius
+        );
+    }
+
+    let visual = pack.car_visual_owned().expect("lancia visual");
+    assert_eq!(visual.wheels.len(), 4);
+    assert!(visual.textures.is_empty());
+    assert!(visual.meshes.iter().any(|mesh| mesh.name == "body"));
+    assert!(visual.meshes.iter().any(|mesh| mesh.name == "body_glass"));
+    assert!(visual
+        .meshes
+        .iter()
+        .any(|mesh| mesh.name == "steering_wheel"));
+    assert!(!visual.meshes.iter().any(|mesh| mesh.name == "body_cabin"));
+    assert!(visual
+        .materials
+        .iter()
+        .any(|material| material.name == "imported_glass"));
+    assert!(visual
+        .materials
+        .iter()
+        .any(|material| material.name == "imported_wheel"));
+
+    let body_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body")
+        .expect("lancia body mesh");
+    let body = &visual.mesh_buffers[body_index];
+    let paint_vertices = body
+        .colors
+        .iter()
+        .filter(|color| color[0] > 0.2 && color[0] > color[1] * 1.8 && color[0] > color[2] * 1.8)
+        .count();
+    assert!(
+        paint_vertices * 5 >= body.colors.len(),
+        "lancia body needs at least 20% paint-red vertices (found {paint_vertices} of {})",
+        body.colors.len()
+    );
+    assert!(
+        body.colors
+            .iter()
+            .any(|color| color[1] > 0.25 && color[2] > 0.25 && color[0] > 0.25),
+        "DETAILS COLOR_0 trim/grey vertex colours must survive into the merged body"
+    );
+
+    // The source WHEEL mesh is shared by four WHEEL_* nodes: the paired
+    // left/right orientation meshes are shared in the pack instead of being
+    // duplicated per corner.
+    assert_eq!(
+        visual.wheels[0].mesh, visual.wheels[2].mesh,
+        "FL and RL share the left wheel geometry"
+    );
+    assert_eq!(
+        visual.wheels[1].mesh, visual.wheels[3].mesh,
+        "FR and RR share the right wheel geometry"
+    );
+    assert_ne!(visual.wheels[0].mesh, visual.wheels[1].mesh);
+    assert_eq!(
+        visual
+            .meshes
+            .iter()
+            .filter(|mesh| mesh.name.starts_with("wheel_"))
+            .count(),
+        2
+    );
+    let wheel_index = visual.wheels[0].mesh as usize;
+    let wheel = &visual.mesh_buffers[wheel_index];
+    assert!(
+        wheel
+            .colors
+            .iter()
+            .any(|color| color[0] > 0.15 && color[0] < 0.3 && color[2] > 0.15),
+        "wheel COLOR_0 rim colour must survive the bake"
+    );
+    assert!(
+        wheel
+            .colors
+            .iter()
+            .any(|color| color.iter().all(|channel| *channel < 0.05)),
+        "wheel COLOR_0 dark tyre colour must survive the bake"
+    );
+
+    let glass_index = visual
+        .meshes
+        .iter()
+        .position(|mesh| mesh.name == "body_glass")
+        .expect("lancia body_glass mesh");
+    for color in &visual.mesh_buffers[glass_index].colors {
+        for (actual, expected) in color.iter().zip([0.035, 0.045, 0.055]) {
+            assert!(
+                (actual - expected).abs() < 1e-5,
+                "expected standard glass colour {expected}, got {actual}"
+            );
+        }
+    }
 }
 
 #[test]

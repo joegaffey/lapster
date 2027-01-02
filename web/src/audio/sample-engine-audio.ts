@@ -116,6 +116,11 @@ export const CAR_MAPPINGS: Record<string, SampleMapping> = {
     rateLow: 0.45, rateHigh: 1.45, curve: 2.2,
     gain: 0.38, loadGain: 0.35,
   },
+  "lancia-delta-evo2": {
+    rpmLow: 900, rpmHigh: 6500,
+    rateLow: 0.35, rateHigh: 1.05, curve: 2.2,
+    gain: 0.38, loadGain: 0.35,
+  },
   "67gp-cavallo-123": {
     rpmLow: 1000, rpmHigh: 10000,
     rateLow: 0.5, rateHigh: 2, curve: 2.05,
@@ -223,6 +228,12 @@ const CAR_DEFS: Record<string, CarDef> = {
     rateMax: 1.05,
   },
   "lotus-3-eleven": { recorded: "fallback/v6.wav" },
+  "lancia-delta-evo2": {
+    recorded: "speed-dreams/cars/formulaford.wav",
+    refRpm: 3800,
+    rateMin: 0.35,
+    rateMax: 1.05,
+  },
   "mazda-rx7": { recorded: "speed-dreams/rotary2.wav" },
   "mazda-rx7-drift": { recorded: "speed-dreams/rotary2.wav" },
   "67gp-cavallo-123": { recorded: "speed-dreams/cars/f123bis.wav" },

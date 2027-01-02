@@ -95,6 +95,16 @@ export const CAR_OPTIONS: CarOption[] = [
     defaultPaint: 0,
   },
   {
+    id: "lancia-delta-evo2",
+    name: "Lancia Delta HF Integrale Evo 2",
+    url: "../../fixtures/cars/lancia-delta-evo2/lancia-delta-evo2.sima",
+    engine: "i4",
+    vehicle: "sports",
+    category: "road",
+    paintable: true,
+    defaultPaint: 0,
+  },
+  {
     id: "mazda-rx7-drift",
     name: "Mazda RX-7 Drift",
     url: "../../fixtures/cars/mazda-rx7-drift/mazda-rx7-drift.sima",

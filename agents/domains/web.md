@@ -46,5 +46,8 @@ If Playwright browsers or Linux dependencies are missing, run
 `npx playwright install chromium` or `bash web/scripts/setup-playwright-linux.sh`
 before the viewer tests.
 
+## Generic car pipeline rule
+- Keep car-specific behaviour out of shared code: no car-id or car-name branches in renderer, web client, asset compiler, physics or catalog. Use `setup.json`, `calibration.json`, manifest/catalog metadata and generic importer conventions. If a capability is missing, request a generic change (or `BLOCKED` / ADR) rather than a per-car special case.
+
 If a contract change is needed, return `BLOCKED` with `contract_change`; do not
 edit contracts.

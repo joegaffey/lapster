@@ -171,6 +171,13 @@ Do not skip web tests for wasm crates (`sim-types`, `sim-asset`, `sim-core`,
 `sim-render`, `sim-worker`, `track-pack-wasm`) or `fixtures/**`; the viewer
 tests exercise them.
 
+For car imports and UI/browser changes, browser-check on a local Vite server
+(for example port 3001 exposed to LAN) before running the full viewer suite.
+The full viewer suite is serial SwiftShader (~25–30 min) and `test:viewer`
+rebuilds release wasm on every run; use focused specs while iterating, run the
+full suite once after visual sign-off, and close manual browser sessions when
+done.
+
 PR CI runs the hosted track-ed smoke when editor or web paths change. Run the
 full editor suite on demand with `npm --prefix web/track-ed-src test` and
 `npm --prefix web run test:viewer -- tests/track-ed-hosted.spec.ts`.

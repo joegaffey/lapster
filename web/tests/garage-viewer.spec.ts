@@ -72,6 +72,7 @@ test("garage viewer defaults to the concrete scene", async ({ page }) => {
     "honda-s2000-gt",
     "renault-clio-cup",
     "lotus-3-eleven",
+    "lancia-delta-evo2",
   ]);
   expect(state.debug.car.id).toBe("mazda-rx7");
   expect(pageErrors).toEqual([]);

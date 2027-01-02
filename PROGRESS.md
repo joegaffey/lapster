@@ -1,11 +1,73 @@
 # Project Progress
 
 Last updated: 2027-01-02
-Current phase: **Additional road car imports (Shelby, S2000, Clio Cup, Lotus 3-Eleven)**
+Current phase: **Additional road car imports (Shelby, S2000, Clio Cup, Lotus 3-Eleven, Lancia Delta Evo 2)**
 
 This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
+
+## Lancia Delta HF Integrale Evo 2 road import (2027-01-02)
+
+- Added `lancia-delta-evo2` as a playable road car baked from
+  `fixtures/cars/lancia-delta-evo2/lod/lancia-delta-evo2_lod0_20k.glb`
+  (`fixtures/cars/lancia-delta-evo2/lancia-delta-evo2.sima`, SHA-256
+  `fcf58c4427f9679dff3a4deeba6529dbc6af24814173bdf6d82057625908ddf4`);
+  the hero 40k and LOD1 10k GLBs remain under `lod/` for future runtime LOD
+  support (no LOD contract/schema or renderer changes).
+- Generic GLB importer extension (no car-id/name branches): glTF `COLOR_0`
+  vertex colours are multiplied into the baked colours, generic `GLASS`/
+  `paint`/`wheel`/`details` layouts bake as before, and wheels whose source
+  nodes produce identical centred geometry share one baked wheel mesh (left/
+  right orientation variants stay distinct). Added synthetic generic-layout
+  unit coverage and a Lancia fixture round-trip test.
+- Pack: 13,965 vertices, 19,383 triangles, 4 materials, 0 textures, 5 draw
+  calls; merged vertex-painted `body`, `body_glass`, shared `wheel_FL`/
+  `wheel_FR` meshes for FL+RL / FR+RR, embedded `steering_wheel`; no interior
+  mesh, so cockpit uses the synthetic cowl/dials and calibrated steering wheel.
+- Physics/calibration: `setup.json` (`lapster/setup@1`) sets 1,340 kg, CG
+  `[0, 0.36, -0.07]` (~56/44 on the 2.477 m wheelbase), documented 2.0 L turbo
+  I4 (215 PS/158 kW at 5,750 rpm, 314 N m at 2,500 rpm, 6,500 rpm redline),
+  5-speed `[3.500, 2.176, 1.523, 1.156, 0.916]` with 3.111 final drive, 0.45
+  differential, and `--drive-layout all` AWD; `calibration.json` sets
+  cockpit/bonnet cameras, zero synthetic dash offsets, bounds+skin collision
+  box, and steering wheel placement.
+- Registered in `web/src/ui/car-selection.ts`, `index.html`
+  (`CAR_NAMES`/`CAR_CATEGORIES`/`CAR_DEFAULT_PAINTS`/`CARS_BY_CATEGORY`/
+  credits), and the inline-4 audio mapping (`formulaford.wav` sample with its
+  own 900–6,500 rpm rate mapping). Updated catalog/roster/bay/audio tests and
+  added `web/tests/lancia-delta-evo2-physics.spec.ts`.
+- Verification: `cargo fmt --check`, `cargo clippy --workspace --all-targets
+  -- -D warnings`, `cargo test --workspace`, wasm check, `npm --prefix web
+  test` (224 pass), full `npm --prefix web run test:viewer` with `CI=1`
+  (182 pass, 4 skipped), WebGL2 fallback (2 pass), and Drive XR (7 pass).
+  Browser-checked garage exterior/paint picker, drive chase/bonnet/isometric/
+  cockpit, and the physics drive test.
+- Residual gaps (recorded in `docs/tech-debt.md` TD-0053/TD-0054): no runtime
+  LOD switching yet; no curated Lancia paint palette (generic fallback
+  palette) and no dedicated `body_lights`/`body_lens` node (DETAILS stays in
+  body with legacy rear-light splitting). Local non-CI garage screenshot
+  baseline is still the known stale/blank baseline (TD-0048).
+
+## Lancia Delta Evo 2 LOD assets staged (2027-01-02)
+
+- Product owner signed off the updated Lancia LOD set; assets are staged on
+  `feat/lancia-delta-evo2` under `fixtures/cars/lancia-delta-evo2/`:
+  `lod/lancia-delta-evo2_hero_40k.glb` (39,650 tris),
+  `lod/lancia-delta-evo2_lod0_20k.glb` (19,369 tris) and
+  `lod/lancia-delta-evo2_lod1_10k.glb` (9,755 tris), plus `lod-report.json`
+  and `README.md` (CC BY 4.0 attribution: TARANTULA, Sketchfab; livery
+  stripped; 4 material slots, 0 textures; minimal 60-tri tailpipe; 5k/2k
+  retired as experimental).
+- Generic tool repo: https://github.com/joegaffey/car-lod-workbench.
+- Import work is a separate session following
+  `docs/features/lancia-delta-evo2-import.md`: bake LOD0 20k for the current
+  single-LOD game, keep the LOD GLBs for future runtime LOD support, and keep
+  all changes generic (no car-specific code paths in renderer/compiler/web/
+  physics). `.agents/skills/import-car/SKILL.md` now records the generic
+  LOD-first fixture conventions.
+- No runtime/schema changes in this staging commit; the import batch owns the
+  full gate and PR.
 
 ## Car reverse-engineering spike closed (2027-01-02)
 

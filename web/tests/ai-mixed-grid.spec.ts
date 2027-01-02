@@ -61,6 +61,7 @@ test("road race mixes the other road car with the player", async ({ page }) => {
     "honda-s2000-gt",
     "renault-clio-cup",
     "lotus-3-eleven",
+    "lancia-delta-evo2",
   ];
   expect(roadCars).toContain(state.slots[0]);
   expect(roadCars).toContain(state.slots[1]);

@@ -376,6 +376,7 @@ test("garage lists cars in the selected category", async ({ page }) => {
     "honda-s2000-gt",
     "renault-clio-cup",
     "lotus-3-eleven",
+    "lancia-delta-evo2",
   ]);
   expect(initial.menuButtons).toBe(0);
   expect(initial.selected.carId).toBe("mazda-rx7");
