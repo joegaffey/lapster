@@ -202,20 +202,28 @@ commits; check `git log origin/main..origin/dev` before claiming coverage.
 2. Dispatch workers and collect manifests.
 3. Review the combined diff; do not trust manifests alone.
 4. Optionally dispatch the reviewer; resolve blocking findings.
-5. Run the full gate once per batch:
+5. For browser, UI, or car-import changes, browser-check locally first: build
+   and start Vite (for example `npm --prefix web run dev -- --host 0.0.0.0
+   --port 3001 --strictPort`), validate the garage/drive views, then close the
+   manual browser session. Do this **before** the full viewer suite.
+6. Run the full gate once per batch:
    - `cargo fmt --check`
    - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo test --workspace`
    - wasm check
    - `npm --prefix web test`
    - `npm --prefix web run test:viewer`
-6. Commit and push the feature branch.
-7. For browser or UI changes, trigger the dev preview and validate it before
+     (slow, serial SwiftShader, ~25–30 min; iterate with focused specs and run
+     this once after browser sign-off; `test:viewer` rebuilds release wasm each
+     time, so use `bash web/scripts/test-viewer.sh` for extra runs after one
+     build)
+7. Commit and push the feature branch.
+8. For browser or UI changes, trigger the dev preview and validate it before
    opening the PR.
-8. Open a PR to `dev` or `main` and post a verification comment.
-9. You may merge PRs into `dev`. Never merge into `main`; comment and hand off
-   to @joegaffey.
-10. If the gate fails, send a focused packet to the owning worker; do not
+9. Open a PR to `dev` or `main` and post a verification comment.
+10. You may merge PRs into `dev`. Never merge into `main`; comment and hand off
+    to @joegaffey.
+11. If the gate fails, send a focused packet to the owning worker; do not
     re-review the whole batch.
 
 ## Spikes

@@ -150,9 +150,22 @@ Web worker paths unless noted:
   `cargo test --workspace`, wasm check, `npm --prefix web test`,
   `npm --prefix web run test:viewer`, plus the WebGL2 fallback and Drive XR
   pre-push commands from `AGENTS.md`.
-- For manual browser testing, run Vite on port 3001 exposed to LAN from the
-  repo root and open `/web/garage/?category=<category>` or
-  `/web/drive/?car=../../fixtures/cars/<id>/<id>.sima`.
+- **Browser-test before the full viewer suite (required for car imports):**
+  after scoped checks and focused specs pass, start Vite on port 3001 exposed
+  to LAN from the repo root:
+  `npm --prefix web run dev -- --host 0.0.0.0 --port 3001 --strictPort`
+  and open the launcher `/`, `/web/garage/?category=<category>`, and
+  `/web/drive/?car=../../fixtures/cars/<id>/<id>.sima`. Check garage exterior +
+  paint picker and drive chase/bonnet/isometric/cockpit views before running
+  `npm --prefix web run test:viewer`. Close the manual browser session and stop
+  Vite when done; leftover headless Chromium/SwiftShader processes can keep
+  burning CPU.
+- Running the full `test:viewer` suite is slow (serial SwiftShader; ~180 specs
+  take ~25–30 min) and the `test:viewer` script rebuilds release wasm on every
+  invocation. Iterate with focused specs, run the full viewer suite once after
+  browser sign-off, and for extra viewer runs after one build call
+  `bash web/scripts/test-viewer.sh <args>` directly. Use `CI=1` only to skip the
+  known stale local screenshot baseline (TD-0048), not to paper over failures.
 - Record the accepted result in `PROGRESS.md`; update `agents/contracts.md` if
   a contract field changed (for example `CarTuning.chassis.mass` is additive
   optional and keeps `lapster/setup@1`).
