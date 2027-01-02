@@ -115,3 +115,7 @@ edit paths, the default agent, step caps and spike mode.
 - Opencode wrappers are thin; keep their permissions in sync with the role
   card.
 - Only the architect edits contract files and mirrors.
+
+## Unattended runs
+
+For explicitly unattended sessions use the primary adapter `.opencode/agents/unattended.md` (agent id `unattended`). It pre-grants broad edit/shell permissions within the repository while denying protected contracts, secrets, generated/vendor paths, force-push, `--no-verify`, `main` pushes, PR merges, workflow triggers and releases. `task` and `question` are denied so the run works directly without child-session permission prompts or waiting for input; if a decision is needed it must record `BLOCKED` and stop.

@@ -14,6 +14,9 @@ permission:
     "fixtures/**": allow
   bash:
     "*": ask
+    "cargo run -p asset-compiler*": allow
+    "cargo build*": allow
+    "cargo check*": allow
     "cargo test -p sim-asset*": allow
     "cargo test -p asset-compiler*": allow
     "cargo test -p track-pack*": allow

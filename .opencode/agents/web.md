@@ -25,6 +25,9 @@ permission:
     "cd web && node --test*": allow
     "cd web && bash scripts/*": allow
     "cd web && npx playwright install*": allow
+    "npm --prefix web install*": allow
+    "npm --prefix web ci*": allow
+    "npx tsc*": allow
     "npm --prefix web test*": allow
     "npm --prefix web run test*": allow
     "npm --prefix web run build*": allow

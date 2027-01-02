@@ -16,6 +16,7 @@ permission:
     "PLAN.md": allow
     "PROGRESS.md": allow
     "README.md": allow
+    "THIRD_PARTY_NOTICES.md": allow
     "Cargo.toml": allow
     "Cargo.lock": allow
     ".github/**": allow
@@ -101,6 +102,7 @@ permission:
     "npm --prefix web run build*": allow
     "npm --prefix web run bench*": allow
     "npm --prefix web ci*": allow
+    "npm --prefix web install*": allow
     "npm --prefix web ls*": allow
     "npm --prefix web audit": allow
     "npm --prefix web audit --*": allow

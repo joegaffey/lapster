@@ -15,6 +15,7 @@ owned_paths:
   - PLAN.md
   - PROGRESS.md
   - README.md
+  - THIRD_PARTY_NOTICES.md
   - Cargo.toml
   - Cargo.lock
   - .github/**
