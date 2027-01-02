@@ -13,6 +13,13 @@ LOD-first fixture section is the durable guidance; this file is the
 Lancia-specific task prompt). Read `AGENTS.md`, `agents/architect.md`,
 `agents/protocol.md`, `agents/contracts.md`, and the fixture README first.
 
+**Unattended run:** start this session with the `unattended` agent
+(`.opencode/agents/unattended.md`). It has pre-granted edit/shell permissions
+and works directly without dispatching subagents (`task` denied to avoid child
+permission prompts). Do not edit protected contract mirrors; if a contract
+change or product decision is required, record `BLOCKED` and stop instead of
+waiting for input.
+
 ## Goal
 
 Add `lancia-delta-evo2` as a playable road car with its physics setup,
