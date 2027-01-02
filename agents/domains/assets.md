@@ -37,5 +37,8 @@ Fixtures are consumed by physics, render, and web tests. Treat them as shared
 inputs: do not change fixture formats without announcing it in the manifest
 summary.
 
+## Generic car pipeline rule
+- Keep car-specific behaviour out of shared code: no car-id or car-name branches in renderer, web client, asset compiler, physics or catalog. Use `setup.json`, `calibration.json`, manifest/catalog metadata and generic importer conventions. If a capability is missing, request a generic change (or `BLOCKED` / ADR) rather than a per-car special case.
+
 If a contract change is needed, return `BLOCKED` with `contract_change`; do not
 edit contracts.

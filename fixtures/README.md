@@ -22,6 +22,11 @@ safe to commit except where noted.
   `body_lens` on the lights atlas while `HOOD_mm_lights` stays static in
   `body_lights`; see its README for attribution, source shas, normalization, and
   rebuild steps.
+- `cars/lancia-delta-evo2/`: Lancia Delta HF Integrale Evo 2 road-car LOD assets
+  (Hero 40k / LOD0 20k / LOD1 10k in `lod/`, plus `lod-report.json`) by
+  TARANTULA (Sketchfab, CC BY 4.0); livery stripped, exterior-only, generic
+  node/material layout; setup/calibration/bake pending import (see its README
+  and `docs/features/lancia-delta-evo2-import.md`).
 - `cars/shelby-gt500/`: 1967 Shelby GT500 road car by OUTPISTON (Sketchfab, CC BY-NC-SA
   non-commercial), with a road/sport setup, Car Calibration export in `calibration.json`,
   vertex-painted paintable body, separate `body_lens`/`body_lens_2` lamp meshes, and

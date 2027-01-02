@@ -7,6 +7,26 @@ This file is the resumable project state. Read `GOALS.md`, `SPEC.md`, `PLAN.md`,
 and this file before continuing. Detailed history is archived in
 `docs/history/progress-archive-2026-11-08.md`.
 
+## Lancia Delta Evo 2 LOD assets staged (2027-01-02)
+
+- Product owner signed off the updated Lancia LOD set; assets are staged on
+  `feat/lancia-delta-evo2` under `fixtures/cars/lancia-delta-evo2/`:
+  `lod/lancia-delta-evo2_hero_40k.glb` (39,650 tris),
+  `lod/lancia-delta-evo2_lod0_20k.glb` (19,369 tris) and
+  `lod/lancia-delta-evo2_lod1_10k.glb` (9,755 tris), plus `lod-report.json`
+  and `README.md` (CC BY 4.0 attribution: TARANTULA, Sketchfab; livery
+  stripped; 4 material slots, 0 textures; minimal 60-tri tailpipe; 5k/2k
+  retired as experimental).
+- Generic tool repo: https://github.com/joegaffey/car-lod-workbench.
+- Import work is a separate session following
+  `docs/features/lancia-delta-evo2-import.md`: bake LOD0 20k for the current
+  single-LOD game, keep the LOD GLBs for future runtime LOD support, and keep
+  all changes generic (no car-specific code paths in renderer/compiler/web/
+  physics). `.agents/skills/import-car/SKILL.md` now records the generic
+  LOD-first fixture conventions.
+- No runtime/schema changes in this staging commit; the import batch owns the
+  full gate and PR.
+
 ## Car reverse-engineering spike closed (2027-01-02)
 
 - `spike/car-reverse-blender` wrapped up at architect request: `671a0c0`

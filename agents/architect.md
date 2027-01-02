@@ -85,6 +85,10 @@ scope and risk. Do not infer product decisions.
 ## Hard constraints
 - Do not edit domain implementation files directly.
 - Do not let workers edit contract files.
+- Keep car-specific behaviour out of shared code: no car-id or car-name branches in
+  renderer, web client, asset compiler, physics or catalog. Use `setup.json`,
+  `calibration.json`, manifest/catalog metadata and generic importer conventions;
+  missing capability -> generic change/ADR.
 - Do not read generated, vendor, build, cache, fixture, lockfile, or secret
   paths.
 - Do not paste raw logs or full files into durable state.

@@ -165,6 +165,26 @@ The official website is: http(s)://klamtii.itch.io/tree-sprites
 - Purpose: Drift course visual geometry, embedded textures, and collision source. The baked
   pack selects the drivable meshes and barriers described in `track.json`.
 
+## Lancia Delta HF Integrale Evo 2
+
+- Title: FREE Lancia Delta HF Integrale evo 2
+- Author: TARANTULA (`@begemot.988888`)
+- Source: https://sketchfab.com/3d-models/free-lancia-delta-hf-integrale-evo-2-85614131e0dc4613a948472aaa935fc7
+- Download: https://disk.yandex.ru/d/yle9A7wvWehbjQ
+  (`Lancia delta integrale HF Evo 2.zip`, sha256
+  `2e7c783a38e003886aaa24367b99cb523a5f84d1c0d540d295dbd38839fd0013`)
+- Used in: `fixtures/cars/lancia-delta-evo2/lod/`
+- License: Creative Commons Attribution 4.0 (CC BY 4.0)
+  (https://creativecommons.org/licenses/by/4.0/)
+- Modifications: studio props removed; livery, decals, badges and image
+  textures stripped; geometry normalized; canonical wheel simplified to the
+  source rear-rim style; minimal exhaust pipe added; multi-LOD GLBs generated
+  from the high-poly master. Original attribution is retained here and in the
+  fixture README.
+
+Lancia, Delta and HF Integrale are trademarks of their respective owners.
+Lapster does not imply manufacturer affiliation.
+
 ## Speed Dreams cars
 
 - **Deckard Conejo RR (2010 Chevrolet Camaro SS)**

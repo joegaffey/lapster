@@ -265,3 +265,64 @@ of them instead of assuming.
 - If one model fails (e.g. missing road-wheel geometry), keep it out of the
   catalog, record why in the README/PROGRESS, and continue with the remaining
   models.
+
+## LOD-first fixtures and generic model layouts (Jan 2027)
+
+New car imports can start from a standardized LOD fixture produced by the
+external generic tool https://github.com/joegaffey/car-lod-workbench
+(high-poly → LOD, viewer: Original / Untextured / Wireframe; it never
+recolours the input model). The high-poly master stays untracked; only the
+derived LOD GLBs, `lod-report.json`, provenance and attribution are committed.
+
+### Fixture layout and tiers
+
+- A LOD fixture stores `lod/<id>_hero_40k.glb`, `lod/<id>_lod0_20k.glb` and
+  `lod/<id>_lod1_10k.glb` plus `lod-report.json` and a README with source,
+  license, attribution, modifications and QA/topology tables.
+- Tiers: **Hero ~40k** (high-end devices only), **LOD0 ~20k** (baseline) and
+  **LOD1 ~10k** (mid/far). 5k/2k tiers were retired as visually unusable; do
+  not add lower production tiers without visual sign-off.
+- There is no runtime LOD switching yet: bake **LOD0 20k** as the current
+  single-LOD pack, commit all three LOD GLBs under `lod/`, and do not add
+  runtime LOD contract/schema fields without an ADR.
+- LOD QA (in `lod-report.json`): triangle/vertex caps, silhouette IoU vs
+  master (front/side/top), bbox and wheel deltas, material/texture counts and
+  per-mesh topology (boundary/non-manifold/zero-area/duplicate, watertight).
+  Review the viewer (Original / Untextured / Wireframe) plus close-ups
+  (lights, wheels, exhaust) before promoting.
+
+### Generic LOD GLB layout
+
+- Units/axes: metres, +Y up, +Z front, ground Y=0, centred on X/Z.
+- Nodes: `BODY_PAINT`, `DETAILS`, `GLASS`, `WHEEL_FL`, `WHEEL_FR`, `WHEEL_RL`,
+  `WHEEL_RR`; the four `WHEEL_*` nodes share one `WHEEL` mesh.
+- Material slots in order: `paint`, `wheel`, `glass`, `details`; **0 textures**
+  with vertex colours (`COLOR_0`). `paint` uses the paintable base factor
+  `[0.42, 0.015, 0.015, 1.0]` × white vertex colours; `glass` is single-layer
+  translucent; `details` carries trim, lights/lenses and a minimal exhaust.
+- Fixtures are open-shell by design (body/trim/glass/wheels; `watertight=false`
+  in reports, same convention as other cars). Require
+  `nonmanifold_edges=0`, `zero_area_triangles=0` and `duplicate_faces=0`; treat
+  boundary/watertight numbers as diagnostics, not a pass gate. Do not chase
+  watertightness.
+- Exterior-only sources may have no cabin/interior; cockpit/bonnet calibration
+  must then use the existing synthetic cowl/dials/steering-wheel conventions.
+
+### Importing a generic layout (no car-specific code paths)
+
+- The Sketchfab `LOD_A_*` importer conventions do not cover the generic
+  layout. Teach `asset-compiler` (and its tests) the generic node roles and
+  material slots above, including shared `WHEEL` meshes, or add a documented
+  fixture preparation step; do not rename/repaint in the pipeline.
+- Keep car-specific behaviour out of shared code: no car-id/name branches in
+  `asset-compiler`, `sim-render`, `web`, `sim-core` or physics. Use
+  `setup.json`, `calibration.json`, manifest/catalog metadata and existing
+  generic fields. If a generic capability or contract is missing, return a
+  generic proposal (or `BLOCKED` with `contract_change`) instead of a
+  special case.
+- Record CC BY / CC0 / permissive attribution in the fixture README and
+  `THIRD_PARTY_NOTICES.md`, including livery/branding stripping and other
+  modifications; never commit high-poly masters or their source textures.
+
+Example fixtures: `fixtures/cars/lancia-delta-evo2/` (LOD assets staged;
+import task in `docs/features/lancia-delta-evo2-import.md`).
